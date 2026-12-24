@@ -256,6 +256,9 @@ pub struct StarlarkBaseExternalContext {
     recorded_inputs: IndexMap<RepoRecordedInput, Option<String>>,
     inputs_changed_during_evaluation: HashSet<RepoRecordedInput>,
     async_tasks: Vec<Arc<PendingDownloadTask>>,
+    /// The counter of the download threads' names (Java's `executorService` thread factory,
+    /// `name("downloads[" + identifyingStringForLogging + "]-", 0)`).
+    download_thread_count: std::sync::atomic::AtomicU64,
     allow_watching_paths_outside_workspace: bool,
     was_successful: bool,
 }
@@ -301,6 +304,7 @@ impl StarlarkBaseExternalContext {
             recorded_inputs: IndexMap::new(),
             inputs_changed_during_evaluation: HashSet::new(),
             async_tasks: Vec::new(),
+            download_thread_count: std::sync::atomic::AtomicU64::new(0),
             allow_watching_paths_outside_workspace,
             was_successful: false,
         }
@@ -561,21 +565,31 @@ impl StarlarkBaseExternalContext {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         let context = self.identifying_string_for_logging.clone();
+        // Java: com/google/devtools/build/lib/bazel/repository/starlark/StarlarkBaseExternalContext.java:208 StarlarkBaseExternalContext.<init>
+        let thread_name = format!(
+            "downloads[{}]-{}",
+            context,
+            self.download_thread_count
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        );
         std::thread::Builder::new()
-            .name(format!("downloads[{}]-", context))
+            .name(thread_name.clone())
             .spawn(move || {
-                download_manager.download(
-                    &urls,
-                    &headers,
-                    &auth_headers,
-                    checksum.as_ref(),
-                    &canonical_id,
-                    type_.as_deref(),
-                    &output,
-                    &client_env,
-                    &context,
-                    may_hardlink,
-                )
+                // The executor's threads are virtual threads.
+                blaze_util::profiler::virtual_thread::run_as_virtual_thread(&thread_name, || {
+                    download_manager.download(
+                        &urls,
+                        &headers,
+                        &auth_headers,
+                        checksum.as_ref(),
+                        &canonical_id,
+                        type_.as_deref(),
+                        &output,
+                        &client_env,
+                        &context,
+                        may_hardlink,
+                    )
+                })
             })
             .expect("failed to start download thread")
     }

@@ -220,12 +220,40 @@ impl CompactSpawnLogContext {
             })();
             let output_type = match output_type {
                 Ok(t) => t,
-                Err(_e) => {
+                Err(e) => {
+                    let warned_now = !warned;
                     if !warned {
                         self.output_logging_failed.store(true, Ordering::SeqCst);
                         warned = true;
-                        // PORT: skipped, tracing (Java log) ("Failed to log outputs of spawn with mnemonic
-                        // %s and primary output %s").
+                    }
+                    // The arguments are formatted only for a level the logger logs.
+                    if warned_now
+                        && blaze_util::server_logger::is_loggable(
+                            blaze_util::server_logger::Level::Info,
+                            "com.google.devtools.build.lib.exec.CompactSpawnLogContext",
+                        )
+                    {
+                        // The first output as `toString()` prints it (an artifact's
+                        // `Artifact.toString()`).
+                        let primary_output = spawn
+                            .get_output_files()
+                            .first()
+                            .map(|o| match o.as_artifact() {
+                                Some(a) => a.to_java_string(),
+                                None => o.to_string(),
+                            })
+                            .unwrap_or_else(|| "null".to_string());
+                        // Java: com/google/devtools/build/lib/exec/CompactSpawnLogContext.java:273 CompactSpawnLogContext.logSpawn
+                        blaze_util::server_logger::info_with_cause(
+                            "com.google.devtools.build.lib.exec.CompactSpawnLogContext",
+                            "logSpawn",
+                            &format!(
+                                "Failed to log outputs of spawn with mnemonic {} and primary output {}",
+                                spawn.get_mnemonic(),
+                                primary_output
+                            ),
+                            &blaze_vfs::java_exception_class::vfs_exception_to_string(&e),
+                        );
                     }
                     exec_log_entry::output::Type::InvalidOutputPath(
                         internal_to_unicode(&output.get_exec_path_string()).into_owned(),

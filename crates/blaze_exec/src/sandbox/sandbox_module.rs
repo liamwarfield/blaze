@@ -689,8 +689,17 @@ fn check_sandbox_base_top_only_contains_persistent_dirs(sandbox_base: &Path) {
         }
         Ok(())
     })();
-    // PORT: skipped, tracing (Java log) (on error: "Failed to clean up sandbox base %s").
-    let _ = checked;
+    if let Err(e) = checked {
+        // Java: com/google/devtools/build/lib/sandbox/SandboxModule.java:431 SandboxModule.checkSandboxBaseTopOnlyContainsPersistentDirs
+        blaze_util::server_logger::warning(
+            "com.google.devtools.build.lib.sandbox.SandboxModule",
+            "checkSandboxBaseTopOnlyContainsPersistentDirs",
+            &format!("Failed to clean up sandbox base {}", sandbox_base),
+            Some(&blaze_vfs::java_exception_class::vfs_exception_to_string(
+                &e,
+            )),
+        );
+    }
 }
 
 /// `List.remove(Object)`: removes the first occurrence.
@@ -731,8 +740,18 @@ fn windows_sandbox_is_available(
     builder.set_working_directory(Some(JavaFile::new(".")));
     let process = match builder.start() {
         Ok(p) => p,
-        Err(_e) => {
-            // PORT: skipped, tracing (Java log) ("Windows sandbox binary at %s seems to be missing").
+        Err(e) => {
+            // Java: com/google/devtools/build/lib/sandbox/WindowsSandboxUtil.java:59 WindowsSandboxUtil.isAvailable
+            let cause = match blaze_shell::java_process::java_io_message(&e) {
+                Some(message) => format!("java.io.IOException: {message}"),
+                None => "java.io.IOException".to_string(),
+            };
+            blaze_util::server_logger::warning(
+                "com.google.devtools.build.lib.sandbox.WindowsSandboxUtil",
+                "isAvailable",
+                &format!("Windows sandbox binary at {} seems to be missing", binary),
+                Some(&cause),
+            );
             return false;
         }
     };
@@ -741,14 +760,59 @@ fn windows_sandbox_is_available(
     if let Some(mut input) = process.get_input_stream()
         && let Err(e) = io::Read::read_to_end(&mut input, &mut out_err_bytes)
     {
-        out_err_bytes.extend_from_slice(format!("Failed to read stdout: {}", e).as_bytes());
+        // `"Failed to read stdout: " + e`: the exception's `toString()`, as UTF-8 bytes.
+        out_err_bytes.extend_from_slice(
+            format!(
+                "Failed to read stdout: java.io.IOException: {}",
+                blaze_util::io::io_exception_message(&e)
+            )
+            .as_bytes(),
+        );
     }
+    // `outErrBytes.toString()` (the default charset, ISO-8859-1 in the server) without the line
+    // break `replaceFirst("\n$", "")` matches.
+    let out_err =
+        remove_first_newline_at_end(&blaze_util::string_encoding::latin1_decode(&out_err_bytes));
 
     process.wait_for_uninterruptibly();
     let exit_code = process.exit_value();
-    // PORT: skipped, tracing (Java log) (on non-zero exit: "Windows sandbox binary at %s returned non-zero
-    // exit code %d and output %s").
-    exit_code == 0
+    if exit_code == 0 {
+        // TODO(rongjiecomputer): Validate the version number and ensure we support it. Would be
+        // nice to reuse the DottedVersion logic from the Apple rules.
+        true
+    } else {
+        // Java: com/google/devtools/build/lib/sandbox/WindowsSandboxUtil.java:84 WindowsSandboxUtil.isAvailable
+        blaze_util::server_logger::warning(
+            "com.google.devtools.build.lib.sandbox.WindowsSandboxUtil",
+            "isAvailable",
+            &format!(
+                "Windows sandbox binary at {} returned non-zero exit code {} and output {}",
+                binary, exit_code, out_err
+            ),
+            None,
+        );
+        false
+    }
+}
+
+/// `s.replaceFirst("\n$", "")`: the first '\n' that ends the string or stands right before its
+/// last line terminator (where `$` matches without MULTILINE: "\n", "\r\n", "\r", U+0085,
+/// U+2028 or U+2029) is removed.
+// Java: com/google/devtools/build/lib/sandbox/WindowsSandboxUtil.java:74 WindowsSandboxUtil.isAvailable
+fn remove_first_newline_at_end(s: &str) -> String {
+    for (i, c) in s.char_indices() {
+        if c != '\n' {
+            continue;
+        }
+        let rest = &s[i + 1..];
+        if matches!(
+            rest,
+            "" | "\n" | "\r\n" | "\r" | "\u{85}" | "\u{2028}" | "\u{2029}"
+        ) {
+            return format!("{}{}", &s[..i], rest);
+        }
+    }
+    s.to_string()
 }
 
 /// `--experimental_use_windows_sandbox` found the Windows sandbox usable: the strategy Bazel

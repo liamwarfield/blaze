@@ -176,6 +176,10 @@ impl QuiescingExecutor for BlockingExecutor {
         self.block.load(Ordering::SeqCst) || QuiescingExecutor::block_new_actions(&self.inner)
     }
 
+    fn has_catastrophe(&self) -> bool {
+        QuiescingExecutor::has_catastrophe(&self.inner)
+    }
+
     fn executor_services(&self) -> Vec<Arc<dyn ExecutorService>> {
         QuiescingExecutor::executor_services(&self.inner)
     }

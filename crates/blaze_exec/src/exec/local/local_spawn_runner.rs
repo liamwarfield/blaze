@@ -8,6 +8,7 @@ use blaze_optdefs::misc::local_execution_options::LocalExecutionOptions;
 use blaze_protos::failure_details::{self, FailureDetail, failure_detail, spawn::Code};
 use blaze_shell::{JavaFile, SubprocessBuilder, TerminationStatus};
 use blaze_util::profiler::{Profiler, ProfilerTask};
+use blaze_util::server_logger::{self, Level};
 use blaze_vfs::Path;
 
 use crate::actions::resource_manager::{ResourceManager, ResourcePriority};
@@ -183,14 +184,41 @@ fn to_ms(duration: Duration) -> i32 {
     duration.as_millis().min(i32::MAX as u128) as i32
 }
 
+/// The class of the handler's log records (`Class.getName()` of the nested class).
+const SUBPROCESS_HANDLER: &str =
+    "com.google.devtools.build.lib.exec.local.LocalSpawnRunner$SubprocessHandler";
+
+/// What `start()` throws: an `ExecException`, or an `IOException` that `runOnce` logs before it
+/// leaves the runner (it becomes the strategy's exec failure, [`exec_io_exception`]).
+// Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:309 LocalSpawnRunner.SubprocessHandler.start
+enum StartError {
+    Exec(ExecException),
+    Io(Arc<io::Error>),
+}
+
+impl From<ExecException> for StartError {
+    fn from(e: ExecException) -> StartError {
+        StartError::Exec(e)
+    }
+}
+
+impl From<io::Error> for StartError {
+    fn from(e: io::Error) -> StartError {
+        StartError::Io(Arc::new(e))
+    }
+}
+
 // Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:184 LocalSpawnRunner.SubprocessHandler
-// PORT: the per-state timing (setState/stateTimes) and stepLog only feed the Java log: skipped, tracing.
+// PORT: the per-state timing (setState/stateTimes) is not kept: nothing reads `stateTimes` at
+// the pin.
 struct SubprocessHandler<'a> {
     runner: &'a LocalSpawnRunner,
     spawn: &'a dyn Spawn,
     context: &'a dyn SpawnExecutionContext,
     spawn_metrics: &'a mut SpawnMetrics,
     total_time_stopwatch: Instant,
+    /// `context.getId()`, named in every step log line.
+    id: i32,
     /// If true, the local subprocess has already started, which means we need to clean up the
     /// output tree once we get interrupted.
     need_cleanup: bool,
@@ -206,13 +234,14 @@ impl<'a> SubprocessHandler<'a> {
         total_time_stopwatch: Instant,
     ) -> SubprocessHandler<'a> {
         blaze_util::check_argument!(!spawn.get_arguments().is_empty());
-        let _id = context.get_id();
+        let id = context.get_id();
         SubprocessHandler {
             runner,
             spawn,
             context,
             spawn_metrics,
             total_time_stopwatch,
+            id,
             need_cleanup: false,
         }
     }
@@ -236,7 +265,16 @@ impl<'a> SubprocessHandler<'a> {
                 {
                     return Ok(result);
                 }
-                // PORT: skipped, tracing (Java log) ("Retrying crashed subprocess due to exit code ...").
+                // Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:233 LocalSpawnRunner.SubprocessHandler.run
+                self.step_log(
+                    Level::Severe,
+                    None,
+                    &format!(
+                        "Retrying crashed subprocess due to exit code {} (attempt {})",
+                        result.exit_code(),
+                        attempts
+                    ),
+                );
                 std::thread::sleep(Duration::from_millis(attempts as u64 * 1000));
                 *self
                     .spawn_metrics
@@ -249,21 +287,99 @@ impl<'a> SubprocessHandler<'a> {
     }
 
     // Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:246 LocalSpawnRunner.SubprocessHandler.runOnce
+    //
+    // PORT: Java's `Error` and `RuntimeException` branches (logged as "Unhandled exception running
+    // a local spawn") have no counterpart: those are panics here, which end the server.
     fn run_once(&mut self) -> Result<SpawnResult, ExecException> {
         match self.start() {
-            Err(ExecException::Interrupted) => {
-                self.maybe_cleanup_on_interrupt();
-                // Logging the exception causes a lot of noise in builds using the dynamic
-                // scheduler, and the information is not very interesting, so avoid that.
-                Err(ExecException::Interrupted)
+            Ok(result) => Ok(result),
+            // An interrupted I/O (`InterruptedIOException`) is caught with the interrupt.
+            Err(StartError::Exec(ExecException::Interrupted)) => self.interrupted(),
+            Err(StartError::Io(e)) if e.kind() == io::ErrorKind::Interrupted => self.interrupted(),
+            Err(StartError::Io(e)) => {
+                // Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:259 LocalSpawnRunner.SubprocessHandler.runOnce
+                self.step_log(
+                    Level::Severe,
+                    Some(&blaze_vfs::java_exception_class::vfs_exception_to_string(
+                        &e,
+                    )),
+                    "Local I/O error",
+                );
+                Err(exec_io_exception(&e))
             }
-            other => other,
+            Err(StartError::Exec(e)) => Err(e),
         }
+    }
+
+    /// `runOnce`'s interrupt branch: the cleanup, then the log line; the interrupt goes on.
+    // Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:249 LocalSpawnRunner.SubprocessHandler.runOnce
+    fn interrupted(&self) -> Result<SpawnResult, ExecException> {
+        self.maybe_cleanup_on_interrupt();
+        // Logging the exception causes a lot of noise in builds using the dynamic scheduler, and
+        // the information is not very interesting, so avoid that.
+        // Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:253 LocalSpawnRunner.SubprocessHandler.runOnce
+        self.step_log(Level::Severe, None, "Interrupted (and cleanup finished)");
+        Err(ExecException::Interrupted)
+    }
+
+    /// `stepLog(level, cause, fmt, args)`: the formatted message, then the handler's id and
+    /// description in parentheses.
+    // Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:268 LocalSpawnRunner.SubprocessHandler.stepLog
+    // Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:273 LocalSpawnRunner.SubprocessHandler.stepLog
+    fn step_log(&self, level: Level, cause: Option<&str>, msg: &str) {
+        let to_log = format!("{} (#{} {})", msg, self.id, self.desc());
+        server_logger::log(level, SUBPROCESS_HANDLER, "stepLog", &to_log, cause);
+    }
+
+    // Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:280 LocalSpawnRunner.SubprocessHandler.desc
+    fn desc(&self) -> String {
+        let owner = self.spawn.get_resource_owner();
+        match owner.get_progress_message() {
+            Some(progress_message) => progress_message,
+            None => format!("ActionType={}", owner.get_mnemonic()),
+        }
+    }
+
+    /// The arguments joined by spaces; past 500 chars (UTF-16 units, Java's `length()`) the
+    /// first and last 250 with "..." between them. A surrogate pair the cut splits leaves an
+    /// unpaired half in Java's string, which the log's encoder writes as '?'; so does this.
+    // Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:299 LocalSpawnRunner.SubprocessHandler.debugCmdString
+    fn debug_cmd_string(&self) -> String {
+        let cmd = self.spawn.get_arguments().join(" ");
+        let units: Vec<u16> = cmd.encode_utf16().collect();
+        if units.len() > 500 {
+            // Shrink argstr by replacing middle of string with "...".
+            let text = |units: &[u16]| -> String {
+                char::decode_utf16(units.iter().copied())
+                    .map(|c| c.unwrap_or('?'))
+                    .collect()
+            };
+            return format!(
+                "{}...{}",
+                text(&units[..250]),
+                text(&units[units.len() - 250..])
+            );
+        }
+        cmd
     }
 
     /// Parse the request and run it locally.
     // Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:309 LocalSpawnRunner.SubprocessHandler.start
-    fn start(&mut self) -> Result<SpawnResult, ExecException> {
+    fn start(&mut self) -> Result<SpawnResult, StartError> {
+        // Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:310 LocalSpawnRunner.SubprocessHandler.start
+        // The joined arguments are built only for a level the logger logs.
+        if server_logger::is_loggable(Level::Info, SUBPROCESS_HANDLER) {
+            server_logger::info(
+                SUBPROCESS_HANDLER,
+                "start",
+                &format!(
+                    "starting local subprocess #{}, argv: {}",
+                    self.id,
+                    self.debug_cmd_string()
+                ),
+            );
+        }
+
         let runner = self.runner;
         let spawn = self.spawn;
         let context = self.context;
@@ -286,9 +402,7 @@ impl<'a> SubprocessHandler<'a> {
                 action_type,
                 blaze_util::string_encoding::unicode_to_internal(allowed_local_action.pattern())
             );
-            out_err
-                .write_err(message.as_bytes())
-                .map_err(|e| exec_io_exception(&e))?;
+            out_err.write_err(message.as_bytes())?;
             self.spawn_metrics.total_time_in_ms = to_ms(self.total_time_stopwatch.elapsed());
             return Ok(spawn_result_builder
                 .set_status(Status::ExecutionDenied)
@@ -309,9 +423,7 @@ impl<'a> SubprocessHandler<'a> {
 
         for input in spawn.get_input_files().to_list().iter() {
             if let Some(virtual_action_input) = input.as_virtual_action_input() {
-                virtual_action_input
-                    .atomically_write_relative_to(exec_root)
-                    .map_err(|e| exec_io_exception(&e))?;
+                virtual_action_input.atomically_write_relative_to(exec_root)?;
             } else if input.as_artifact().is_some_and(|a| a.is_runfiles_tree()) {
                 let runfiles = context
                     .get_input_metadata_provider()
@@ -331,14 +443,14 @@ impl<'a> SubprocessHandler<'a> {
                 .update_runfiles(&runfiles_trees)
         };
         updated.map_err(|e| match e {
-            UpdateRunfilesError::Exec(e) => e,
-            // An IOException leaves `exec` as one (AbstractSpawnStrategy's handler).
-            UpdateRunfilesError::Io(e) => exec_io_exception(&e),
+            UpdateRunfilesError::Exec(e) => StartError::Exec(e),
+            UpdateRunfilesError::Io(e) => StartError::Io(e),
         })?;
 
-        let tmp_dir = runner
-            .create_action_temp(exec_root)
-            .map_err(|e| exec_io_exception(&e))?;
+        // Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:357 LocalSpawnRunner.SubprocessHandler.start
+        self.step_log(Level::Info, None, "running locally");
+
+        let tmp_dir = runner.create_action_temp(exec_root)?;
         let result = self.run_in_tmp_dir(
             &tmp_dir,
             spawn_result_builder,
@@ -350,7 +462,17 @@ impl<'a> SubprocessHandler<'a> {
         if tmp_dir.delete_tree().is_err() {
             // We can't handle this exception in any meaningful way, nor should we, but let's log
             // it.
-            // PORT: skipped, tracing (Java log) ("failed to delete temp directory ...").
+            // Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:476 LocalSpawnRunner.SubprocessHandler.start
+            self.step_log(
+                Level::Warning,
+                None,
+                &format!(
+                    "failed to delete temp directory '{}'; this might indicate that the action \
+                     created subprocesses that didn't terminate and hold files open in that \
+                     directory",
+                    tmp_dir
+                ),
+            );
         }
         result
     }
@@ -362,7 +484,7 @@ impl<'a> SubprocessHandler<'a> {
         mut spawn_result_builder: crate::actions::SpawnResultBuilder,
         action_type: &str,
         setup_time_stopwatch: Instant,
-    ) -> Result<SpawnResult, ExecException> {
+    ) -> Result<SpawnResult, StartError> {
         let runner = self.runner;
         let spawn = self.spawn;
         let context = self.context;
@@ -371,17 +493,12 @@ impl<'a> SubprocessHandler<'a> {
         let mut statistics_path: Option<Path> = None;
 
         let command_tmp_dir = tmp_dir.get_relative_str("work");
-        command_tmp_dir
-            .create_directory()
-            .map_err(|e| exec_io_exception(&e))?;
-        let environment = runner
-            .local_env_provider
-            .rewrite_local_env(
-                spawn.get_environment(),
-                &runner.bin_tools,
-                command_tmp_dir.get_path_string(),
-            )
-            .map_err(|e| exec_io_exception(&e))?;
+        command_tmp_dir.create_directory()?;
+        let environment = runner.local_env_provider.rewrite_local_env(
+            spawn.get_environment(),
+            &runner.bin_tools,
+            command_tmp_dir.get_path_string(),
+        )?;
 
         let mut subprocess_builder = SubprocessBuilder::new(context.get_client_env());
         subprocess_builder.set_working_directory(Some(JavaFile::new(exec_root.get_path_string())));
@@ -435,19 +552,27 @@ impl<'a> SubprocessHandler<'a> {
                 drop(subprocess.get_output_stream());
                 if subprocess.wait_for().is_err() {
                     subprocess.destroy_and_wait();
-                    return Err(ExecException::Interrupted);
+                    return Err(ExecException::Interrupted.into());
                 }
                 let termination_status =
                     TerminationStatus::new(subprocess.exit_value(), subprocess.timedout());
                 if blaze_shell::thread_interrupt::interrupted() {
-                    // PORT: skipped, tracing (Java log) ("Interrupted but didn't throw; status ...").
-                    return Err(ExecException::Interrupted);
+                    // Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:420 LocalSpawnRunner.SubprocessHandler.start
+                    self.step_log(
+                        Level::Severe,
+                        None,
+                        &format!(
+                            "Interrupted but didn't throw; status {}",
+                            termination_status
+                        ),
+                    );
+                    return Err(ExecException::Interrupted.into());
                 }
                 drop(process_time_scope);
                 termination_status
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {
-                return Err(ExecException::Interrupted);
+                return Err(ExecException::Interrupted.into());
             }
             Err(e) => {
                 // The catch clause runs after the try-with-resources scope is closed.
@@ -455,12 +580,9 @@ impl<'a> SubprocessHandler<'a> {
                 // Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:426 LocalSpawnRunner.SubprocessHandler.start
                 let msg = blaze_shell::java_process::java_io_message(&e)
                     .unwrap_or_else(|| "java.io.IOException".to_owned());
-                out_err
-                    .write_err(
-                        format!("Action failed to execute: java.io.IOException: {msg}\n")
-                            .as_bytes(),
-                    )
-                    .map_err(|e| exec_io_exception(&e))?;
+                out_err.write_err(
+                    format!("Action failed to execute: java.io.IOException: {msg}\n").as_bytes(),
+                )?;
                 self.spawn_metrics.total_time_in_ms = to_ms(self.total_time_stopwatch.elapsed());
                 return Ok(spawn_result_builder
                     .set_status(Status::ExecutionFailed)
@@ -505,9 +627,7 @@ impl<'a> SubprocessHandler<'a> {
             ));
         }
         if let Some(statistics_path) = &statistics_path {
-            spawn_result_builder
-                .set_resource_usage_from_proto(statistics_path)
-                .map_err(|e| exec_io_exception(&e))?;
+            spawn_result_builder.set_resource_usage_from_proto(statistics_path)?;
         }
         self.spawn_metrics.total_time_in_ms = to_ms(self.total_time_stopwatch.elapsed());
         spawn_result_builder.set_spawn_metrics(self.spawn_metrics.clone());
@@ -544,13 +664,27 @@ impl<'a> SubprocessHandler<'a> {
             // file systems: an output's path is the exec root joined with its exec path.
             let path = self.runner.exec_root.get_relative(output.get_exec_path());
             if path.exists() {
-                // PORT: skipped, tracing (Java log) ("Clearing output ... after interrupt").
-                let _ = if output.as_artifact().is_some_and(|a| a.is_tree_artifact()) {
+                // Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:514 LocalSpawnRunner.SubprocessHandler.maybeCleanupOnInterrupt
+                self.step_log(
+                    Level::Info,
+                    None,
+                    &format!("Clearing output {} after interrupt", path),
+                );
+                let deleted = if output.as_artifact().is_some_and(|a| a.is_tree_artifact()) {
                     path.delete_trees_below()
                 } else {
                     path.delete_tree()
                 };
-                // PORT: skipped, tracing (Java log) ("Cannot delete local output ... after interrupt").
+                if let Err(e) = deleted {
+                    // Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:522 LocalSpawnRunner.SubprocessHandler.maybeCleanupOnInterrupt
+                    self.step_log(
+                        Level::Severe,
+                        Some(&blaze_vfs::java_exception_class::vfs_exception_to_string(
+                            &e,
+                        )),
+                        &format!("Cannot delete local output {} after interrupt", path),
+                    );
+                }
             }
         }
     }

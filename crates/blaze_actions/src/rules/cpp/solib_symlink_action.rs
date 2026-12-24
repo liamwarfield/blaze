@@ -239,7 +239,8 @@ pub fn get_dynamic_library_soname(
 /// path and turns it into a string suitable for use as a filename. Invalid filename characters
 /// are escaped with an '_' + a single character token.
 // Java: com/google/devtools/build/lib/actions/Actions.java:376 Actions.escapedPath
-// PORT: `Actions` is not ported in the core yet; its `PATH_ESCAPER` (Actions.java:45) is here.
+// PORT: escapedPath and its `PATH_ESCAPER` (Actions.java:45) are ported here, beside their only
+// callers (SolibSymlinkAction.java:280, :285, :316).
 pub fn escaped_path(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     for c in path.chars() {

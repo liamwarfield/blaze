@@ -1,10 +1,10 @@
 //! Ports of `OutputFormatter.java`, `StreamedFormatter.java`, `AbstractUnorderedFormatter.java`
 //! and `TextOutputFormatterCallback.java`.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::io::Write;
-use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use blaze_events::EventHandler;
 use blaze_optdefs::command::query_options::{OrderOutput, QueryOptions};
@@ -14,18 +14,52 @@ use blaze_query_engine::{
     OutputFormatterCallback, QueryException, QueryExpression, ThreadSafeOutputFormatterCallback,
 };
 use blaze_vfs::DigestHashFunction;
+use parking_lot::Mutex;
 
 use crate::common::abstract_blaze_query_environment::AbstractBlazeQueryEnvironment;
 use crate::query::aspectresolvers::aspect_resolver::AspectResolver;
 use crate::query::blaze_query_environment::{TargetDigraph, TargetNode};
 use crate::query::output::format_utils;
 
-/// Java `OutputStream`, shared between the command and the callbacks it creates.
-pub type OutputStream = Rc<RefCell<dyn Write>>;
+/// Java `OutputStream`, shared between the command and the callbacks it creates, and between
+/// threads where Java writes from more than one (aquery's parallel output,
+/// ActionGraphProtoOutputFormatterCallback.java:158, writes from its consumer thread).
+///
+/// The mutex stands for the lock Java takes on each call into the stream it writes to: the
+/// per-call lock of the `BufferedOutputStream` that wraps query's output when it can be buffered
+/// (QueryCommand.java:125), and on the server the `synchronized` `onNext` that every write of the
+/// client's stdout reaches (GrpcServerImpl.java:177, through `RpcOutputStream.write`, :272). Each
+/// `write`/`flush` call locks it once (`out.lock()`, as one Java call); code that keeps a writer
+/// across many writes uses [`PerCallWriter`], which does the same.
+pub type OutputStream = Arc<Mutex<dyn Write + Send>>;
 
 /// Write the bytes to the stream, mapping the error to the formatter error type.
 pub fn write_all(out: &OutputStream, bytes: &[u8]) -> std::io::Result<()> {
-    out.borrow_mut().write_all(bytes)
+    out.lock().write_all(bytes)
+}
+
+/// The stream as a `Write` that locks it once for each call, the grain of Java's stream lock
+/// (see [`OutputStream`]); for code that hands one writer to many writes.
+pub struct PerCallWriter<'a>(pub &'a OutputStream);
+
+impl Write for PerCallWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().write(buf)
+    }
+
+    /// One Java `write(byte[])` call: the whole buffer under one lock.
+    fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        self.0.lock().write_all(buf)
+    }
+
+    /// One Java `printf`/`println` call: the whole formatted text under one lock.
+    fn write_fmt(&mut self, args: std::fmt::Arguments<'_>) -> std::io::Result<()> {
+        self.0.lock().write_fmt(args)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.lock().flush()
+    }
 }
 
 /// Interface for classes which order, format and print the result of a Blaze graph query.
@@ -257,28 +291,28 @@ pub struct PrintStream {
     out: OutputStream,
     /// `textOut`, over `charOut`, over this print stream's own `write(byte[], int, int)`.
     text_out: TextWriter,
-    trouble: Rc<Cell<bool>>,
+    trouble: Arc<AtomicBool>,
 }
 
 /// The print stream as the `OutputStream` of its `OutputStreamWriter`.
 struct PrintStreamBytes {
     out: OutputStream,
-    trouble: Rc<Cell<bool>>,
+    trouble: Arc<AtomicBool>,
 }
 
 impl Write for PrintStreamBytes {
     // Java (JDK 25.0.1): java.base java/io/PrintStream.java:535 PrintStream.write(byte[], int, int)
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        if self.out.borrow_mut().write_all(buf).is_err() {
-            self.trouble.set(true);
+        if self.out.lock().write_all(buf).is_err() {
+            self.trouble.store(true, Ordering::SeqCst);
         }
         Ok(buf.len())
     }
 
     // Java (JDK 25.0.1): java.base java/io/PrintStream.java:402 PrintStream.flush
     fn flush(&mut self) -> std::io::Result<()> {
-        if self.out.borrow_mut().flush().is_err() {
-            self.trouble.set(true);
+        if self.out.lock().flush().is_err() {
+            self.trouble.store(true, Ordering::SeqCst);
         }
         Ok(())
     }
@@ -287,8 +321,8 @@ impl Write for PrintStreamBytes {
 impl PrintStream {
     // Java (JDK 25.0.1): java.base java/io/PrintStream.java:137 PrintStream.<init>(OutputStream)
     pub fn new(out: OutputStream) -> Self {
-        let trouble = Rc::new(Cell::new(false));
-        let bytes: OutputStream = Rc::new(RefCell::new(PrintStreamBytes {
+        let trouble = Arc::new(AtomicBool::new(false));
+        let bytes: OutputStream = Arc::new(Mutex::new(PrintStreamBytes {
             out: out.clone(),
             trouble: trouble.clone(),
         }));
@@ -308,21 +342,21 @@ impl PrintStream {
             .and_then(|w| w.flush_buffers())
             .is_err()
         {
-            self.trouble.set(true);
+            self.trouble.store(true, Ordering::SeqCst);
         }
     }
 
     // Java (JDK 25.0.1): java.base java/io/PrintStream.java:402 PrintStream.flush
     pub fn flush(&self) {
-        if self.out.borrow_mut().flush().is_err() {
-            self.trouble.set(true);
+        if self.out.lock().flush().is_err() {
+            self.trouble.store(true, Ordering::SeqCst);
         }
     }
 
     // Java (JDK 25.0.1): java.base java/io/PrintStream.java:448 PrintStream.checkError
     pub fn check_error(&self) -> bool {
         self.flush();
-        self.trouble.get()
+        self.trouble.load(Ordering::SeqCst)
     }
 }
 
@@ -372,13 +406,13 @@ impl StreamEncoder {
     // Java (JDK): sun/nio/cs/StreamEncoder.java StreamEncoder.flush
     fn flush(&mut self) -> std::io::Result<()> {
         self.impl_flush_buffer()?;
-        self.out.borrow_mut().flush()
+        self.out.lock().flush()
     }
 
     // Java (JDK): sun/nio/cs/StreamEncoder.java StreamEncoder.writeBytes
     fn write_bytes(&mut self) -> std::io::Result<()> {
         if !self.bb.is_empty() {
-            self.out.borrow_mut().write_all(&self.bb)?;
+            self.out.lock().write_all(&self.bb)?;
         }
         self.bb.clear();
         Ok(())
@@ -536,7 +570,7 @@ mod tests {
     // encodes the internal string's chars as Latin-1.
     #[test]
     fn text_writer_writes_internal_strings_as_raw_bytes() {
-        let buffer = Rc::new(RefCell::new(Vec::<u8>::new()));
+        let buffer = Arc::new(Mutex::new(Vec::<u8>::new()));
         let out: OutputStream = buffer.clone();
         let writer = TextWriter::new(out);
         writer
@@ -546,7 +580,7 @@ mod tests {
             .unwrap();
         writer.flush().unwrap();
         assert_eq!(
-            &*buffer.borrow(),
+            &*buffer.lock(),
             b"//:fg_\xc3\xa9 \xc3\xa9\xf0\x9f\x90\xb7\xff\n"
         );
     }
@@ -555,20 +589,20 @@ mod tests {
     // default-charset writer.
     #[test]
     fn text_writer_replaces_chars_above_latin1() {
-        let buffer = Rc::new(RefCell::new(Vec::<u8>::new()));
+        let buffer = Arc::new(Mutex::new(Vec::<u8>::new()));
         let out: OutputStream = buffer.clone();
         let writer = TextWriter::new(out);
         writer.append("a\u{1f437}b").unwrap();
         writer.flush().unwrap();
-        assert_eq!(&*buffer.borrow(), b"a?b");
+        assert_eq!(&*buffer.lock(), b"a?b");
     }
 
     /// A stream that records the size of each write.
-    struct RecordingStream(Rc<RefCell<Vec<usize>>>);
+    struct RecordingStream(Arc<Mutex<Vec<usize>>>);
 
     impl Write for RecordingStream {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.borrow_mut().push(buf.len());
+            self.0.lock().push(buf.len());
             Ok(buf.len())
         }
 
@@ -578,15 +612,15 @@ mod tests {
     }
 
     fn writes_of(appends: &[usize]) -> Vec<usize> {
-        let writes = Rc::new(RefCell::new(Vec::new()));
-        let out: OutputStream = Rc::new(RefCell::new(RecordingStream(writes.clone())));
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let out: OutputStream = Arc::new(Mutex::new(RecordingStream(writes.clone())));
         let writer = TextWriter::new(out);
         for n in appends {
             writer.append(&"a".repeat(*n)).unwrap();
         }
-        assert!(writes.borrow().is_empty() || appends.iter().sum::<usize>() >= 16384);
+        assert!(writes.lock().is_empty() || appends.iter().sum::<usize>() >= 16384);
         writer.flush().unwrap();
-        writes.take()
+        std::mem::take(&mut *writes.lock())
     }
 
     // BufferedWriter hands on 8,192 chars when full; StreamEncoder keeps a full 8,192-byte
@@ -610,11 +644,11 @@ mod tests {
     }
 
     /// A stream whose writes all fail with EPIPE, counting the attempts.
-    struct BrokenStream(Rc<RefCell<usize>>);
+    struct BrokenStream(Arc<Mutex<usize>>);
 
     impl Write for BrokenStream {
         fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
-            *self.0.borrow_mut() += 1;
+            *self.0.lock() += 1;
             Err(std::io::Error::from_raw_os_error(32))
         }
 
@@ -628,21 +662,21 @@ mod tests {
     // StreamEncoder's bb are reset only after a successful write).
     #[test]
     fn text_writer_fails_at_the_write_and_keeps_its_buffers() {
-        let attempts = Rc::new(RefCell::new(0));
-        let out: OutputStream = Rc::new(RefCell::new(BrokenStream(attempts.clone())));
+        let attempts = Arc::new(Mutex::new(0));
+        let out: OutputStream = Arc::new(Mutex::new(BrokenStream(attempts.clone())));
         let writer = TextWriter::new(out);
         writer.append(&"a".repeat(16383)).unwrap();
-        assert_eq!(*attempts.borrow(), 0);
+        assert_eq!(*attempts.lock(), 0);
         let e = writer.append("bb").err().expect("the write fails");
         assert_eq!(e.raw_os_error(), Some(32));
-        assert_eq!(*attempts.borrow(), 1);
+        assert_eq!(*attempts.lock(), 1);
         assert_eq!(writer.cb.borrow().len(), BUFFERED_WRITER_MAX_CHARS);
         assert_eq!(
             writer.encoder.borrow().bb.len(),
             STREAM_ENCODER_MAX_BYTE_BUFFER_CAPACITY
         );
         assert!(writer.append("c").is_err());
-        assert_eq!(*attempts.borrow(), 2);
+        assert_eq!(*attempts.lock(), 2);
         assert!(writer.flush().is_err());
     }
 
@@ -651,15 +685,15 @@ mod tests {
     // encoder's 8,192-byte pieces.
     #[test]
     fn print_stream_writes_each_print_at_once() {
-        let writes = Rc::new(RefCell::new(Vec::new()));
-        let out: OutputStream = Rc::new(RefCell::new(RecordingStream(writes.clone())));
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let out: OutputStream = Arc::new(Mutex::new(RecordingStream(writes.clone())));
         let print_stream = PrintStream::new(out);
         print_stream.print("0 //a:b\n");
-        assert_eq!(*writes.borrow(), vec![8]);
+        assert_eq!(*writes.lock(), vec![8]);
         print_stream.print("1 //a:c\n");
-        assert_eq!(*writes.borrow(), vec![8, 8]);
+        assert_eq!(*writes.lock(), vec![8, 8]);
         print_stream.print(&"a".repeat(20000));
-        assert_eq!(*writes.borrow(), vec![8, 8, 8192, 8192, 3616]);
+        assert_eq!(*writes.lock(), vec![8, 8, 8192, 8192, 3616]);
         assert!(!print_stream.check_error());
     }
 
@@ -668,13 +702,13 @@ mod tests {
     // its own, and checkError reports the error.
     #[test]
     fn print_stream_keeps_going_after_a_failed_write() {
-        let attempts = Rc::new(RefCell::new(0));
-        let out: OutputStream = Rc::new(RefCell::new(BrokenStream(attempts.clone())));
+        let attempts = Arc::new(Mutex::new(0));
+        let out: OutputStream = Arc::new(Mutex::new(BrokenStream(attempts.clone())));
         let print_stream = PrintStream::new(out);
         print_stream.print("a");
-        assert_eq!(*attempts.borrow(), 1);
+        assert_eq!(*attempts.lock(), 1);
         print_stream.print("b");
-        assert_eq!(*attempts.borrow(), 2);
+        assert_eq!(*attempts.lock(), 2);
         assert!(print_stream.text_out.cb.borrow().is_empty());
         assert!(print_stream.text_out.encoder.borrow().bb.is_empty());
         assert!(print_stream.check_error());
@@ -697,7 +731,7 @@ mod tests {
     // sets `trouble` (:402).
     #[test]
     fn print_stream_check_error_flushes_out() {
-        let out: OutputStream = Rc::new(RefCell::new(UnflushableStream));
+        let out: OutputStream = Arc::new(Mutex::new(UnflushableStream));
         let print_stream = PrintStream::new(out);
         print_stream.print("0 //a:b\n");
         assert!(print_stream.check_error());
@@ -707,13 +741,13 @@ mod tests {
     // char and becomes one `?` with the next hand-on (StreamEncoder.flushLeftoverChar).
     #[test]
     fn text_writer_joins_a_surrogate_pair_split_across_hand_ons() {
-        let buffer = Rc::new(RefCell::new(Vec::<u8>::new()));
+        let buffer = Arc::new(Mutex::new(Vec::<u8>::new()));
         let out: OutputStream = buffer.clone();
         let writer = TextWriter::new(out);
         writer.append(&"a".repeat(8191)).unwrap();
         writer.append("\u{1f437}b").unwrap();
         writer.flush().unwrap();
-        let bytes = buffer.borrow();
+        let bytes = buffer.lock();
         assert_eq!(bytes.len(), 8193);
         assert_eq!(&bytes[8190..], b"a?b");
     }

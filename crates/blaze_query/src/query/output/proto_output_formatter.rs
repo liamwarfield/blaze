@@ -332,7 +332,7 @@ impl OutputFormatterCallback<Target> for ProtoCallback {
         if self.kind == ProtoKind::Proto {
             let bytes = std::mem::take(&mut *self.buffer.borrow_mut());
             write_all(&self.out, &bytes)?;
-            self.out.borrow_mut().flush()?;
+            self.out.lock().flush()?;
         }
         Ok(())
     }

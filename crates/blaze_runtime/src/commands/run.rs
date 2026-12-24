@@ -1732,7 +1732,7 @@ impl RunCommandLine {
             &all,
         )
     }
-    // PORT: formatter() returns the LinuxFormatter; the WindowsFormatter is skipped, Windows only.
+    // PORT: skipped (windows): formatter() returns the LinuxFormatter; the WindowsFormatter is Windows only: RunCommandLine.WindowsFormatter.formatArgv, RunCommandLine.WindowsFormatter.getScriptForm, RunCommandLine.WindowsFormatter.getCommandLine
 }
 
 // Java: com/google/devtools/build/lib/runtime/commands/RunCommandLine.java:174 RunCommandLine.LinuxFormatter

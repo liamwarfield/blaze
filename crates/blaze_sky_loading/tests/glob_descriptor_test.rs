@@ -1,7 +1,7 @@
 //! Port of `src/test/java/com/google/devtools/build/lib/skyframe/GlobDescriptorTest.java`.
 //!
-//! `testSerialization` is not ported: Skyframe serialization (docs/not-ported.md, category
-//! `serialization`).
+//! PORT: skipped (serialization): `testSerialization`; row `serialization` of
+//! docs/not-ported.md.
 
 use std::sync::Arc;
 

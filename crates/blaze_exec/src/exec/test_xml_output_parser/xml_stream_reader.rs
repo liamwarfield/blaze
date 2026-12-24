@@ -1005,7 +1005,7 @@ fn parse_xml_decl_with(
         "1.1" => return not_supported("XML 1.1"),
         _ => {
             return error(format!(
-                "XML version \"{version}\" is not supported, only XML 1.0 is supported."
+                "unsupported XML version in the XML declaration: {version}"
             ));
         }
     }

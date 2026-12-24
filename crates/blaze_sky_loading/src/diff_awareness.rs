@@ -814,7 +814,8 @@ impl DiffAwareness for WatchServiceDiffAwareness {
         //  disabled         enabled   -> valid View (1)
         //  enabled          disabled  -> throw BrokenDiffAwarenessException
         //  enabled          enabled   -> valid View
-        // PORT: Windows is not ported (`!isWindows || windowsWatchFS` is true).
+        // PORT: skipped (Windows only): `!isWindows || windowsWatchFS`
+        // (WatchServiceDiffAwareness.java:99) is true on Linux.
         let watch_fs = options.watch_fs;
         if watch_fs && self.watch_service.is_none() {
             self.init();

@@ -869,24 +869,27 @@ impl Inner {
             Err(UploadError::Interrupted | UploadError::LocalFileUpload(_))
         ) {
             let limit = 30;
-            server_logger::info(
-                CLASS,
-                "publishBuildEvents",
-                &format!(
-                    "Publish interrupt. Showing up to {} items from queues: ack_queue_size: {}, \
-                     ack_queue: {}, command_queue_size: {}, command_queue: {}",
-                    limit,
-                    ack_queue.len(),
-                    iterable_to_string(ack_queue.iter().take(limit).map(|request| {
-                        format!(
-                            "SendSerializedBuildEvent[request={}]",
-                            stream_event_to_string(request)
-                        )
-                    })),
-                    self.command_queue.len(),
-                    self.command_queue.first_to_string(limit)
-                ),
-            );
+            // Flogger formats the arguments (the queues' items) only for a record it writes.
+            if server_logger::is_loggable(server_logger::Level::Info, CLASS) {
+                server_logger::info(
+                    CLASS,
+                    "publishBuildEvents",
+                    &format!(
+                        "Publish interrupt. Showing up to {} items from queues: ack_queue_size: \
+                         {}, ack_queue: {}, command_queue_size: {}, command_queue: {}",
+                        limit,
+                        ack_queue.len(),
+                        iterable_to_string(ack_queue.iter().take(limit).map(|request| {
+                            format!(
+                                "SendSerializedBuildEvent[request={}]",
+                                stream_event_to_string(request)
+                            )
+                        })),
+                        self.command_queue.len(),
+                        self.command_queue.first_to_string(limit)
+                    ),
+                );
+            }
             let stream_context = self.stream_context.lock();
             if let Some(stream_context) = &*stream_context {
                 stream_context.abort_stream(Status::cancelled(""));

@@ -212,6 +212,7 @@ options! {
 
 // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceOptions.java:223 BuildEventServiceOptions.BesUploadMode
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.buildeventservice.BuildEventServiceOptions$BesUploadMode"]
     /// Determines the mode that will be used to upload data to the Build Event Service.
     pub enum BesUploadMode {
         // Block at the end of the build waiting for the upload to complete

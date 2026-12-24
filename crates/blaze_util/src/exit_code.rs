@@ -215,6 +215,22 @@ impl DetailedExitCode {
         }))
     }
 
+    /// The names of a failure detail's category as failure_details.proto spells them: the proto
+    /// message type of the `category` oneof field (`"ExternalRepository"`) and the name of its
+    /// `Code` value (`"REPOSITORY_NOT_FOUND"`); the code is `None` when its number is not a value
+    /// of the enum. The reverse of [`DetailedExitCode::of_category_name`].
+    ///
+    /// PORT: Java needs no such function: code that hands a failure on passes the proto itself
+    /// (ToolchainException.getDetailedExitCode returns its cause's DetailedExitCode, whatever the
+    /// category). Crates that keep a reduced `DetailedExitCode` (a message plus
+    /// `<Category>.<CODE>`) take the names from here; the function is generated from
+    /// failure_details.proto, so it covers every category.
+    pub fn category_and_code_names(
+        category: &blaze_protos::failure_details::failure_detail::Category,
+    ) -> (&'static str, Option<&'static str>) {
+        generated::category_and_code_names(category)
+    }
+
     // Java: com/google/devtools/build/lib/util/DetailedExitCode.java:115 DetailedExitCode.getNumericExitCode
     // Java: com/google/devtools/build/lib/util/DetailedExitCode.java:126 DetailedExitCode.getNumericExitCode
     // Java: com/google/devtools/build/lib/util/DetailedExitCode.java:138 DetailedExitCode.getCategorySubmessage
@@ -350,6 +366,52 @@ mod tests {
                 Some(DetailedExitCode::success())
             ),
             Some(DetailedExitCode::success())
+        );
+    }
+
+    /// Every value of every category's `Code` enum in failure_details.proto names itself back:
+    /// `of_category_name` builds the category from the two names, `category_and_code_names`
+    /// returns the same names, and `of_category_value` with the value's number builds the same
+    /// category. Every oneof category appears in the list.
+    #[test]
+    fn blaze_only_category_and_code_names_round_trip() {
+        let mut categories = std::collections::BTreeSet::new();
+        for &(category, code, number) in generated::CATEGORY_CODE_NAMES {
+            let by_name = DetailedExitCode::of_category_name("m", category, Some(code))
+                .unwrap_or_else(|| panic!("{category}.{code} is not known by name"));
+            let by_name = by_name
+                .get_failure_detail()
+                .unwrap()
+                .category
+                .clone()
+                .unwrap();
+            assert_eq!(
+                DetailedExitCode::category_and_code_names(&by_name),
+                (category, Some(code)),
+                "{category}.{code}"
+            );
+            let by_value = DetailedExitCode::of_category_value("m", category, number).unwrap();
+            assert_eq!(
+                by_value.get_failure_detail().unwrap().category.as_ref(),
+                Some(&by_name),
+                "{category}.{code} = {number}"
+            );
+            categories.insert(category);
+        }
+        // One category per field of the `category` oneof, so every arm of the generated
+        // reverse function is reached.
+        assert_eq!(categories.len(), generated::CATEGORY_COUNT);
+    }
+
+    /// A code number that is not a value of the category's enum has no name. The category is
+    /// built directly: a `DetailedExitCode` of it would fail, as Java's does, on the missing
+    /// exit-code metadata.
+    #[test]
+    fn blaze_only_category_and_code_names_of_an_unknown_code() {
+        let unknown = generated::category_of_value("ExternalRepository", 99_999).unwrap();
+        assert_eq!(
+            DetailedExitCode::category_and_code_names(&unknown),
+            ("ExternalRepository", None)
         );
     }
 }

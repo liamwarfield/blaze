@@ -156,6 +156,7 @@ fn intern_node(
 
 /// One frame of a compacted call stack, linked to the next (inner) frame (Java
 /// `CallStack.Node`).
+// PORT: skipped (rust-idiom): the derived PartialEq compares name, file, line, col and next as Java does: CallStack.Node.equals
 // Java: com/google/devtools/build/lib/packages/CallStack.java:53 CallStack.Node
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CallStackNode {

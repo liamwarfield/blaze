@@ -1,14 +1,15 @@
 //! Port of `src/test/java/com/google/devtools/build/lib/vfs/RootedPathTest.java`.
 //!
-//! Java uses `InMemoryFileSystem`, which is not ported; these tests do no IO, so a
-//! `UnixFileSystem` instance stands in.
+//! The fixture file system is an `InMemoryFileSystem` with the default clock and SHA-256, as Java
+//! builds it (RootedPathTest.java:36).
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use blaze_vfs::{
-    DigestHashFunction, FileSystemExt, FileSystemRef, Path, PathFragment, Root, RootedPath,
-    UnixFileSystem,
+    DigestHashFunction, FileSystemExt, FileSystemRef, InMemoryFileSystem, Path, PathFragment, Root,
+    RootedPath,
 };
 
 struct Fixture {
@@ -16,7 +17,7 @@ struct Fixture {
 }
 
 fn initialize_file_system() -> Fixture {
-    let filesystem: FileSystemRef = UnixFileSystem::create(DigestHashFunction::Sha256);
+    let filesystem: FileSystemRef = Arc::new(InMemoryFileSystem::new(DigestHashFunction::Sha256));
     let root = filesystem.get_path("/");
     Fixture { root }
 }

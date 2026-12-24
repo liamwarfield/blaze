@@ -17,6 +17,7 @@ const WORKSPACE_WILDCARD: &str = "%workspace%";
 
 /// A mapping from the name of a package to the location of its BUILD file. The implementation
 /// composes the package path entries in order.
+// PORT: skipped (dead-at-pin): no caller at the pin: PathPackageLocator.getSingletonPackagePathFromFlag
 // Java: com/google/devtools/build/lib/pkgcache/PathPackageLocator.java:50 PathPackageLocator
 #[derive(Clone)]
 pub struct PathPackageLocator {

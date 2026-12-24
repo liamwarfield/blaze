@@ -65,6 +65,7 @@ impl GenQueryResult {
     /// Adds the query output to the supplied fingerprint. Equivalent to
     /// `fingerprint.addBytes(genQueryResult.getBytes())`, but potentially more efficient.
     // Java: com/google/devtools/build/lib/rules/genquery/GenQueryOutputStream.java:65 GenQueryOutputStream.GenQueryResult.fingerprint
+    // PORT: skipped (rust-idiom): the subclass override is the compressed arm of this match: GenQueryOutputStream.CompressedResultWithDecompressedOutput.fingerprint
     pub fn fingerprint(&self, fingerprint: &mut Fingerprint) {
         match self {
             GenQueryResult::SimpleResult { data } => {

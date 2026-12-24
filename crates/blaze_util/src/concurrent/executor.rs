@@ -3,8 +3,8 @@
 //! PORT: JDK interfaces `Executor` and `ExecutorService` and class
 //! `RejectedExecutionException`, behaviour from their documented contract; not a port of their
 //! source. Only the methods Bazel's executor classes at the pin call are here: `execute`,
-//! `shutdown`, `isShutdown`, `isTerminated`, `awaitTermination`. Left out: `submit`,
-//! `invokeAll`, `invokeAny`, `shutdownNow`, `close`.
+//! `shutdown`, `shutdownNow`, `isShutdown`, `isTerminated`, `awaitTermination`. Left out:
+//! `submit`, `invokeAll`, `invokeAny`, `close`.
 //!
 //! A Java `Runnable` throws an unchecked throwable by a Rust panic (see [`super::throwable`]),
 //! and so does `execute` when it rejects a task: it panics with a
@@ -33,6 +33,12 @@ pub trait Executor: Send + Sync {
 pub trait ExecutorService: Executor {
     /// `shutdown()`: tasks submitted before run, no new task is accepted; does not wait.
     fn shutdown(&self);
+
+    /// `shutdownNow()`: no new task is accepted, the threads running tasks are interrupted, and
+    /// the tasks not yet started are taken out of the queue; does not wait. What it returns is
+    /// the implementation's: a `ThreadPoolExecutor` returns the tasks it took out, a
+    /// `ForkJoinPool` cancels them and returns none.
+    fn shutdown_now(&self) -> Vec<Runnable>;
 
     /// `isShutdown()`.
     fn is_shutdown(&self) -> bool;

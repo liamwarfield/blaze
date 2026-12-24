@@ -14,9 +14,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use blaze_optdefs::misc::remote_options::RemoteOptions;
 use blaze_remote::api_version::ApiVersion;
+use blaze_remote::authandtls::google_credentials::GoogleAuthException;
 use blaze_remote::authandtls::new_exec_headers_interceptor;
 use blaze_remote::common::errors;
-use blaze_remote::grpc::ClientInterceptor;
+use blaze_remote::grpc::{CallCredentials, ClientInterceptor};
 use blaze_remote::reapi::priority_capabilities::PriorityRange;
 use blaze_remote::reapi::{
     ActionCacheUpdateCapabilities, CacheCapabilities, ExecutionCapabilities,
@@ -701,4 +702,77 @@ fn test_check_client_server_compatibility_cache_caps_only() {
         ServerCapabilitiesRequirement::Cache,
     );
     assert!(st.is_ok());
+}
+
+/// Call credentials whose every `getRequestMetadata` fails with the given google-auth exception,
+/// counted.
+struct FailingCallCredentials {
+    exception: GoogleAuthException,
+    calls: Mutex<i32>,
+}
+
+#[async_trait]
+impl CallCredentials for FailingCallCredentials {
+    async fn get_request_metadata(&self, _uri: &str) -> io::Result<Vec<(String, Vec<String>)>> {
+        *self.calls.lock() += 1;
+        Err(self.exception.clone().into())
+    }
+}
+
+/// `get` of a client whose call credentials fail with `exception`: the error's status and the
+/// number of calls the credentials saw.
+fn get_with_failing_credentials(exception: GoogleAuthException) -> (tonic::Status, i32) {
+    let mut f = Fixture::set_up();
+    f.fake_server.start();
+    let remote_options = RemoteOptions::default();
+    let retrier = new_remote_retrier(
+        exponential_backoff(&remote_options),
+        EXPERIMENTAL_GRPC_RESULT_CLASSIFIER.clone(),
+    );
+    let credentials = Arc::new(FailingCallCredentials {
+        exception,
+        calls: Mutex::new(0),
+    });
+    let channel = f.fake_server.channel(vec![], None);
+    let client = RemoteServerCapabilities::new(
+        "build-req-id",
+        "command-id",
+        Some("instance"),
+        Some(credentials.clone() as Arc<dyn CallCredentials>),
+        retrier,
+    );
+    let e = get_from_future(client.get(&channel)).err().unwrap();
+    let status = errors::status_from_throwable(&e).unwrap().clone();
+    let calls = *credentials.calls.lock();
+    (status, calls)
+}
+
+/// Not in the Java tests: a retryable google-auth failure of the call credentials fails the call
+/// as UNAVAILABLE, which the remote retrier retries: 1 + 5 (`--remote_retries`' default) calls,
+/// as in the oracle's record `~/.cache/blaze/work/remote-9/cred-probe-oracle-1223.out` (cases
+/// `token-500` and `token-closed`: 6 GetCapabilities entries, each status 14). Checked here
+/// with call credentials that fail at once: through the real credentials each call would wait
+/// for the library's own back-off (1 s, 2 s, 4 s) on the token endpoint.
+#[test]
+fn blaze_only_retryable_credentials_failure_is_retried_as_unavailable() {
+    let (status, calls) = get_with_failing_credentials(
+        GoogleAuthException::create_with_token_endpoint_response_exception(500, "token failure"),
+    );
+    assert_eq!(status.code(), tonic::Code::Unavailable);
+    assert_eq!(status.message(), "Credentials failed to obtain metadata");
+    assert_eq!(calls, 6);
+}
+
+/// Not in the Java tests: a google-auth failure that is not retryable fails the call as
+/// UNAUTHENTICATED, once, as in the oracle's record
+/// `~/.cache/blaze/work/remote-9/cred-probe-oracle-1223-400.out` (case `token-400`: one
+/// GetCapabilities entry, status 16).
+#[test]
+fn blaze_only_credentials_failure_not_retryable_is_unauthenticated() {
+    let (status, calls) = get_with_failing_credentials(
+        GoogleAuthException::create_with_token_endpoint_response_exception(400, "token failure"),
+    );
+    assert_eq!(status.code(), tonic::Code::Unauthenticated);
+    assert_eq!(status.message(), "Failed computing credential metadata");
+    assert_eq!(calls, 1);
 }

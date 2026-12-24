@@ -16,6 +16,7 @@ type ConvResult = Result<Option<Value>, OptionsParsingException>;
 
 // Java: com/google/devtools/build/lib/packages/TestTimeout.java:39 TestTimeout
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.packages.TestTimeout"]
     /// Symbolic labels of test timeout. Borrows heavily from `TestSize`. `toString()` is the
     /// lower-case name.
     pub enum TestTimeout {

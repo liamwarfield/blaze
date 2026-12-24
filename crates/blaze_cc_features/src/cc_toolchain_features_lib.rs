@@ -11,7 +11,7 @@ use crate::actions::{OS, path_fragment_create_for_os};
 use crate::artifact_category::ArtifactCategory;
 use crate::cc_toolchain_features::{
     ActionConfig, EnvEntry, EnvSet, Feature, Flag, FlagGroup, FlagSet, PathOrigin, StringSet, Tool,
-    VariableWithValue, WithFeatureSet, WithFeatureSetSet,
+    ToolRef, VariableWithValue, WithFeatureSet, WithFeatureSetSet,
 };
 use crate::cc_toolchain_variables::StringValueParser;
 use crate::errors::EvalException;
@@ -534,7 +534,10 @@ pub fn flag_set_from_starlark(
 
 /// Creates a [`Tool`] from a `StarlarkInfo`.
 // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainFeaturesLib.java:364 CcToolchainFeaturesLib.toolFromStarlark
-pub fn tool_from_starlark(tool_struct: &StarlarkInfo, exec_os: OS) -> Result<Tool, EvalException> {
+pub fn tool_from_starlark(
+    tool_struct: &StarlarkInfo,
+    exec_os: OS,
+) -> Result<ToolRef, EvalException> {
     check_right_provider_type(tool_struct, "tool")?;
 
     let tool_path_string = get_optional_string(tool_struct, "path")?;

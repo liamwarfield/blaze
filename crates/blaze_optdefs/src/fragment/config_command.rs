@@ -7,6 +7,7 @@
 use blaze_options::options;
 
 blaze_options::option_enum! {
+    #[java_class = "com.google.devtools.build.lib.runtime.commands.ConfigCommand$OutputType"]
     // Java: com/google/devtools/build/lib/runtime/commands/ConfigCommand.java:86 ConfigCommand.OutputType
     pub enum ConfigCommandOutputType { TEXT, JSON }
 }

@@ -2,7 +2,8 @@
 //!
 //! Evaluation (`TargetPattern.eval`, `evalAsync`, `TargetsInPackage.getWildcardConflict`,
 //! `TargetsBelowDirectory.eval`) needs `TargetPatternResolver`, `IgnoredSubdirectories` and
-//! `BatchCallback`, which are not ported yet; only parsing and the pure queries are ported.
+//! `BatchCallback`, which live above this crate: `eval` is ported in
+//! `blaze_sky_loading/src/target_pattern_eval.rs`. This file has parsing and the pure queries.
 
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -186,7 +187,9 @@ impl TargetPattern {
         }
     }
 
-    // TargetPattern.eval / evalAdaptedForAsync / evalAsync: not ported (see module docs).
+    // TargetPattern.eval is ported in blaze_sky_loading/src/target_pattern_eval.rs (see module
+    // docs); the async forms run it synchronously.
+    // PORT: skipped (rust-idiom): the future-returning forms are the synchronous eval (blaze_sky_loading target_pattern_eval.rs; target_pattern_function.rs:893-898): TargetPattern.evalAdaptedForAsync, TargetPattern.evalAsync
 }
 
 // Java: com/google/devtools/build/lib/cmdline/TargetPattern.java:264 TargetPattern.toStringHelper
@@ -324,6 +327,7 @@ impl fmt::Display for TargetPatternInterpretPathAsTarget {
 /// All (rule) targets in a package, e.g. `foo:all`, `foo:*` (Java
 /// `TargetPattern.TargetsInPackage`).
 // Java: com/google/devtools/build/lib/cmdline/TargetPattern.java:431 TargetPattern.TargetsInPackage
+// PORT: skipped (rust-idiom): the derived PartialEq compares the same five fields: TargetPattern.TargetsInPackage.equals
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TargetPatternTargetsInPackage {
     original_pattern: String,
@@ -385,6 +389,7 @@ impl fmt::Display for TargetPatternTargetsInPackage {
 /// All (rule) targets beneath a directory, e.g. `foo/...` (Java
 /// `TargetPattern.TargetsBelowDirectory`).
 // Java: com/google/devtools/build/lib/cmdline/TargetPattern.java:573 TargetPattern.TargetsBelowDirectory
+// PORT: skipped (rust-idiom): the derived PartialEq compares the same three fields: TargetPattern.TargetsBelowDirectory.equals
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TargetPatternTargetsBelowDirectory {
     original_pattern: String,

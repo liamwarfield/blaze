@@ -496,14 +496,30 @@ impl CompactPersistentActionCache {
             // To avoid using too much disk space, only keep the most recent corrupted cache
             // around.
             corrupted_cache_root.delete_tree()?;
-            if cache_root.rename_to(corrupted_cache_root).is_err() {
+            let preexisting_kept = if cache_root.rename_to(corrupted_cache_root).is_ok() {
+                true
+            } else {
                 // If renaming fails, delete instead.
                 cache_root.delete_tree()?;
-            }
+                false
+            };
 
             let e = io::Error::other(format!("{}: {}", message, java_message(&e)));
 
-            // PORT: skipped, tracing (Java log).
+            // Java: com/google/devtools/build/lib/actions/cache/CompactPersistentActionCache.java:502 CompactPersistentActionCache.logAndThrowOrRecurse
+            blaze_util::server_logger::warning(
+                "com.google.devtools.build.lib.actions.cache.CompactPersistentActionCache",
+                "logAndThrowOrRecurse",
+                &format!(
+                    "Failed to load action cache{}",
+                    if preexisting_kept {
+                        format!(", preexisting files kept in {}", corrupted_cache_root)
+                    } else {
+                        String::new()
+                    }
+                ),
+                Some(&format!("java.io.IOException: {}", e)),
+            );
 
             reporter_for_initialization_errors.handle(&Event::warn(format!(
                 "Error during action cache initialization: {}. Data may be incomplete, \
@@ -581,8 +597,21 @@ impl CompactPersistentActionCache {
         let index = self.indexer.get_or_create_index(key);
         let content = match self.encode(entry) {
             Ok(content) => content,
-            Err(_) => {
-                // PORT: skipped, tracing (Java log) ("Failed to save cache entry %s with key %s").
+            Err(e) => {
+                // Java: com/google/devtools/build/lib/actions/cache/CompactPersistentActionCache.java:598 CompactPersistentActionCache.put
+                // The entry's text is built only for a level the logger logs, as Flogger
+                // formats its arguments.
+                if blaze_util::server_logger::is_loggable(
+                    blaze_util::server_logger::Level::Warning,
+                    "com.google.devtools.build.lib.actions.cache.CompactPersistentActionCache",
+                ) {
+                    blaze_util::server_logger::warning(
+                        "com.google.devtools.build.lib.actions.cache.CompactPersistentActionCache",
+                        "put",
+                        &format!("Failed to save cache entry {} with key {}", entry, key),
+                        Some(&format!("java.io.IOException: {}", java_message(&e))),
+                    );
+                }
                 return;
             }
         };
@@ -1167,12 +1196,18 @@ impl ActionCache for CompactPersistentActionCache {
     // Java: com/google/devtools/build/lib/actions/cache/CompactPersistentActionCache.java:652 CompactPersistentActionCache.save
     fn save(&self) -> io::Result<i64> {
         // TODO(b/314086729): Remove after we understand the bug.
-        // PORT: skipped, tracing (Java log) ("Integrity check failed on the inmemory objects right before
-        // save"); the check has no other effect.
-        let _ = CompactPersistentActionCache::validate_integrity(
+        if let Err(e) = CompactPersistentActionCache::validate_integrity(
             self.indexer.size(),
             self.action_map.get(&VALIDATION_KEY).as_deref(),
-        );
+        ) {
+            // Java: com/google/devtools/build/lib/actions/cache/CompactPersistentActionCache.java:657 CompactPersistentActionCache.save
+            blaze_util::server_logger::info_with_cause(
+                "com.google.devtools.build.lib.actions.cache.CompactPersistentActionCache",
+                "save",
+                "Integrity check failed on the inmemory objects right before save",
+                &format!("java.io.IOException: {}", e),
+            );
+        }
 
         let index_size = self.indexer.save()?;
         let action_map_size = self.action_map.save()?;

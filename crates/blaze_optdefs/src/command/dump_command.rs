@@ -130,6 +130,7 @@ use super::skyframe_memory_dumper::DisplayMode;
 
 // Java: com/google/devtools/build/lib/runtime/commands/DumpCommand.java:102 DumpCommand.MemoryCollectionMode
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.runtime.commands.DumpCommand$MemoryCollectionMode"]
     /// How to dump Skyframe memory.
     // SHALLOW: the objects owned by a single SkyValue; DEEP: objects reachable from a single
     // SkyValue; TRANSITIVE: objects in the Skyframe transitive closure of a SkyValue; FULL: every
@@ -139,6 +140,7 @@ option_enum! {
 
 // Java: com/google/devtools/build/lib/runtime/commands/DumpCommand.java:114 DumpCommand.MemorySubjectType
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.runtime.commands.DumpCommand$MemorySubjectType"]
     /// Whose memory use we should measure.
     pub enum MemorySubjectType { STARLARK_MODULE, PACKAGE, CONFIGURED_TARGET }
 }
@@ -310,6 +312,7 @@ impl Converter for MemoryModeConverter {
 
 // Java: com/google/devtools/build/lib/runtime/commands/DumpCommand.java:305 DumpCommand.SkyframeDumpOption
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.runtime.commands.DumpCommand$SkyframeDumpOption"]
     /// Different ways to dump information about Skyframe.
     pub enum SkyframeDumpOption {
         OFF, SUMMARY, COUNT, VALUE, DEPS, RDEPS, FUNCTION_GRAPH, ACTIVE_DIRECTORIES,

@@ -100,7 +100,7 @@ fn exec_bzl_in(
                 bzl_file: label,
                 transitive_digest: vec![1, 2, 3],
                 bzl_visibility: None,
-                tools_repository: blaze_cmdline::repository_name::BAZEL_TOOLS.clone(),
+                tools_repository: Some(blaze_cmdline::repository_name::BAZEL_TOOLS.clone()),
                 fragment_names: vec!["cpp".to_owned(), "java".to_owned(), "apple".to_owned()],
                 main_repo_mapping: mapping,
             });

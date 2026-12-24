@@ -9,7 +9,6 @@ use blaze_vfs::syscall_cache::SyscallCache;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use blaze_cmdline::repository_name::BAZEL_TOOLS;
 use blaze_cmdline::{PackageIdentifier, RepositoryName};
 use blaze_optdefs::command::package_options::{LazyMacroExpansionPackages, PackageOptions};
 use blaze_packages::package::ConfigSettingVisibilityPolicy;
@@ -415,10 +414,8 @@ pub fn register_loading_functions(
     let bzl_load_function = BzlLoadFunction::create(Arc::new(BzlLoadConfig {
         bazel_starlark_environment: config.bazel_starlark_environment.clone(),
         directories: config.directories.clone(),
-        tools_repository: config
-            .tools_repository
-            .clone()
-            .unwrap_or_else(|| BAZEL_TOOLS.clone()),
+        // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:905 BzlLoadFunction.computeInternalWithCompiledBzl
+        tools_repository: config.tools_repository.clone(),
         fragment_names: config.fragment_names.clone(),
         hash_function: config.digest_function,
     }));

@@ -86,6 +86,7 @@ impl TransitiveTraversalValue {
         }
     }
 
+    // PORT: skipped (rust-idiom): inlined into for_target, its only caller in src/main: TransitiveTraversalValue.create
     // Java: com/google/devtools/build/lib/skyframe/TransitiveTraversalValue.java:67 TransitiveTraversalValue.forTarget
     fn for_target(target: &Target, error_message: Option<String>) -> Self {
         match error_message {

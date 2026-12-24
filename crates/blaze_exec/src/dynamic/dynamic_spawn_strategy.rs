@@ -217,6 +217,7 @@ impl DynamicSpawnStrategy {
                     panic!("java.lang.IllegalArgumentException: timeout value is negative");
                 }
                 if branch::interruptible_sleep(Duration::from_millis(delay as u64)).is_err() {
+                    branch.record_interrupted_message(branch::SLEEP_INTERRUPTED_MESSAGE);
                     return Err(ExecException::Interrupted);
                 }
             }
@@ -378,11 +379,54 @@ impl DynamicSpawnStrategy {
                     ..Default::default()
                 })),
             };
-            // PORT: skipped, logging (debugLog: "can be done neither locally nor remotely").
+            // Java: com/google/devtools/build/lib/dynamic/DynamicSpawnStrategy.java:398 DynamicSpawnStrategy.maybeExecuteNonDynamically
+            self.debug_log(|| {
+                format!(
+                    "Dynamic execution of {} can be done neither locally nor remotely\n",
+                    get_spawn_readable_id(spawn)
+                )
+            });
             return Err(UserExecException::new(failure).into());
         } else if !local_can_exec && remote_can_exec {
-            // PORT: skipped, logging (debugLog: "can only be done remotely", with the local
-            // strategies of the spawn and of the post-processing spawn).
+            // Java: com/google/devtools/build/lib/dynamic/DynamicSpawnStrategy.java:418 DynamicSpawnStrategy.maybeExecuteNonDynamically
+            self.debug_log(|| {
+                let dynamic_strategy_registry = action_execution_context
+                    .get_dynamic_strategy_registry()
+                    .expect("getContext(DynamicStrategyRegistry.class)");
+                let spawn_explanation = format!(
+                    "Local execution policy of the spawn {} dynamic execution, local strategies \
+                     of the spawn are {}",
+                    allows_or_forbids(execution_policy.can_run_locally()),
+                    strategy_list(
+                        &dynamic_strategy_registry
+                            .get_dynamic_spawn_action_contexts(spawn, DynamicMode::Local)
+                    )
+                );
+                let post_processing_spawn_explanation = match &post_processing_spawn {
+                    None => "the post-processing spawn doesn't exist".to_string(),
+                    Some(post_processing_spawn) => format!(
+                        "local execution policy of the post-processing spawn {} dynamic \
+                         execution, local strategies of the post-processing spawn are {}",
+                        allows_or_forbids(
+                            post_processing_spawn_execution_policy
+                                .expect("set with the spawn")
+                                .can_run_locally()
+                        ),
+                        strategy_list(
+                            &dynamic_strategy_registry.get_dynamic_spawn_action_contexts(
+                                &**post_processing_spawn,
+                                DynamicMode::Local
+                            )
+                        )
+                    ),
+                };
+                format!(
+                    "Dynamic execution of {} can only be done remotely: {}. And {}.\n",
+                    get_spawn_readable_id(spawn),
+                    spawn_explanation,
+                    post_processing_spawn_explanation
+                )
+            });
             return Ok(Some(branch::run_remotely(
                 spawn,
                 action_execution_context,
@@ -390,7 +434,22 @@ impl DynamicSpawnStrategy {
                 &self.delay_local_execution,
             )?));
         } else if local_can_exec && !remote_can_exec {
-            // PORT: skipped, logging (debugLog: "can only be done locally").
+            // Java: com/google/devtools/build/lib/dynamic/DynamicSpawnStrategy.java:423 DynamicSpawnStrategy.maybeExecuteNonDynamically
+            self.debug_log(|| {
+                let dynamic_strategy_registry = action_execution_context
+                    .get_dynamic_strategy_registry()
+                    .expect("getContext(DynamicStrategyRegistry.class)");
+                format!(
+                    "Dynamic execution of {} can only be done locally: Remote execution policy {} \
+                     it, remote strategies are {}.\n",
+                    get_spawn_readable_id(spawn),
+                    allows_or_forbids(execution_policy.can_run_remotely()),
+                    strategy_list(
+                        &dynamic_strategy_registry
+                            .get_dynamic_spawn_action_contexts(spawn, DynamicMode::Remote)
+                    )
+                )
+            });
             return Ok(Some(branch::run_locally(
                 spawn,
                 action_execution_context,
@@ -498,6 +557,23 @@ pub fn wait_branches(
             return Err(e);
         }
         Err(payload) => {
+            // A RuntimeException: the same line, with its getMessage().
+            // PORT: a panic that stands for a Java Error (which this catch does not take) also
+            // writes the line and cancels the remote branch here.
+            // Java: com/google/devtools/build/lib/dynamic/DynamicSpawnStrategy.java:528 DynamicSpawnStrategy.waitBranches
+            if options.debug_spawn_scheduler {
+                let (_, message) = branch::panic_simple_name_and_message(
+                    &branch::panic_payload_text(payload.as_ref()),
+                );
+                branch::debug_info(
+                    context,
+                    format!(
+                        "Cancelling remote branch of {} after local exception {}",
+                        get_spawn_readable_id(spawn),
+                        message.as_deref().unwrap_or("null")
+                    ),
+                );
+            }
             remote_branch.cancel();
             std::panic::resume_unwind(payload);
         }
@@ -664,6 +740,51 @@ pub(crate) fn stop_branch(
     Ok(())
 }
 
+impl DynamicSpawnStrategy {
+    /// The strategy's server-log record: Flogger names `stepLog` as the call site. The message
+    /// is the formatted text (Java's `%n` is `\n` here).
+    // Java: com/google/devtools/build/lib/dynamic/DynamicSpawnStrategy.java:725 DynamicSpawnStrategy.stepLog
+    fn step_log(level: blaze_util::server_logger::Level, cause: Option<&str>, message: &str) {
+        blaze_util::server_logger::log(
+            level,
+            "com.google.devtools.build.lib.dynamic.DynamicSpawnStrategy",
+            "stepLog",
+            message,
+            cause,
+        );
+    }
+
+    /// A FINE step record, only with `--debug_spawn_scheduler`. The arguments Java formats
+    /// eagerly read no state that the formatting changes, so `message` runs only when the
+    /// record is written (the option is set and the logger logs FINE).
+    // Java: com/google/devtools/build/lib/dynamic/DynamicSpawnStrategy.java:731 DynamicSpawnStrategy.debugLog
+    fn debug_log(&self, message: impl FnOnce() -> String) {
+        if self.options.debug_spawn_scheduler
+            && blaze_util::server_logger::is_loggable(
+                blaze_util::server_logger::Level::Fine,
+                "com.google.devtools.build.lib.dynamic.DynamicSpawnStrategy",
+            )
+        {
+            DynamicSpawnStrategy::step_log(
+                blaze_util::server_logger::Level::Fine,
+                None,
+                &message(),
+            );
+        }
+    }
+}
+
+/// `canRunLocally()` / `canRunRemotely()` ? "allows" : "forbids", as the debug lines word it.
+fn allows_or_forbids(allowed: bool) -> &'static str {
+    if allowed { "allows" } else { "forbids" }
+}
+
+/// `ImmutableList.toString()` of strategies: their `toString()`s in brackets, comma-separated.
+fn strategy_list(strategies: &[Arc<dyn SpawnStrategy>]) -> String {
+    let names: Vec<String> = strategies.iter().map(|s| s.to_string()).collect();
+    format!("[{}]", names.join(", "))
+}
+
 /// The primary output's pretty form, or the mnemonic and the owner's label.
 // Java: com/google/devtools/build/lib/dynamic/DynamicSpawnStrategy.java:750 DynamicSpawnStrategy.getSpawnReadableId
 pub(crate) fn get_spawn_readable_id(spawn: &dyn Spawn) -> String {
@@ -721,7 +842,13 @@ impl SpawnStrategy for DynamicSpawnStrategy {
         {
             return Ok(non_dynamic_results);
         }
-        // PORT: skipped, logging (debugLog "Dynamic execution of %s beginning").
+        // Java: com/google/devtools/build/lib/dynamic/DynamicSpawnStrategy.java:213 DynamicSpawnStrategy.exec
+        self.debug_log(|| {
+            format!(
+                "Dynamic execution of {} beginning\n",
+                get_spawn_readable_id(spawn)
+            )
+        });
         // else both can exec. Fallthrough to below.
 
         let strategy_that_cancelled: Mutex<Option<DynamicMode>> = Mutex::new(None);
@@ -813,7 +940,23 @@ impl SpawnStrategy for DynamicSpawnStrategy {
                     }
                 }
             }
-            // PORT: skipped, logging (debugLog "Dynamic execution of %s ended with ...").
+            // Java: com/google/devtools/build/lib/dynamic/DynamicSpawnStrategy.java:261 DynamicSpawnStrategy.exec
+            self.debug_log(|| {
+                format!(
+                    "Dynamic execution of {} ended with local {}, remote {}\n",
+                    get_spawn_readable_id(spawn),
+                    if local_branch.is_cancelled() {
+                        "cancelled"
+                    } else {
+                        "done"
+                    },
+                    if remote_branch.is_cancelled() {
+                        "cancelled"
+                    } else {
+                        "done"
+                    }
+                )
+            });
             match results {
                 Ok(r) => r,
                 Err(payload) => std::panic::resume_unwind(payload),

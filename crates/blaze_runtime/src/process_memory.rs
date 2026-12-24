@@ -141,9 +141,19 @@ mod tests {
         assert!(usage.get_used() > 0);
         assert!(usage.get_committed() > 0);
         assert!(usage.get_max() >= usage.get_committed());
-        // Resident memory first: the peak read after it is at least as large.
-        let total = total_memory();
-        assert!(peak_resident_bytes().unwrap() >= total);
+        assert!(total_memory() > 0);
+        assert!(peak_resident_bytes().is_some());
+        // The peak against the resident size from ONE read of the status file: within one read
+        // the kernel reports VmHWM as at least VmRSS, but a later read can report a peak below an
+        // earlier read's resident size when other threads freed memory in between.
+        let status = std::fs::read("/proc/self/status").unwrap();
+        let resident_kb = parse_status_kb(&status, "VmRSS:").unwrap();
+        let peak_kb = parse_status_kb(&status, "VmHWM:").unwrap();
+        assert!(resident_kb > 0);
+        assert!(
+            peak_kb >= resident_kb,
+            "VmHWM {peak_kb} kB < VmRSS {resident_kb} kB"
+        );
     }
 
     static SWEEPS_RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);

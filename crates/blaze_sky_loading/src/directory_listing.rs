@@ -191,6 +191,7 @@ impl DirectoryListingStateFunction {
 ///
 /// Note that dirents that are themselves symlinks are *not* resolved. Consumers of such a dirent
 /// are responsible for resolving the symlink entry via an appropriate FileValue.
+// PORT: skipped (rust-idiom): the derived PartialEq of the DifferentRealPath variant compares real_dir_rooted_path and directory_listing_state_value as Java does: DirectoryListingValue.DifferentRealPathDirectoryListingValue.equals
 // Java: com/google/devtools/build/lib/skyframe/DirectoryListingValue.java:41 DirectoryListingValue
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DirectoryListingValue {

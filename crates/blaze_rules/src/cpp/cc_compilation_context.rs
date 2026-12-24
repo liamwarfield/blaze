@@ -562,6 +562,7 @@ impl CcCompilationContext {
     /// The artifact of the owner's C++ module map; `None` when it has none.
     // Java: com/google/devtools/build/lib/rules/cpp/CcCompilationContext.java:546 CcCompilationContext.getCppModuleMap
     // Java: com/google/devtools/build/lib/rules/cpp/CppModuleMap.java:30 CppModuleMap.getArtifact
+    // PORT: skipped (dead-at-pin): only Bazel's own tests call it (ObjcLibraryTest, StarlarkCcCommonTest); Starlark reads the field _exporting_module_maps directly: CcCompilationContext.getExportingModuleMaps
     // PORT: stands for `getCppModuleMap()` followed by `getArtifact()`; Java's `CppModuleMap`
     // wrapper is not kept because nothing native reads its name (see the free
     // `get_cpp_module_map`, which reads the field when the context is made).

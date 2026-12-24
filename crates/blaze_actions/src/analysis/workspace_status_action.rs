@@ -191,8 +191,9 @@ pub trait WorkspaceStatusActionFactory: Send + Sync {
     /// Used to construct a `BuildInfoEvent` at the end of builds in which no such event was
     /// posted.
     // Java: com/google/devtools/build/lib/analysis/WorkspaceStatusAction.java:159 Factory.createDummyWorkspaceStatus
-    // PORT: the `@Nullable WorkspaceInfoFromDiff` parameter is not ported (no Bazel
-    // implementation reads it).
+    // PORT: skipped, unused at the pin: the `@Nullable WorkspaceInfoFromDiff` parameter; its one
+    // caller (CommandEnvironment.java:1120) passes it and the only implementation
+    // (BazelWorkspaceStatusModule.java:271-274) returns an empty map without reading it.
     fn create_dummy_workspace_status(&self) -> BTreeMap<String, String>;
 }
 

@@ -454,7 +454,8 @@ impl FragmentFactory {
         fragment_class: FragmentClass,
     ) -> Result<Option<Arc<dyn Fragment>>, InvalidConfigurationException> {
         // catch (InvocationTargetException e): a RuntimeException of the constructor (here a
-        // panic that ports a Java exception, "<Class>: <message>") becomes
+        // panic that ports a Java exception in the house form, "<Class>: <message>" or
+        // "<Class>" alone, of a class blaze_util::java_exception holds) becomes
         // `IllegalStateException(fragmentClass + " lacks constructor(BuildOptions)", e)`. Other
         // panics (Blaze's own failures) go on as they are.
         let fragment = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -466,7 +467,10 @@ impl FragmentFactory {
                     .downcast_ref::<String>()
                     .cloned()
                     .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()));
-                match message.as_deref().and_then(java_lang_exception) {
+                match message
+                    .as_deref()
+                    .and_then(blaze_util::java_exception::throwable_to_string)
+                {
                     // Java: com/google/devtools/build/lib/analysis/config/FragmentFactory.java:117 FragmentFactory.makeFragment
                     // (the class in full, as `Throwable.toString` prints it)
                     Some(cause) => panic!(
@@ -485,22 +489,6 @@ impl FragmentFactory {
             None
         })
     }
-}
-
-/// `Throwable.toString()` of a panic message that ports a `java.lang` exception
-/// ("ClassCastException: ..." becomes "java.lang.ClassCastException: ..."); `None` for any other
-/// message.
-fn java_lang_exception(message: &str) -> Option<String> {
-    const JAVA_LANG: [&str; 4] = [
-        "ClassCastException",
-        "NullPointerException",
-        "IllegalStateException",
-        "IllegalArgumentException",
-    ];
-    let (class, _) = message.split_once(':')?;
-    JAVA_LANG
-        .contains(&class)
-        .then(|| format!("java.lang.{message}"))
 }
 
 #[cfg(test)]

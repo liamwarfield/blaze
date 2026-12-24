@@ -96,14 +96,9 @@ fn assert_starlark_options_exactly(
 #[test]
 fn test_target_environment() {
     let mut t = ConfigurationTestCase::new();
-    // PORT: BuildConfigurationValue.getTargetEnvironments is not ported; Java returns
-    // `options.targetEnvironments` (CoreOptions).
     let target_environments = |config: &Arc<BuildConfigurationValue>| -> Vec<Label> {
         config
-            .get_options()
-            .get::<CoreOptions>()
-            .expect("CoreOptions")
-            .target_environments
+            .get_target_environments()
             .iter()
             .map(|l| l.0.clone())
             .collect()

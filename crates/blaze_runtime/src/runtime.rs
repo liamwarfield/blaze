@@ -1159,7 +1159,7 @@ impl BlazeRuntime {
         let output_base: Option<PathFragment> =
             startup_options.output_base.as_ref().map(|p| p.0.clone());
 
-        // PORT: forceJniLinking is not needed (no JNI).
+        // PORT: skipped (rust-idiom): not needed, there is no JNI library to link early: BlazeRuntime.forceJniLinking
 
         // From the point of view of the Java program --install_base, --output_base,
         // --output_user_root, and --failure_detail_out are mandatory options, despite the comment
@@ -1698,13 +1698,22 @@ fn run_exec_request_in_batch_mode(request: &ExecRequest) -> i32 {
         Err(e) => {
             // We are in batch mode, thus, stdout/stderr are the same as that of the client.
             // The message of the JDK's ProcessBuilder.start IOException.
-            let message = format!(
-                "Cannot run program \"{}\" (in directory \"{}\"): error={}, {}",
-                argv[0],
-                working_directory,
-                e.raw_os_error().unwrap_or(0),
-                strerror(e.raw_os_error().unwrap_or(0))
-            );
+            let message = match e.raw_os_error() {
+                // PORT: deviation: std reports its own failures in the parent (a fork or
+                // clone's EAGAIN or ENOMEM, its pipes) with a raw errno too, which cannot be
+                // told from the child's; for those Java prints its parent-side form
+                // (ProcessImpl_md.c:766-777, :729-736, :374-383).
+                Some(errnum) => blaze_shell::java_process::exec_failed_start_message(
+                    &argv[0],
+                    Some(working_directory.as_str()),
+                    errnum,
+                ),
+                // PORT: not ported yet: Java's check for a NUL in the command
+                // (ProcessBuilder.java:1073), which a binary's `args` reach (RunCommand.java:246,
+                // :649, :582; a BUILD string's octal escape, Lexer.java:365-394); no oracle record
+                // holds its text, so std's own message stands here.
+                None => e.to_string(),
+            };
             // System.err.println(...)
             blaze_events::io::system_err_println(&format!(
                 "Cannot execute process for 'run' command: {message}"
@@ -1712,13 +1721,6 @@ fn run_exec_request_in_batch_mode(request: &ExecRequest) -> i32 {
             ExitCode::LOCAL_ENVIRONMENTAL_ERROR.get_numeric_exit_code()
         }
     }
-}
-
-/// The C library's text of an errno value (the JDK's `error=N, <strerror>` message part).
-fn strerror(errno: i32) -> String {
-    // SAFETY: strerror returns a pointer to a NUL-terminated static or thread-local string.
-    let message = unsafe { std::ffi::CStr::from_ptr(libc::strerror(errno)) };
-    blaze_util::string_encoding::latin1_decode(message.to_bytes()).into_owned()
 }
 
 #[cfg(test)]

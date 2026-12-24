@@ -115,6 +115,7 @@ mod generated_tests {
 
 // Java: com/google/devtools/build/lib/runtime/mobileinstall/MobileInstallCommand.java:82 MobileInstallCommand.Mode
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.runtime.mobileinstall.MobileInstallCommand$Mode"]
     /// An enumeration of all the modes that mobile-install supports.
     pub enum Mode { CLASSIC, CLASSIC_INTERNAL_TEST_DO_NOT_USE, SKYLARK }
 }

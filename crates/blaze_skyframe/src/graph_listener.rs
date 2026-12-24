@@ -254,6 +254,9 @@ impl crate::Evaluator {
     /// Wraps this evaluator's graph so that `listener` is told about the calls on its node
     /// entries.
     // Java: com/google/devtools/build/skyframe/MemoizingEvaluator.java:171 MemoizingEvaluator.injectGraphTransformerForTesting
+    // PORT: not ported yet: the in-test check of InMemoryMemoizingEvaluator.java:191
+    // (`checkState(TestType.isInTest())`, TestType.java:38-48); it is its own step (review of
+    // 58d, K-2).
     // Java: src/test/java/com/google/devtools/build/skyframe/NotifyingHelper.java:38 NotifyingHelper.makeNotifyingTransformer
     pub fn inject_graph_listener_for_testing(&self, listener: Arc<dyn Listener>) {
         self.graph.listeners_for_testing.inject(listener);

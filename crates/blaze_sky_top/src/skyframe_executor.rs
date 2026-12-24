@@ -77,8 +77,24 @@ use crate::target_pattern_phase::{
 use blaze_repo_rules::external_repos::BzlmodExternalRepos;
 use blaze_repo_rules::setup::{CommandInputs, FetchSetup};
 
-/// `SkyframeExecutor.DEFAULT_THREAD_COUNT`.
+/// The production value of `SkyframeExecutor.DEFAULT_THREAD_COUNT`.
+///
+/// PORT: kept for the callers in other crates until they call [`default_thread_count`], which
+/// ports Java's choice; this crate's evaluations call that function.
 pub const DEFAULT_THREAD_COUNT: usize = 200;
+
+/// `SkyframeExecutor.DEFAULT_THREAD_COUNT`: fewer threads when this process runs inside a test
+/// (`TestType.isInTest()`, the environment the test runner sets).
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:381 SkyframeExecutor.DEFAULT_THREAD_COUNT
+pub fn default_thread_count() -> usize {
+    default_thread_count_for(blaze_util::test_type::TestType::is_in_test())
+}
+
+/// The thread count [`default_thread_count`] chooses, with `TestType.isInTest()` as `in_test`.
+fn default_thread_count_for(in_test: bool) -> usize {
+    // Reduce thread count while running tests of Bazel.
+    if in_test { 5 } else { 200 }
+}
 
 /// What a command hands the executor (Java: `BlazeDirectories`, the command's options and
 /// environment).
@@ -138,11 +154,16 @@ pub use crate::rule_class_providers::RuleClassProviders;
 /// Why the executor could not be created.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum SkyframeExecutorCreationError {
-    /// The repository setup (`BazelRepositoryModule.beforeCommand`) failed.
+    /// The repository setup failed without an `ExternalRepository` code: its refusal of the
+    /// default repository cache for a command set up without an output user root
+    /// (`blaze_repo_rules::setup`, Blaze only).
     #[error("{0}")]
     ExternalRepos(String),
-    /// `BzlmodConfigError` or an `AbruptExitException` of `BazelRepositoryModule.beforeCommand`
-    /// (message and `ExternalRepository` code name).
+    /// The repository setup failed with an `ExternalRepository` code (message and code name):
+    /// `CommandEnvironment.<init>`'s refusal of a non-positive `--http_max_parallel_downloads`,
+    /// or a check of `BazelRepositoryModule.beforeCommand` that no module made for this command
+    /// (a caller of `create` without the runtime's module; with it, the module's
+    /// `beforeCommand` fails the command before any executor).
     #[error("{message}")]
     Bzlmod { message: String, code: &'static str },
     /// `setBaselineConfiguration` failed (the exec transition could not be loaded or applied).
@@ -155,6 +176,12 @@ pub enum SkyframeExecutorCreationError {
     /// `Skyfocus.Code.NON_ACTIVE_DIRECTORIES_CHANGE`).
     #[error("{0}")]
     Skyfocus(String),
+    /// `SkyframeExecutor.handleDiffs` threw the `AbruptExitException` of a stat that failed while
+    /// it checked the files a diff names (the one of
+    /// FileSystemValueCheckerInferringAncestors.java:216-233, `DIFF_STAT_FAILED`); its detailed
+    /// exit code, displayed as its message.
+    #[error("{}", .0.get_failure_detail().map_or("", |d| d.message.as_str()))]
+    DiffStatFailed(blaze_util::DetailedExitCode),
     /// `setBaselineConfiguration` was interrupted while it loaded the exec transition's .bzl file
     /// (Java's `InterruptedException`).
     #[error("build interrupted")]
@@ -1071,6 +1098,18 @@ impl SkyframeExecutor {
                         return Err(SkyframeExecutorCreationError::Skyfocus(message));
                     }
                 }
+                // handleDiffs threw out of this sync (SkyframeExecutor.java:3935): the graph is
+                // given back as for the Skyfocus refusal above (the failed path entry's diff was
+                // neither applied nor marked processed).
+                // PORT: Java's exception leaves the sync directly; Blaze hands it over through the
+                // incremental state to here, the route of the Skyfocus refusal.
+                if let Some(detailed_exit_code) = incremental.state.take_handle_diffs_abrupt_exit()
+                {
+                    handle.state().clone().put_back(handle, evaluator);
+                    return Err(SkyframeExecutorCreationError::DiffStatFailed(
+                        detailed_exit_code,
+                    ));
+                }
                 (evaluator, Some(handle))
             }
             None => {
@@ -1658,7 +1697,7 @@ impl SkyframeExecutor {
             blaze_util::profiler::ProfilerTask::INFO,
             "applyInvalidation",
         );
-        self.evaluate(&[], false, DEFAULT_THREAD_COUNT, event_handler)
+        self.evaluate(&[], false, default_thread_count(), event_handler)
             .map(|_| ())
     }
 
@@ -1765,7 +1804,7 @@ impl SkyframeExecutor {
         let eval_result = self.evaluate(
             &[SkyKey::new(key)],
             false,
-            DEFAULT_THREAD_COUNT,
+            default_thread_count(),
             event_handler,
         )?;
         let Some(dep_graph_value) = eval_result.get(&key) else {
@@ -1827,7 +1866,7 @@ impl SkyframeExecutor {
         let result = self.evaluate(
             &[SkyKey::new(key.clone())],
             /* keep_going= */ false,
-            DEFAULT_THREAD_COUNT,
+            default_thread_count(),
             event_handler,
         )?;
         let mut ignored_paths = IgnoredSubdirectories::empty();
@@ -2238,7 +2277,7 @@ impl SkyframeExecutor {
             self.evaluate(
                 sky_keys,
                 keep_going,
-                DEFAULT_THREAD_COUNT,
+                default_thread_count(),
                 event_handler.clone(),
             )
         })
@@ -3873,5 +3912,19 @@ mod rewinding_enabled_tests {
         )));
         // A command without BuildRequestOptions (Java: `buildRequestOptions != null && ...`).
         assert!(!rewinding_enabled(&parser(false, &[])));
+    }
+}
+
+#[cfg(test)]
+mod default_thread_count_tests {
+    use super::default_thread_count_for;
+
+    /// Blaze only: the choice of `SkyframeExecutor.DEFAULT_THREAD_COUNT`
+    /// (SkyframeExecutor.java:381-385) with `TestType.isInTest()` as the argument: 5 inside a
+    /// test, 200 outside.
+    #[test]
+    fn blaze_only_default_thread_count_is_five_in_a_test_and_two_hundred_outside() {
+        assert_eq!(default_thread_count_for(true), 5);
+        assert_eq!(default_thread_count_for(false), 200);
     }
 }

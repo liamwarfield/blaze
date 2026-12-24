@@ -119,6 +119,7 @@ mod generated_tests {
 
 // Java: com/google/devtools/build/lib/rules/android/WriteAdbArgsAction.java:101 WriteAdbArgsAction.StartType
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.rules.android.WriteAdbArgsAction$StartType"]
     /// Specifies how the app should be started/stopped.
     // NO: the app will not be restarted after install. COLD: the app will be restarted from a
     // clean state after install. WARM: the app will save its state before installing, and be

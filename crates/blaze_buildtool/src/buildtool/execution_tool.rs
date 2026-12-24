@@ -1991,7 +1991,7 @@ pub fn run_exclusive_test_skymeld(
 /// by the command's BEP side, which owns the `BuildToolLogCollection`
 /// ([`ExecutionEventCollector::critical_path_tool_log`]); so are the profiler's stop and the
 /// profile's tool log entry (blaze_runtime `profiler_init::stop_and_publish_profile`). The logger
-/// lines go to the server log, which is not ported.
+/// lines go to the server log (blaze_util `server_logger`).
 // Java: com/google/devtools/build/lib/runtime/BuildSummaryStatsModule.java:153 BuildSummaryStatsModule.buildComplete
 pub fn report_build_summary_stats(
     reporter: &dyn ExtendedEventHandler,

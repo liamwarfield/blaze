@@ -585,6 +585,7 @@ mod generated_tests {
 
 // Java: com/google/devtools/build/lib/query2/query/output/QueryOptions.java:86 QueryOptions.OrderOutput
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.query2.query.output.QueryOptions$OrderOutput"]
     /// Whether and how output should be ordered.
     pub enum OrderOutput { NO, DEPS, AUTO, FULL }
 }

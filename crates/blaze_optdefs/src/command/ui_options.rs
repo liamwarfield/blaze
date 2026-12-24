@@ -211,12 +211,14 @@ mod generated_tests {
 
 // Java: com/google/devtools/build/lib/runtime/UiOptions.java:38 UiOptions.UseColor
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.runtime.UiOptions$UseColor"]
     /// Enum to select whether color output is enabled or not.
     pub enum UseColor { YES, NO, AUTO }
 }
 
 // Java: com/google/devtools/build/lib/runtime/UiOptions.java:45 UiOptions.UseCurses
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.runtime.UiOptions$UseCurses"]
     /// Enum to select whether curses output is enabled or not.
     pub enum UseCurses { YES, NO, AUTO }
 }

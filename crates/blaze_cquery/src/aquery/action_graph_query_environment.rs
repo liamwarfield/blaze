@@ -137,41 +137,7 @@ impl ActionGraphQueryEnvironment {
         &self,
         configured_target_value: &KeyedConfiguredTargetValue,
     ) -> Vec<Option<Arc<AspectValue>>> {
-        let mut result: Vec<Option<Arc<AspectValue>>> = Vec::new();
-        let sky_key = crate::post_analysis_query_environment::lookup_key_to_sky_key(
-            &crate::post_analysis_query_environment::get_configured_target_key(
-                configured_target_value,
-            ),
-        );
-        // Iterables.concat(walkableGraph.getReverseDeps(ImmutableList.of(skyKey)).values())
-        let rev_deps: Vec<SkyKey> = self
-            .get_graph()
-            .get_reverse_deps(&[sky_key])
-            .into_iter()
-            .flat_map(|(_, rev_deps)| rev_deps)
-            .collect();
-        let label = configured_target_value.get_configured_target().get_label();
-        for rev_dep in rev_deps {
-            let sky_function_name = rev_dep.function_name();
-            if sky_function_name == ASPECT {
-                let aspect_value = self.get_aspect_value(&rev_dep);
-                let aspect_key = rev_dep
-                    .downcast::<AspectKey>()
-                    .unwrap_or_else(|| panic!("ClassCastException: {:?}", rev_dep));
-                if *aspect_key.get_label() == label {
-                    // result.add(aspectValue)
-                    let present = result.iter().any(|v| match (v, &aspect_value) {
-                        (None, None) => true,
-                        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                        _ => false,
-                    });
-                    if !present {
-                        result.push(aspect_value);
-                    }
-                }
-            }
-        }
-        result
+        get_aspect_values_in(&**self.get_graph(), configured_target_value)
     }
 }
 
@@ -294,4 +260,47 @@ impl TargetAccessor<KeyedConfiguredTargetValue> for ActionGraphQueryEnvironment 
         )
         .into())
     }
+}
+
+/// [`ActionGraphQueryEnvironment::get_aspect_values`] over the graph alone, for aquery's parallel
+/// output tasks, which hold the graph through a shared handle (the accessor's `walkableGraph`).
+/// The body of ConfiguredTargetValueAccessor.getAspectValues (ConfiguredTargetValueAccessor.java:163),
+/// whose marker is on the method.
+pub fn get_aspect_values_in(
+    graph: &dyn WalkableGraph,
+    configured_target_value: &KeyedConfiguredTargetValue,
+) -> Vec<Option<Arc<AspectValue>>> {
+    let mut result: Vec<Option<Arc<AspectValue>>> = Vec::new();
+    let sky_key = crate::post_analysis_query_environment::lookup_key_to_sky_key(
+        &crate::post_analysis_query_environment::get_configured_target_key(configured_target_value),
+    );
+    // Iterables.concat(walkableGraph.getReverseDeps(ImmutableList.of(skyKey)).values())
+    let rev_deps: Vec<SkyKey> = graph
+        .get_reverse_deps(&[sky_key])
+        .into_iter()
+        .flat_map(|(_, rev_deps)| rev_deps)
+        .collect();
+    let label = configured_target_value.get_configured_target().get_label();
+    for rev_dep in rev_deps {
+        let sky_function_name = rev_dep.function_name();
+        if sky_function_name == ASPECT {
+            let aspect_value =
+                crate::post_analysis_query_environment::get_aspect_value(graph, &rev_dep);
+            let aspect_key = rev_dep
+                .downcast::<AspectKey>()
+                .unwrap_or_else(|| panic!("ClassCastException: {:?}", rev_dep));
+            if *aspect_key.get_label() == label {
+                // result.add(aspectValue)
+                let present = result.iter().any(|v| match (v, &aspect_value) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    _ => false,
+                });
+                if !present {
+                    result.push(aspect_value);
+                }
+            }
+        }
+    }
+    result
 }

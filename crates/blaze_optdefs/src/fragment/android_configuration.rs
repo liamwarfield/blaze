@@ -1,5 +1,5 @@
 //! The options of `rules/android/AndroidConfiguration.java` (`AndroidConfiguration.Options`, its
-//! converters and value enums). The fragment itself is not ported here.
+//! converters and value enums). The fragment is in blaze_build_config `fragments/android_configuration.rs`.
 
 use blaze_cmdline::Label;
 use blaze_options::Foreign;
@@ -40,6 +40,7 @@ blaze_options::enum_converter!(
 
 blaze_options::option_enum! {
     #[starlark_value]
+    #[java_class = "com.google.devtools.build.lib.rules.android.AndroidConfiguration$ConfigurationDistinguisher"]
     // Java: com/google/devtools/build/lib/rules/android/AndroidConfiguration.java:93 AndroidConfiguration.ConfigurationDistinguisher
     /// Value used to avoid multiple configurations from conflicting.
     ///
@@ -60,6 +61,7 @@ impl AndroidConfigurationConfigurationDistinguisher {
 }
 
 blaze_options::option_enum! {
+    #[java_class = "com.google.devtools.build.lib.rules.android.AndroidConfiguration$ApkSigningMethod"]
     // Java: com/google/devtools/build/lib/rules/android/AndroidConfiguration.java:116 AndroidConfiguration.ApkSigningMethod
     /// Which APK signing method to use with the debug key for rules that build APKs.
     ///
@@ -100,6 +102,7 @@ impl AndroidConfigurationApkSigningMethod {
 
 blaze_options::option_enum! {
     #[starlark_value]
+    #[java_class = "com.google.devtools.build.lib.rules.android.AndroidConfiguration$AndroidManifestMerger"]
     // Java: com/google/devtools/build/lib/rules/android/AndroidConfiguration.java:159 AndroidConfiguration.AndroidManifestMerger
     /// Types of android manifest mergers.
     pub enum AndroidConfigurationAndroidManifestMerger { LEGACY, ANDROID, FORCE_ANDROID }
@@ -133,6 +136,7 @@ impl AndroidConfigurationAndroidManifestMerger {
 
 blaze_options::option_enum! {
     #[starlark_value]
+    #[java_class = "com.google.devtools.build.lib.rules.android.AndroidConfiguration$ManifestMergerOrder"]
     // Java: com/google/devtools/build/lib/rules/android/AndroidConfiguration.java:188 AndroidConfiguration.ManifestMergerOrder
     /// Orders for merging android manifests.
     pub enum AndroidConfigurationManifestMergerOrder {

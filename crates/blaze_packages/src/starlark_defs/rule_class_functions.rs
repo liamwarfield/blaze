@@ -326,12 +326,14 @@ fn allowlist_entry_repos_match(
 
 /// The `RuleDefinitionEnvironment` of a .bzl evaluation (Java: the rule class provider).
 struct BzlRuleDefinitionEnvironment {
-    tools_repository: RepositoryName,
+    tools_repository: Option<RepositoryName>,
 }
 
 impl RuleDefinitionEnvironment for BzlRuleDefinitionEnvironment {
     fn get_tools_repository(&self) -> RepositoryName {
-        self.tools_repository.clone()
+        self.tools_repository
+            .clone()
+            .unwrap_or_else(|| crate::native_rules::rule_class_provider::null_tools_repository())
     }
 }
 
@@ -1517,7 +1519,7 @@ pub fn analysis_test<'v>(
     // Java: thread.getThreadLocal(RuleDefinitionEnvironment.class), the rule class provider,
     // whose tools repository is @bazel_tools in Bazel (BazelRuleClassProvider.setup).
     let env = BzlRuleDefinitionEnvironment {
-        tools_repository: blaze_cmdline::repository_name::BAZEL_TOOLS.clone(),
+        tools_repository: Some(blaze_cmdline::repository_name::BAZEL_TOOLS.clone()),
     };
     let empty = eval.heap().alloc(starlark::values::list::AllocList::EMPTY);
     let starlark_rule_function = create_rule(

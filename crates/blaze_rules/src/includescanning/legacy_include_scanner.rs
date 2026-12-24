@@ -126,9 +126,9 @@ impl LocateOnPathResult {
 ///
 /// Maintains caches for parses and search-matches for performance.
 ///
-/// PORT: the traversal runs in the calling thread (Java's `--experimental_include_scanning_
-/// parallelism=0`, a direct executor), with an explicit work list in place of the recursion
-/// (`process` → `findAndProcess` → `processAsyncIfNotExtracted`), and without the shuffling.
+/// PORT: the traversal runs in the calling thread, as Java's does with
+/// `--experimental_include_scanning_parallelism=0` (a direct executor, on which each `execute`
+/// runs its task in place), and without the shuffling.
 /// At the pin each file's inclusions are shuffled with the static `Random(88)` for any
 /// parallelism, 0 included (`shouldShuffle` is `!useAsyncExecution`,
 /// IncludeScanningModule.java:372-376; LegacyIncludeScanner.java:819-827); Blaze does not
@@ -594,14 +594,6 @@ fn check_for_interrupt(operation: &str, source: &Artifact) -> Result<(), Include
     Ok(())
 }
 
-/// One pending `process(source, contextPathPos, contextKind, visited)` call of the visitor.
-// Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:849 IncludeVisitor.processAsyncIfNotExtracted
-struct PendingVisit {
-    source: Artifact,
-    context_path_pos: i32,
-    context_kind: Option<Kind>,
-}
-
 /// Implements the traversal over source files (see the PORT note on [`LegacyIncludeScanner`]).
 // Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:675 LegacyIncludeScanner.IncludeVisitor
 struct IncludeVisitor<'a> {
@@ -611,7 +603,6 @@ struct IncludeVisitor<'a> {
     header_data: &'a IncludeScanningHeaderData,
     /// The set of all processed inclusions, to avoid processing duplicate inclusions.
     visited_inclusions: HashSet<ArtifactWithInclusionContext>,
-    pending: Vec<PendingVisit>,
 }
 
 impl IncludeVisitor<'_> {
@@ -627,11 +618,11 @@ impl IncludeVisitor<'_> {
         // Process cmd line includes, if specified.
         if !cmdline_includes.is_empty() {
             self.process_cmdline_includes(main_source, cmdline_includes, includes)?;
-            self.sync(includes)?;
+            self.sync()?;
         }
 
-        self.process_bulk_async(sources, includes);
-        self.sync(includes)?;
+        self.process_bulk_async(sources, includes)?;
+        self.sync()?;
 
         // Process include hints
         let scanner = self.scanner;
@@ -639,15 +630,15 @@ impl IncludeVisitor<'_> {
             // Hints.syscallCache: the executor's cache, as the context has it (see Hints::new).
             let syscall_cache = self.action_execution_context.get_syscall_cache();
             // Follow "path" hints.
-            self.process_bulk_async(path_hints, includes);
+            self.process_bulk_async(path_hints, includes)?;
             // Follow "file" hints for the primary sources.
             for source in sources {
                 self.process_file_level_hints_async(
                     &hints.get_file_level_hinted_inclusions_legacy(source, &syscall_cache),
                     includes,
-                );
+                )?;
             }
-            self.sync(includes)?;
+            self.sync()?;
 
             // Follow "file" hints for all included headers, transitively.
             let mut frontier: Vec<Artifact> = includes.iter().cloned().collect();
@@ -657,9 +648,9 @@ impl IncludeVisitor<'_> {
                     self.process_file_level_hints_async(
                         &hints.get_file_level_hinted_inclusions_legacy(include, &syscall_cache),
                         &mut adjacent,
-                    );
+                    )?;
                 }
-                self.sync(&mut adjacent)?;
+                self.sync()?;
                 // Keep novel nodes as the next frontier.
                 adjacent.retain(|a| includes.insert(a.clone()));
                 frontier = adjacent.into_iter().collect();
@@ -668,17 +659,16 @@ impl IncludeVisitor<'_> {
         Ok(())
     }
 
-    /// Block for the completion of all outstanding visitations: here, run them.
+    /// Block for the completion of all outstanding visitations. Every task has already run in
+    /// place (see the PORT note on [`LegacyIncludeScanner`]), so none is outstanding.
+    ///
+    /// PORT: a task's error comes back through `?` at once and ends the walk. Java's FAIL_FAST
+    /// visitor saves the most severe error of a task, refuses the tasks enqueued after it, lets
+    /// the calling frames go on, and throws the saved error here
+    /// (AbstractQueueVisitor.java:343-379, :428-433, :488-491). The two differ only in which
+    /// error is reported when a calling frame raises a second one.
     // Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:757 IncludeVisitor.sync
-    fn sync(&mut self, visited: &mut IndexSet<Artifact>) -> Result<(), IncludeScanningError> {
-        while let Some(visit) = self.pending.pop() {
-            self.process(
-                &visit.source,
-                visit.context_path_pos,
-                visit.context_kind,
-                visited,
-            )?;
-        }
+    fn sync(&mut self) -> Result<(), IncludeScanningError> {
         Ok(())
     }
 
@@ -779,14 +769,28 @@ impl IncludeVisitor<'_> {
             if self.header_data.is_modular_header(&include_file) {
                 return Ok(());
             }
-            // processAsyncIfNotExtracted
-            self.pending.push(PendingVisit {
-                source: include_file,
+            self.process_async_if_not_extracted(
+                &include_file,
                 context_path_pos,
                 context_kind,
-            });
+                visited,
+            )?;
         }
         Ok(())
+    }
+
+    /// Same as [`Self::process`], but in Java it runs on the pool when the `#include` lines of
+    /// `source` have not been extracted yet. On the direct executor both branches run `process`
+    /// in place, in this frame.
+    // Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:849 IncludeVisitor.processAsyncIfNotExtracted
+    fn process_async_if_not_extracted(
+        &mut self,
+        source: &Artifact,
+        context_path_pos: i32,
+        context_kind: Option<Kind>,
+        visited: &mut IndexSet<Artifact>,
+    ) -> Result<(), IncludeScanningError> {
+        self.process(source, context_path_pos, context_kind, visited)
     }
 
     /// Processes a given list of includes for a given base file and populates the provided set
@@ -811,19 +815,22 @@ impl IncludeVisitor<'_> {
 
     /// Processes a bunch sources and adds them and their included files to the provided set.
     // Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:933 IncludeVisitor.processBulkAsync
-    fn process_bulk_async(&mut self, sources: &[Artifact], visited: &mut IndexSet<Artifact>) {
+    fn process_bulk_async(
+        &mut self,
+        sources: &[Artifact],
+        visited: &mut IndexSet<Artifact>,
+    ) -> Result<(), IncludeScanningError> {
         for source in sources {
             // TODO(djasper): This looks suspicious. We should only stop based on
             // visitedInclusions.
             if !visited.insert(source.clone()) {
                 continue;
             }
-            self.pending.push(PendingVisit {
-                source: source.clone(),
-                context_path_pos: -1,
-                context_kind: None,
-            });
+            self.process_async_if_not_extracted(
+                source, /* context_path_pos= */ -1, /* context_kind= */ None, visited,
+            )?;
         }
+        Ok(())
     }
 
     // Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:945 IncludeVisitor.processFileLevelHintsAsync
@@ -831,12 +838,13 @@ impl IncludeVisitor<'_> {
         &mut self,
         sources: &[Artifact],
         also_visited: &mut IndexSet<Artifact>,
-    ) {
+    ) -> Result<(), IncludeScanningError> {
         // Early-out if there's nothing to do to avoid enqueuing a closure
         if sources.is_empty() {
-            return;
+            return Ok(());
         }
-        self.process_bulk_async(sources, also_visited);
+        // `execute` on the direct executor: the task runs in place.
+        self.process_bulk_async(sources, also_visited)
     }
 }
 
@@ -875,7 +883,6 @@ impl IncludeScanner for LegacyIncludeScanner {
             grep_includes,
             header_data: include_scanning_header_data,
             visited_inclusions: HashSet::new(),
-            pending: Vec::new(),
         };
         visitor.process_internal(
             main_source,
@@ -884,5 +891,181 @@ impl IncludeScanner for LegacyIncludeScanner {
             includes,
             &path_hints,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blaze_actions::actions::artifact_factory::PackageRootLookup;
+    use blaze_cmdline::PackageIdentifier;
+    use blaze_events::{Clock, ExtendedEventHandler};
+    use blaze_exec::actions::{ActionExecutionMetadata, InputMetadataProvider, Spawn};
+    use blaze_exec::exec::action_execution_context::ActionContextRegistry;
+    use blaze_exec::exec::spawn_runner::ProgressStatus;
+    use blaze_exec::util::FileOutErr;
+    use blaze_vfs::{DigestHashFunction, FileSystemExt, FileSystemRef, InMemoryFileSystem};
+    use indexmap::IndexMap;
+
+    /// No package has a root: every source path resolves below the exec root, and an absolute
+    /// path stays itself.
+    struct NoPackageRoots;
+
+    impl PackageRootLookup for NoPackageRoots {
+        fn get_root_for_package(&self, _package_identifier: &PackageIdentifier) -> Option<Root> {
+            None
+        }
+    }
+
+    /// An execution context with only an exec root; the scan reads files through it.
+    struct ExecRootOnly {
+        exec_root: Path,
+    }
+
+    impl ActionContextRegistry for ExecRootOnly {}
+
+    impl ActionExecutionContext for ExecRootOnly {
+        fn get_exec_root(&self) -> &Path {
+            &self.exec_root
+        }
+        fn get_input_metadata_provider(&self) -> &dyn InputMetadataProvider {
+            unreachable!("getInputMetadataProvider: no output file is scanned")
+        }
+        fn get_file_out_err(&self) -> &FileOutErr {
+            unreachable!("getFileOutErr")
+        }
+        fn get_client_env(&self) -> &IndexMap<String, String> {
+            unreachable!("getClientEnv")
+        }
+        fn get_event_handler(&self) -> &dyn ExtendedEventHandler {
+            unreachable!("getEventHandler")
+        }
+        fn get_clock(&self) -> &dyn Clock {
+            unreachable!("getClock")
+        }
+        fn maybe_report_subcommand(&self, _spawn: &dyn Spawn, _spawn_runner: Option<&str>) {
+            unreachable!("maybeReportSubcommand")
+        }
+        fn post_progress(&self, _action: &dyn ActionExecutionMetadata, _progress: &ProgressStatus) {
+            unreachable!("postProgress")
+        }
+    }
+
+    /// Scans `/src/main.cc` with the include path `/inc` over an in-memory file system that
+    /// holds `files` (path, content), and returns the exec paths of `includes` in their order.
+    fn scan_main(files: &[(String, String)]) -> Vec<String> {
+        let fs: FileSystemRef = Arc::new(InMemoryFileSystem::new(DigestHashFunction::Sha256));
+        for (path, content) in files {
+            let path = fs.get_path_fragment(&PathFragment::create(path));
+            path.get_parent_directory()
+                .unwrap()
+                .create_directory_and_parents()
+                .unwrap();
+            blaze_vfs::file_system_utils::write_content_as_latin1(&path, content).unwrap();
+        }
+        let exec_root_parent = fs.get_path_fragment(&PathFragment::create("/e/execroot"));
+        let exec_root = exec_root_parent.get_relative(&PathFragment::create("_main"));
+        exec_root.create_directory_and_parents().unwrap();
+        let artifact_factory = Arc::new(ArtifactFactory::new(exec_root_parent, "blaze-out"));
+        artifact_factory.set_package_roots(Arc::new(NoPackageRoots));
+        let scanner = LegacyIncludeScanner::new(
+            Arc::new(IncludeParser::new(None)),
+            Arc::new(Mutex::new(HashMap::new())),
+            Arc::new(PathExistenceCache::new(
+                exec_root.clone(),
+                artifact_factory.clone(),
+            )),
+            /* quote_include_paths= */ &[],
+            /* include_paths= */ &[PathFragment::create("/inc")],
+            /* framework_include_paths= */ &[],
+            &exec_root.get_relative(&PathFragment::create("blaze-out")),
+            exec_root.clone(),
+            artifact_factory.clone(),
+            Arc::new(SpawnIncludeScanner::new(0)),
+        );
+        let absolute_root = Root::absolute_root(&fs);
+        let main = artifact_factory
+            .get_source_artifact(&PathFragment::create("/src/main.cc"), &absolute_root);
+        let header_data = IncludeScanningHeaderData::new(
+            HashMap::new(),
+            HashSet::new(),
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
+        let mut includes = IndexSet::new();
+        scanner
+            .process_async(
+                &main,
+                std::slice::from_ref(&main),
+                &header_data,
+                &[],
+                &mut includes,
+                &ExecRootOnly { exec_root },
+                None,
+            )
+            .unwrap();
+        includes
+            .iter()
+            .map(|a| a.get_exec_path_string().to_string())
+            .collect()
+    }
+
+    fn file(path: &str, content: &str) -> (String, String) {
+        (path.to_string(), content.to_string())
+    }
+
+    /// The visit is depth first, as Java's recursion (`process` → `findAndProcess` →
+    /// `processAsyncIfNotExtracted`, run in place on the direct executor): a header's own
+    /// inclusions are visited before the next inclusion of the file that included it.
+    /// `main.cc` includes `a.h` and `b.h`; `a.h` includes `c.h`; `b.h` includes `d.h`. The order
+    /// of `a.h` and `b.h` is left open, since Java shuffles a file's inclusions
+    /// (LegacyIncludeScanner.java:819-827).
+    #[test]
+    fn blaze_only_visit_is_depth_first() {
+        let visited = scan_main(&[
+            file("/src/main.cc", "#include <a.h>\n#include <b.h>\n"),
+            file("/inc/a.h", "#include <c.h>\n"),
+            file("/inc/b.h", "#include <d.h>\n"),
+            file("/inc/c.h", ""),
+            file("/inc/d.h", ""),
+        ]);
+        let a_first = [
+            "/src/main.cc",
+            "/inc/a.h",
+            "/inc/c.h",
+            "/inc/b.h",
+            "/inc/d.h",
+        ];
+        let b_first = [
+            "/src/main.cc",
+            "/inc/b.h",
+            "/inc/d.h",
+            "/inc/a.h",
+            "/inc/c.h",
+        ];
+        assert!(
+            visited == a_first || visited == b_first,
+            "not depth first: {visited:?}"
+        );
+    }
+
+    /// A chain of 256 headers, each including the next, is walked to its end on the test's own
+    /// thread: the recursion in place of a work list holds three frames per level.
+    #[test]
+    fn blaze_only_a_deep_include_chain_is_walked() {
+        const DEPTH: usize = 256;
+        let mut files = vec![file("/src/main.cc", "#include <h001.h>\n")];
+        for i in 1..=DEPTH {
+            let content = if i < DEPTH {
+                format!("#include <h{:03}.h>\n", i + 1)
+            } else {
+                String::new()
+            };
+            files.push((format!("/inc/h{i:03}.h"), content));
+        }
+        let visited = scan_main(&files);
+        assert_eq!(visited.len(), DEPTH + 1, "{visited:?}");
+        assert_eq!(visited.last().map(String::as_str), Some("/inc/h256.h"));
     }
 }

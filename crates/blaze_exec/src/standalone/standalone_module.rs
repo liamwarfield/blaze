@@ -21,9 +21,8 @@ impl StandaloneModule {
         StandaloneModule
     }
 
-    // PORT: registerActionContexts (C++ include scanning dummies, test strategies, file-write and
-    // template-expansion contexts) belongs to the action-context registry, which is not ported
-    // here.
+    // PORT: registerActionContexts is in blaze_buildtool `runtime/standalone_module.rs` (its C++
+    // include-scanning dummies in blaze_rules `register_standalone_cpp_contexts`).
 
     /// `registerSpawnStrategies(registryBuilder, env)`.
     // Java: com/google/devtools/build/lib/standalone/StandaloneModule.java:80 StandaloneModule.registerSpawnStrategies

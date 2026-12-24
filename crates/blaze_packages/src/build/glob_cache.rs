@@ -216,14 +216,17 @@ impl GlobCache {
         self.get_glob_unsorted(pattern, GlobberOperation::FilesAndDirs)
     }
 
-    // Java: com/google/devtools/build/lib/packages/GlobCache.java:179 GlobCache.getGlobUnsorted
+    // Java: com/google/devtools/build/lib/packages/GlobCache.java:185 GlobCache.getGlobUnsorted
     pub fn get_glob_unsorted(
         self: &Arc<Self>,
         pattern: &str,
         globber_operation: GlobberOperation,
     ) -> Result<Vec<String>, GlobberError> {
         let future_result = self.get_glob_unsorted_async(pattern, globber_operation)?;
-        let glob_paths = future_result.map_err(|e| GlobberError::Io(e.to_string()))?;
+        let glob_paths = future_result.map_err(|e| GlobberError::Io {
+            message: e.to_string(),
+            class: blaze_vfs::java_exception_class::vfs_exception_class_name(&e),
+        })?;
         let mut result = Vec::with_capacity(glob_paths.len());
         for path in glob_paths.iter() {
             let relative = path.relative_to(&self.package_directory);
@@ -345,8 +348,11 @@ impl GlobCache {
     // Java: com/google/devtools/build/lib/packages/GlobCache.java:302 GlobCache.finishBackgroundTasks
     pub fn finish_background_tasks(&self) {}
 
+    // PORT: skipped (rust-idiom): globs run synchronously, so there is no future to unwrap: GlobCache.fromFuture
     // PORT: globs run synchronously; nothing is in the background.
     // Java: com/google/devtools/build/lib/packages/GlobCache.java:317 GlobCache.cancelBackgroundTasks
+    // PORT: the private form over a collection of futures has nothing to cancel either, because globs run synchronously.
+    // Java: com/google/devtools/build/lib/packages/GlobCache.java:321 GlobCache.cancelBackgroundTasks
     pub fn cancel_background_tasks(&self) {}
 }
 
@@ -1021,5 +1027,50 @@ mod tests {
              --incompatible_disallow_empty_glob)."
         );
         let _ = &f.package_directory;
+    }
+
+    /// Blaze-only (no Java test; root's request for gi1): a glob whose directory cannot be
+    /// read fails with the class of the native layer's exception (`EACCES` is
+    /// `FileAccessException`), beside the unchanged message (the exception's `getMessage()`).
+    #[test]
+    fn blaze_only_glob_io_error_keeps_the_exception_class() {
+        use std::os::unix::fs::PermissionsExt;
+
+        /// Gives the directory its mode back so the fixture can delete it.
+        struct Restore(std::path::PathBuf);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+
+        let f = fixture(&[]);
+        let locked = f.root.join("workspace/isolated/locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let _restore = Restore(locked.clone());
+        assert!(
+            std::fs::read_dir(&locked).is_err(),
+            "the test needs a user that mode 000 keeps out (not root)"
+        );
+
+        let err = f
+            .cache
+            .get_glob_unsorted("locked/*", GlobberOperation::Files)
+            .unwrap_err();
+        let message = format!(
+            "[unix_jni.cc:562] {} (Permission denied)",
+            f.package_directory
+                .get_relative_str("locked")
+                .get_path_string()
+        );
+        assert_eq!(err.to_string(), message);
+        assert_eq!(
+            err,
+            GlobberError::Io {
+                message,
+                class: blaze_vfs::java_exception_class::FILE_ACCESS_EXCEPTION,
+            }
+        );
     }
 }

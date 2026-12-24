@@ -29,8 +29,13 @@ pub struct BadGlobException(pub String);
 pub enum GlobberError {
     #[error("{0}")]
     BadGlob(#[from] BadGlobException),
-    #[error("{0}")]
-    Io(String),
+    /// An `IOException`: `message` is its `getMessage()`, `class` its Java class (the cause a
+    /// log line prints as `<class>: <message>`).
+    #[error("{message}")]
+    Io {
+        message: String,
+        class: &'static str,
+    },
     #[error("interrupted")]
     Interrupted,
 }

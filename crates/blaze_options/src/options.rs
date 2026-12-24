@@ -14,6 +14,7 @@ pub struct Options<O: OptionsClass> {
 }
 
 impl<O: OptionsClass> Options<O> {
+    // PORT: skipped (dead-at-pin): no caller of the static form; docgen calls the parser's own parseAndExitUponError: Options.parseAndExitUponError
     // Java: com/google/devtools/common/options/Options.java:57 Options.parse
     pub fn parse(args: &[&str]) -> Result<Options<O>, OptionsParsingException> {
         let mut parser = OptionsParser::builder()

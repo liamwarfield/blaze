@@ -64,6 +64,7 @@ pub struct SymlinkWithoutStoredChainData {
 ///
 /// Note that since a FileValue doesn't necessarily store its corresponding SkyKey, it's possible
 /// for the FileValues for two different paths to be the same.
+// PORT: skipped (rust-idiom): the derived PartialEq of each variant's data compares the fields Java compares (real_rooted_path, real_file_state_value, and where the class has them logical_chain_during_resolution, link_target and the two unbounded ancestor chains); the variant stands for the class check: FileValue.DifferentRealPathFileValueWithStoredChain.equals, FileValue.DifferentRealPathFileValueWithoutStoredChain.equals, FileValue.SymlinkFileValueWithUnboundedAncestorExpansion.equals, FileValue.SymlinkFileValueWithStoredChain.equals, FileValue.SymlinkFileValueWithoutStoredChain.equals
 // Java: com/google/devtools/build/lib/actions/FileValue.java:49 FileValue
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum FileValue {

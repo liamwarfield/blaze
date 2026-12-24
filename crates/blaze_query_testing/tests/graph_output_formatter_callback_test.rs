@@ -7,8 +7,9 @@
 
 mod common;
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::Arc;
+
+use parking_lot::Mutex;
 
 use blaze_cquery::cquery::cquery_threadsafe_callback::CqueryThreadsafeCallback;
 use blaze_cquery::cquery::graph_output_formatter_callback::GraphOutputFormatterCallback;
@@ -65,7 +66,7 @@ fn get_output(
     let expression = blaze_query_engine::QueryExpression::parse(query_expression, &env)
         .unwrap_or_else(|e| panic!("QuerySyntaxException: {}", e.get_message()));
 
-    let output: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(Vec::new()));
+    let output: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
     let reporter = t.helper.t.event_handler();
     {
         let executor = t.helper.t.skyframe_executor();
@@ -85,7 +86,7 @@ fn get_output(
         env.evaluate_query(&expression, &callback)
             .unwrap_or_else(|e| panic!("evaluateQuery threw: {e:?}"));
     }
-    let text = String::from_utf8(output.borrow().clone()).expect("UTF-8 output");
+    let text = String::from_utf8(output.lock().clone()).expect("UTF-8 output");
     // String.split("\n") drops trailing empty strings.
     let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
     while lines.last().is_some_and(|l| l.is_empty()) {

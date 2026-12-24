@@ -285,8 +285,10 @@ pub struct BzlInitThreadContext {
     // Java: com/google/devtools/build/lib/packages/BzlInitThreadContext.java:123 BzlInitThreadContext.getBzlVisibility
     // Java: com/google/devtools/build/lib/packages/BzlInitThreadContext.java:129 BzlInitThreadContext.setBzlVisibility
     pub bzl_visibility: Option<BzlVisibility>,
+    /// `None` is Java's null (a rule class provider without a tools repository); its readers
+    /// fail at the read (`null_tools_repository`).
     // Java: com/google/devtools/build/lib/packages/BzlInitThreadContext.java:134 BzlInitThreadContext.getToolsRepository
-    pub tools_repository: RepositoryName,
+    pub tools_repository: Option<RepositoryName>,
     /// Java `fragmentNameToClass` keys (fragment names known to this Bazel).
     // Java: com/google/devtools/build/lib/packages/BzlInitThreadContext.java:147 BzlInitThreadContext.getFragmentNameToClass
     pub fragment_names: Vec<String>,

@@ -922,7 +922,10 @@ impl CommandEnvironment {
         // pkgFactory.setGlobbingThreads(executors.globbingParallelism())
         // (SkyframeExecutor.java:1730), whose pool of legacy globbing is skipped (blaze_packages
         // build/package_factory.rs:51). To be threaded after stage 0a's measurements.
-        crate::commands::query::prepare_package_loading();
+        crate::commands::query::prepare_package_loading(
+            self.package_locator.as_ref(),
+            self.ui_event_handler.as_ref(),
+        );
         Ok(())
     }
 
@@ -1347,8 +1350,10 @@ mod tests {
 
 /// The command's package locator: `None` for commands without `PackageOptions` (version, help,
 /// shutdown, ...) and outside a workspace.
-/// PORT: skipped (platform): `virtualPackageLocator` (`createPackageLocatorIfVirtual`, a
-/// Google-internal virtual source root).
+/// Dead at the pin: `virtualPackageLocator` (`createPackageLocatorIfVirtual`) needs a virtual
+/// source root, which only `ModuleFileSystem.createWithVirtualization` (BlazeModule.java:130)
+/// sets, and nothing at the pin calls it (Bazel's module calls `ModuleFileSystem.create`,
+/// BazelFileSystemModule.java:95).
 // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:492 BlazeWorkspace.getOrCreatePackageLocatorForCommand
 fn get_or_create_package_locator_for_command(
     directories: &BlazeDirectories,

@@ -1,4 +1,4 @@
-//! The options of `rules/android/BazelAndroidConfiguration.java` (`BazelAndroidConfiguration.Options`). The fragment itself is not ported here.
+//! The options of `rules/android/BazelAndroidConfiguration.java` (`BazelAndroidConfiguration.Options`). The fragment is in blaze_build_config `fragments/bazel_android_configuration.rs`.
 
 use blaze_options::options;
 

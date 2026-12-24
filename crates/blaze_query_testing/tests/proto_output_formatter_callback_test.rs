@@ -7,9 +7,9 @@
 
 mod common;
 
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::sync::Arc;
+
+use parking_lot::Mutex;
 
 use blaze_cquery::cquery::cquery_threadsafe_callback::CqueryThreadsafeCallback;
 use blaze_cquery::cquery::proto_output_formatter_callback::{
@@ -95,7 +95,7 @@ fn query_and_get_input_stream(
     let expression = blaze_query_engine::QueryExpression::parse(query_expression, &env)
         .unwrap_or_else(|e| panic!("QuerySyntaxException: {}", e.get_message()));
 
-    let out: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(Vec::new()));
+    let out: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
     let reporter = t.helper.t.event_handler();
     {
         let executor = t.helper.t.skyframe_executor();
@@ -128,7 +128,7 @@ fn query_and_get_input_stream(
         env.evaluate_query(&expression, &callback)
             .unwrap_or_else(|e| panic!("evaluateQuery threw: {e:?}"));
     }
-    let bytes = out.borrow().clone();
+    let bytes = out.lock().clone();
     bytes
 }
 

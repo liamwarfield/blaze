@@ -467,6 +467,30 @@ pub struct ActionCacheChecker {
     action_cache: Option<Arc<dyn ActionCache>>, // None when not enabled.
 }
 
+/// `logger.atWarning().withCause(e).log("Failed to load metadata for %s", artifact)` of
+/// `loadCachedOutputMetadata`: the artifact as `Artifact.toString()` prints it, the cause as the
+/// file system layer's exception.
+// Java: com/google/devtools/build/lib/actions/ActionCacheChecker.java:366 ActionCacheChecker.loadCachedOutputMetadata
+// Java: com/google/devtools/build/lib/actions/ActionCacheChecker.java:407 ActionCacheChecker.loadCachedOutputMetadata
+fn log_failed_to_load_metadata(artifact: &ActionInputRef, e: &io::Error) {
+    use blaze_util::server_logger::{Level, is_loggable};
+    const CLASS: &str = "com.google.devtools.build.lib.actions.ActionCacheChecker";
+    // Flogger formats the artifact only for a level it logs.
+    if !is_loggable(Level::Warning, CLASS) {
+        return;
+    }
+    let artifact = match artifact.0.as_artifact() {
+        Some(a) => a.to_java_string(),
+        None => artifact.to_string(),
+    };
+    blaze_util::server_logger::warning(
+        CLASS,
+        "loadCachedOutputMetadata",
+        &format!("Failed to load metadata for {artifact}"),
+        Some(&blaze_vfs::java_exception_class::vfs_exception_to_string(e)),
+    );
+}
+
 fn is_tree_artifact(artifact: &ActionInputRef) -> bool {
     artifact.as_artifact().is_some_and(|a| a.is_tree_artifact())
 }
@@ -795,10 +819,11 @@ impl ActionCacheChecker {
                         Ok(tree) => Some(tree),
                         Err(e) if e.is_file_not_found() => None,
                         Err(IoOrInterruptedException::Interrupted(e)) => return Err(e),
-                        Err(IoOrInterruptedException::Io(_)) => {
+                        Err(IoOrInterruptedException::Io(e)) => {
                             // Ignore the cached metadata if we encountered an error when loading
                             // its counterpart from the filesystem.
-                            // PORT: skipped, tracing (Java log) ("Failed to load metadata for %s").
+                            // Java: com/google/devtools/build/lib/actions/ActionCacheChecker.java:366 ActionCacheChecker.loadCachedOutputMetadata
+                            log_failed_to_load_metadata(parent, &e);
                             continue;
                         }
                     };
@@ -841,10 +866,11 @@ impl ActionCacheChecker {
                     Ok(metadata) => metadata,
                     Err(e) if e.is_file_not_found() => None,
                     Err(IoOrInterruptedException::Interrupted(e)) => return Err(e),
-                    Err(IoOrInterruptedException::Io(_)) => {
+                    Err(IoOrInterruptedException::Io(e)) => {
                         // Ignore the cached metadata if we encountered an error when loading its
                         // counterpart from the filesystem.
-                        // PORT: skipped, tracing (Java log) ("Failed to load metadata for %s").
+                        // Java: com/google/devtools/build/lib/actions/ActionCacheChecker.java:407 ActionCacheChecker.loadCachedOutputMetadata
+                        log_failed_to_load_metadata(&artifact, &e);
                         continue;
                     }
                 };

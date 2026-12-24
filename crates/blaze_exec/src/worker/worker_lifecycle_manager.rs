@@ -33,6 +33,14 @@ fn java_list(ids: impl IntoIterator<Item = i32>) -> String {
     format!("[{}]", v.join(", "))
 }
 
+/// The source class of this file's server-log records.
+const WORKER_LIFECYCLE_MANAGER: &str =
+    "com.google.devtools.build.lib.worker.WorkerLifecycleManager";
+
+/// `logger.atInfo().atMostEvery(1, MINUTES)` of the memory line in `evictWorkers`.
+static TOTAL_MEMORY_LINE_RATE_LIMIT: blaze_util::rate_limit::RateLimitPeriod =
+    blaze_util::rate_limit::RateLimitPeriod::new(1, blaze_util::rate_limit::TimeUnit::MINUTES);
+
 /// This class kills idle persistent workers at intervals, if the total worker resource usage is
 /// above a specified limit. Must be used as singleton.
 // Java: com/google/devtools/build/lib/worker/WorkerLifecycleManager.java:39 WorkerLifecycleManager
@@ -110,6 +118,8 @@ impl WorkerLifecycleManager {
                 "disabled"
             }
         );
+        // Java: com/google/devtools/build/lib/worker/WorkerLifecycleManager.java:75 WorkerLifecycleManager.run
+        blaze_util::server_logger::info(WORKER_LIFECYCLE_MANAGER, "run", &msg);
         if self.worker_verbose
             && let Some(reporter) = &self.reporter
         {
@@ -121,13 +131,24 @@ impl WorkerLifecycleManager {
         // This loop works until method stopProcessing() called by WorkerModule.
         while self.is_working.load(Ordering::SeqCst) {
             if java_sleep(self.worker_metrics_poll_interval.as_millis() as u64).is_err() {
-                // received interrupt in worker life cycle manager (logged)
+                // Thread.sleep's InterruptedException, whose message the JVM sets.
+                // Java: com/google/devtools/build/lib/worker/WorkerLifecycleManager.java:87 WorkerLifecycleManager.run
+                blaze_util::server_logger::info_with_cause(
+                    "com.google.devtools.build.lib.worker.WorkerLifecycleManager",
+                    "run",
+                    "received interrupt in worker life cycle manager",
+                    &format!(
+                        "java.lang.InterruptedException: {}",
+                        crate::dynamic::branch::SLEEP_INTERRUPTED_MESSAGE
+                    ),
+                );
                 break;
             }
 
             let worker_process_metrics = self.collector.get_live_worker_process_metrics();
 
             if self.total_worker_memory_limit_kb > 0 {
+                // PORT: skipped, not reachable at the pin: the only WorkerPool, WorkerPoolImpl, never throws the InterruptedException its evictWorkers and getIdleWorkers declare (both call the per-key pools inside a stream lambda, WorkerPoolImpl.java:100-115), so the catch at :97-99 that logs "received interrupt in worker life cycle manager" and leaves the loop never runs: WorkerLifecycleManager.run
                 self.evict_workers(&worker_process_metrics);
             }
 
@@ -175,6 +196,8 @@ impl WorkerLifecycleManager {
                     java_grouped(l.get_used_memory_in_kb() as i64),
                     java_grouped(limit_kb as i64)
                 );
+                // Java: com/google/devtools/build/lib/worker/WorkerLifecycleManager.java:137 WorkerLifecycleManager.killLargeWorkers
+                blaze_util::server_logger::info(WORKER_LIFECYCLE_MANAGER, "killLargeWorkers", &msg);
                 // TODO(b/310640400): Converge APIs in killing workers, rather than killing via the
                 //  process handle here (resulting in errors in execution), perhaps we want to wait
                 //  till the worker is returned before killing it.
@@ -204,7 +227,40 @@ impl WorkerLifecycleManager {
             .map(|m| m.get_used_memory_in_kb())
             .fold(0i32, |a, b| a.wrapping_add(b));
 
-        // TODO: Remove after b/274608075 is fixed. (total worker memory ... logged)
+        // TODO: Remove after b/274608075 is fixed.
+        // The details are a join over every worker, so they are built only when the record is
+        // written: Flogger asks the level first and the rate limit second.
+        if !worker_process_metrics.is_empty()
+            && blaze_util::server_logger::is_loggable(
+                blaze_util::server_logger::Level::Info,
+                WORKER_LIFECYCLE_MANAGER,
+            )
+            && let Some(skipped) = TOTAL_MEMORY_LINE_RATE_LIMIT.check(std::time::Instant::now())
+        {
+            let details: Vec<String> = worker_process_metrics
+                .iter()
+                .map(|metric| {
+                    format!(
+                        "{} {} {}KB",
+                        java_list(metric.get_worker_ids()),
+                        metric.get_mnemonic(),
+                        metric.get_used_memory_in_kb()
+                    )
+                })
+                .collect();
+            // Java: com/google/devtools/build/lib/worker/WorkerLifecycleManager.java:164 WorkerLifecycleManager.evictWorkers
+            blaze_util::server_logger::info(
+                WORKER_LIFECYCLE_MANAGER,
+                "evictWorkers",
+                &format!(
+                    "total worker memory {} KB while limit is {} KB - details: {}{}",
+                    java_grouped(worker_memory_usage_kb as i64),
+                    java_grouped(self.total_worker_memory_limit_kb as i64),
+                    details.join(", "),
+                    TOTAL_MEMORY_LINE_RATE_LIMIT.log_context(skipped)
+                ),
+            );
+        }
 
         if worker_memory_usage_kb <= self.total_worker_memory_limit_kb {
             return;
@@ -233,6 +289,9 @@ impl WorkerLifecycleManager {
                 )
             };
 
+            // Java: com/google/devtools/build/lib/worker/WorkerLifecycleManager.java:205 WorkerLifecycleManager.evictWorkers
+            blaze_util::server_logger::info(WORKER_LIFECYCLE_MANAGER, "evictWorkers", &msg);
+
             if self.worker_verbose
                 && let Some(reporter) = &self.reporter
             {
@@ -248,6 +307,8 @@ impl WorkerLifecycleManager {
                 evicted_workers.len(),
                 java_list(evicted_workers.iter().copied())
             );
+            // Java: com/google/devtools/build/lib/worker/WorkerLifecycleManager.java:217 WorkerLifecycleManager.evictWorkers
+            blaze_util::server_logger::info(WORKER_LIFECYCLE_MANAGER, "evictWorkers", &msg);
             if self.worker_verbose
                 && let Some(reporter) = &self.reporter
             {
@@ -306,6 +367,8 @@ impl WorkerLifecycleManager {
                 "Postponing eviction of worker ids: {}",
                 java_list(potential_candidates.iter().flat_map(|m| m.get_worker_ids()))
             );
+            // Java: com/google/devtools/build/lib/worker/WorkerLifecycleManager.java:262 WorkerLifecycleManager.postponeInvalidation
+            blaze_util::server_logger::info(WORKER_LIFECYCLE_MANAGER, "postponeInvalidation", &msg);
             if self.worker_verbose
                 && let Some(reporter) = &self.reporter
             {

@@ -106,22 +106,31 @@ Error text of converters must be copied character for character.
 ## Enums
 
 ```rust
+// Java: com/google/devtools/build/lib/runtime/UiOptions.java:38 UiOptions.UseColor
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.runtime.UiOptions$UseColor"]
     /// Enum to select whether color output is enabled or not.
     pub enum UseColor { YES, NO, AUTO }
 }
 ```
 
+Every declaration starts with `#[java_class = "..."]`: the binary name of the Java enum
+(`Class.getName()`, nested classes joined with `$`), which `EnumConverter` prints for an enum
+that is not a `StarlarkValue`. A declaration without it does not compile.
+`scripts/check-enum-class-names` checks each name against the pinned source, from the
+declaration's `// Java:` marker.
+
 Variants keep the Java constant names. If the Java enum overrides `toString()`, give each
 variant its string: `pub enum CompilationMode { FASTBUILD = "fastbuild", DBG = "dbg", OPT = "opt" }`.
 `EnumConverter` matches against `toString()`, case-insensitively, as in Java. Javadoc on a
 constant becomes a `///` comment before the variant. A Java enum that `implements StarlarkValue`
-starts with `#[starlark_value]` (before any doc comment); this makes its `EnumConverter` and
-`BoolOrEnumConverter` Starlark-convertible:
+starts with `#[starlark_value]` (before `#[java_class]` and any doc comment); this makes its
+`EnumConverter` and `BoolOrEnumConverter` Starlark-convertible:
 
 ```rust
 option_enum! {
     #[starlark_value]
+    #[java_class = "com.google.devtools.build.lib.analysis.config.CoreOptions$IncludeConfigFragmentsEnum"]
     /// Values for the --include_config_fragments_provider option.
     pub enum CoreOptionsIncludeConfigFragmentsEnum {
         /// Don't offer the provider at all.
@@ -223,7 +232,9 @@ options! {
     }
 }
 
+// Java: com/google/devtools/build/lib/runtime/UiOptions.java:38 UiOptions.UseColor
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.runtime.UiOptions$UseColor"]
     /// Enum to select whether color output is enabled or not.
     pub enum UseColor { YES, NO, AUTO }
 }

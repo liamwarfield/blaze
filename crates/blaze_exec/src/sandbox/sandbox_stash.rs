@@ -439,13 +439,23 @@ impl SandboxStash {
     }
 
     // Java: com/google/devtools/build/lib/sandbox/SandboxStash.java:351 SandboxStash.turnOffReuse
-    fn turn_off_reuse(&self, _message: String) {
+    //
+    // `message` is Java's `String.format(fmt, args)`, formatted by the caller.
+    fn turn_off_reuse(&self, message: String) {
         REUSE_SANDBOX_DIRECTORIES.store(false, Ordering::SeqCst);
-        // PORT: skipped, tracing (Java log) (once: "Turning off sandbox reuse: " + message).
-        let _first_warning = self
+        if self
             .warned_about_turning_off_reuse
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok();
+            .is_ok()
+        {
+            // Java: com/google/devtools/build/lib/sandbox/SandboxStash.java:354 SandboxStash.turnOffReuse
+            blaze_util::server_logger::warning(
+                "com.google.devtools.build.lib.sandbox.SandboxStash",
+                "turnOffReuse",
+                &format!("Turning off sandbox reuse: {message}"),
+                None,
+            );
+        }
     }
 
     /// `initialize(workspaceName, sandboxBase, options, treeDeleter)`.
@@ -554,8 +564,17 @@ impl SandboxStash {
             Some(d) => d.delete_tree(&stash_trash_dir),
             None => stash_trash_dir.delete_tree(),
         };
-        // PORT: skipped, tracing (Java log) (on error: "Failed to clean sandbox stash %s").
-        let _ = deleted;
+        if let Err(e) = deleted {
+            // Java: com/google/devtools/build/lib/sandbox/SandboxStash.java:435 SandboxStash.clean
+            blaze_util::server_logger::warning(
+                "com.google.devtools.build.lib.sandbox.SandboxStash",
+                "clean",
+                &format!("Failed to clean sandbox stash {}", stash_dir),
+                Some(&blaze_vfs::java_exception_class::vfs_exception_to_string(
+                    &e,
+                )),
+            );
+        }
 
         if let Some(instance) = instance() {
             instance.stash_path_to_runfiles_dir.lock().clear();

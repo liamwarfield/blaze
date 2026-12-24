@@ -3,6 +3,7 @@
 
 blaze_options::option_enum! {
     #[starlark_value]
+    #[java_class = "com.google.devtools.build.lib.rules.java.JavaConfiguration$JavaClasspathMode"]
     // Java: com/google/devtools/build/lib/rules/java/JavaConfiguration.java:49 JavaConfiguration.JavaClasspathMode
     /// Values for the --experimental_java_classpath option
     pub enum JavaConfigurationJavaClasspathMode {
@@ -19,6 +20,7 @@ blaze_options::option_enum! {
 
 blaze_options::option_enum! {
     #[starlark_value]
+    #[java_class = "com.google.devtools.build.lib.rules.java.JavaConfiguration$OneVersionEnforcementLevel"]
     // Java: com/google/devtools/build/lib/rules/java/JavaConfiguration.java:61 JavaConfiguration.OneVersionEnforcementLevel
     /// Values for the --experimental_one_version_enforcement option
     pub enum JavaConfigurationOneVersionEnforcementLevel {

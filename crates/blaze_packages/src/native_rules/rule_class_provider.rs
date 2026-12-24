@@ -175,7 +175,7 @@ impl RuleDefinitionEnvironment for ToolsEnv {
 // `get_tools_repository` (and the rule definitions' environment) fails at the read instead. The
 // reader that accepts null (RepositoryMappingFunction.java:85) uses
 // `get_tools_repository_or_null`.
-fn null_tools_repository() -> ! {
+pub(crate) fn null_tools_repository() -> ! {
     panic!("NullPointerException: toolsRepository is null (setToolsRepository was not called)")
 }
 

@@ -25,6 +25,7 @@ use crate::repos::{RepositoryDirectoryKey, RepositoryDirectoryValue};
 use crate::target_pattern_function::{ProviderError, RecursivePackageProvider};
 
 /// The patterns of the universe (Java `GraphBackedRecursivePackageProvider.UniverseTargetPattern`).
+// PORT: skipped (rust-idiom): the factories are the variants Of and All: GraphBackedRecursivePackageProvider.UniverseTargetPattern.of, GraphBackedRecursivePackageProvider.UniverseTargetPattern.all
 // Java: com/google/devtools/build/lib/skyframe/GraphBackedRecursivePackageProvider.java:67 GraphBackedRecursivePackageProvider.UniverseTargetPattern
 pub enum UniverseTargetPattern {
     /// `UniverseTargetPattern.of(patterns)`.
@@ -420,6 +421,7 @@ impl RecursivePackageProvider for GraphBackedRecursivePackageProvider {
 
 /// A directory to look for packages in, with the forbidden (ignored) and excluded directories
 /// beneath it (Java `TraversalInfo`).
+// PORT: skipped (rust-idiom): the derived PartialEq compares rooted_dir, forbidden_subdirectories and excluded_subdirectories as Java does; excluded_subdirectories is a list, and children copy the parent's. Java's ImmutableSet is a Vec in the set's first-occurrence order (children filter the parent's list in order, :588-598, as TraversalInfoRootPackageExtractor.java:181-184). Its order-sensitive equality is never decisive: Java compares TraversalInfos only as keys of getVisitResult's map (TraversalInfoRootPackageExtractor.java:145-153), where each key is a distinct directory, and the derived PartialEq/Eq has no user in the port (the key map is a Vec looked up by SkyKey, :544/:567): TraversalInfoRootPackageExtractor.TraversalInfo.equals
 // Java: com/google/devtools/build/lib/skyframe/TraversalInfoRootPackageExtractor.java:214 TraversalInfoRootPackageExtractor.TraversalInfo
 #[derive(Clone, PartialEq, Eq)]
 struct TraversalInfo {

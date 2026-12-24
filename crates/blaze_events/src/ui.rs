@@ -229,8 +229,10 @@ pub fn ansi_strip_err(out_err: &OutErr) -> OutErr {
 
 /// Port of `com.google.devtools.build.lib.runtime.LocationPrinter`.
 ///
-/// PORT: package path roots are given as their absolute path strings (`Root.fromPath`); the
-/// `PathPackageLocator` that supplies them is not ported.
+/// PORT: package path roots are given as their absolute path strings (`Root.fromPath`). The
+/// `PathPackageLocator` that supplies them is in blaze_sky_loading `pkgcache.rs`; blaze_runtime's
+/// `prepare_package_loading` (`commands/query.rs`) hands its entries to
+/// `UiEventHandler::package_locator_created`.
 // Java: com/google/devtools/build/lib/runtime/LocationPrinter.java:25 LocationPrinter
 pub struct LocationPrinter {
     attempt_to_print_relative_paths: bool,

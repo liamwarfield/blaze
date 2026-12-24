@@ -64,6 +64,8 @@ pub enum Redirect {
     To(JavaFile),
     /// `Redirect.appendTo(file)`.
     AppendTo(JavaFile),
+    /// `Redirect.INHERIT`: the parent's descriptor (set by [`JavaProcessBuilder::inherit_io`]).
+    Inherit,
 }
 
 /// Port of `java.lang.ProcessBuilder` (Linux, the subset Bazel uses).
@@ -71,6 +73,8 @@ pub enum Redirect {
 pub struct JavaProcessBuilder {
     command: Vec<String>,
     environment: IndexMap<String, String>,
+    /// The input is `Redirect.INHERIT` (else `Redirect.PIPE`, the default).
+    inherit_input: bool,
     redirect_output: Redirect,
     redirect_error: Redirect,
     redirect_error_stream: bool,
@@ -83,11 +87,22 @@ impl JavaProcessBuilder {
         JavaProcessBuilder {
             command: Vec::new(),
             environment: IndexMap::new(),
+            inherit_input: false,
             redirect_output: Redirect::Pipe,
             redirect_error: Redirect::Pipe,
             redirect_error_stream: false,
             directory: None,
         }
+    }
+
+    /// `new ProcessBuilder()` whose `environment()` is used: the environment starts as a copy of
+    /// the process's environment ([`JavaProcessBuilder::new`] starts with none).
+    // Java (JDK 25.0.2): java.base/java/lang/ProcessBuilder.java:344 ProcessBuilder.environment,
+    // java.base unix ProcessEnvironment.java:96 ProcessEnvironment.environment
+    pub fn with_process_environment() -> JavaProcessBuilder {
+        let mut builder = JavaProcessBuilder::new();
+        builder.environment = process_environment().clone();
+        builder
     }
 
     /// `ProcessBuilder.command(List)`.
@@ -110,6 +125,13 @@ impl JavaProcessBuilder {
         self
     }
 
+    /// `environment().remove(key)`; the name is not validated.
+    // Java (JDK 25.0.2): java.base unix ProcessEnvironment.java:246 StringEnvironment.remove
+    pub fn environment_remove(&mut self, key: &str) -> &mut Self {
+        self.environment.shift_remove(key);
+        self
+    }
+
     pub fn redirect_output(&mut self, r: Redirect) -> &mut Self {
         self.redirect_output = r;
         self
@@ -122,6 +144,15 @@ impl JavaProcessBuilder {
 
     pub fn redirect_error_stream(&mut self, b: bool) -> &mut Self {
         self.redirect_error_stream = b;
+        self
+    }
+
+    /// `ProcessBuilder.inheritIO()`: the child's stdin, stdout and stderr are the parent's.
+    // Java (JDK 25.0.2): java.base/java/lang/ProcessBuilder.java:936 ProcessBuilder.inheritIO
+    pub fn inherit_io(&mut self) -> &mut Self {
+        self.inherit_input = true;
+        self.redirect_output = Redirect::Inherit;
+        self.redirect_error = Redirect::Inherit;
         self
     }
 
@@ -140,7 +171,7 @@ impl JavaProcessBuilder {
         }
         for arg in &self.command {
             if arg.contains('\0') {
-                return Err(io::Error::other("invalid null character in command"));
+                return Err(io::Error::other(nul_in_command_message()));
             }
         }
         let prog = &self.command[0];
@@ -149,14 +180,10 @@ impl JavaProcessBuilder {
             Ok(p) => Ok(p),
             Err(detail) => {
                 // The message names the program and directory here, where both are known.
-                Err(io::Error::other(format!(
-                    "Cannot run program \"{}\"{}: {}",
+                Err(io::Error::other(cannot_run_program(
                     prog,
-                    match &dir {
-                        None => String::new(),
-                        Some(d) => format!(" (in directory \"{d}\")"),
-                    },
-                    detail
+                    dir.as_deref(),
+                    &detail,
                 )))
             }
         }
@@ -166,37 +193,67 @@ impl JavaProcessBuilder {
     // ProcessImpl.<init> (forkAndExec, :282), Linux. Returns the
     // low-level exception message on failure.
     fn start_impl(&self) -> Result<JavaProcess, String> {
-        // stdin: always a pipe (Bazel never redirects it).
-        let (stdin_read, stdin_write) = pipe().map_err(|e| java_native_error(&e))?;
-        let stdin_read = OwnedFd::from(stdin_read);
+        // The child's end of each stream; `None` for an inherited stream, which the child keeps
+        // as the parent's descriptor (ProcessImpl.java:188-191, :199-202, :214-217: the
+        // descriptor number itself is passed down, and moving a descriptor onto itself does
+        // nothing in the child).
+        // stdin
+        let (stdin_read, stdin_write): (Option<OwnedFd>, Option<File>) = if self.inherit_input {
+            (None, None)
+        } else {
+            let (r, w) = pipe().map_err(|e| pipe_failed_message(&e))?;
+            (Some(OwnedFd::from(r)), Some(File::from(w)))
+        };
 
         // stdout
-        let (stdout_read, stdout_write): (Option<File>, OwnedFd) = match &self.redirect_output {
-            Redirect::Pipe => {
-                let (r, w) = pipe().map_err(|e| java_native_error(&e))?;
-                (Some(r), w)
-            }
-            Redirect::To(f) => (None, open_redirect(f, false)?),
-            Redirect::AppendTo(f) => (None, open_redirect(f, true)?),
-        };
-        // stderr
-        let (stderr_read, stderr_write): (Option<File>, OwnedFd) = if self.redirect_error_stream {
-            (
-                None,
-                stdout_write
-                    .try_clone()
-                    .map_err(|e| java_native_error(&e))?,
-            )
-        } else {
-            match &self.redirect_error {
+        let (stdout_read, stdout_write): (Option<File>, Option<OwnedFd>) =
+            match &self.redirect_output {
                 Redirect::Pipe => {
-                    let (r, w) = pipe().map_err(|e| java_native_error(&e))?;
-                    (Some(r), w)
+                    let (r, w) = pipe().map_err(|e| pipe_failed_message(&e))?;
+                    (Some(r), Some(w))
                 }
-                Redirect::To(f) => (None, open_redirect(f, false)?),
-                Redirect::AppendTo(f) => (None, open_redirect(f, true)?),
-            }
-        };
+                Redirect::To(f) => (None, Some(open_redirect(f, false)?)),
+                Redirect::AppendTo(f) => (None, Some(open_redirect(f, true)?)),
+                Redirect::Inherit => (None, None),
+            };
+        // stderr; `stderr_fd` is the descriptor the child's stderr is moved from.
+        let (stderr_read, stderr_write, stderr_fd): (Option<File>, Option<OwnedFd>, Option<i32>) =
+            if self.redirect_error_stream {
+                match &stdout_write {
+                    // The JDK's child moves the descriptor (childproc.c:380-383); this dup is
+                    // Blaze's.
+                    // PORT: deviation: Java makes no descriptor here; out of descriptors, its
+                    // start fails at one of its own pipes (ProcessImpl_md.c:729-736), with the
+                    // same message, which the record shows for a merged error stream too.
+                    Some(w) => {
+                        let w = w.try_clone().map_err(|e| pipe_failed_message(&e))?;
+                        let fd = w.as_raw_fd();
+                        (None, Some(w), Some(fd))
+                    }
+                    // An inherited stdout: the child's stderr is moved from its descriptor 1,
+                    // which is the parent's (childproc.c:380-383).
+                    None => (None, None, Some(1)),
+                }
+            } else {
+                match &self.redirect_error {
+                    Redirect::Pipe => {
+                        let (r, w) = pipe().map_err(|e| pipe_failed_message(&e))?;
+                        let fd = w.as_raw_fd();
+                        (Some(r), Some(w), Some(fd))
+                    }
+                    Redirect::To(f) => {
+                        let w = open_redirect(f, false)?;
+                        let fd = w.as_raw_fd();
+                        (None, Some(w), Some(fd))
+                    }
+                    Redirect::AppendTo(f) => {
+                        let w = open_redirect(f, true)?;
+                        let fd = w.as_raw_fd();
+                        (None, Some(w), Some(fd))
+                    }
+                    Redirect::Inherit => (None, None, None),
+                }
+            };
 
         let exec = ExecPlan::new(&self.command, &self.environment);
         let dir = self
@@ -206,14 +263,40 @@ impl JavaProcessBuilder {
         let spawned = exec.spawn(
             dir.as_deref(),
             [
-                stdin_read.as_raw_fd(),
-                stdout_write.as_raw_fd(),
-                stderr_write.as_raw_fd(),
+                stdin_read.as_ref().map(|fd| fd.as_raw_fd()),
+                stdout_write.as_ref().map(|fd| fd.as_raw_fd()),
+                stderr_fd,
             ],
         );
         // The parent's copies of the child's ends are closed.
         drop((stdin_read, stdout_write, stderr_write));
-        let pid = spawned.map_err(|e| java_native_error(&e))?;
+        let pid = spawned.map_err(|failure| match failure {
+            // The file actions and attributes are Blaze's; Java has no such step.
+            // PORT: deviation: their failure (ENOMEM) is reported as Java reports a spawn that
+            // fails in the parent under the default mechanism (ProcessImpl_md.c:774-775).
+            SpawnFailure::Setup(e) => internal_error_message("posix_spawn failed", os_errno(&e)),
+            // EAGAIN is glibc's clone failing in the parent, never the child: posix_spawn(3)
+            // fails with the error of its clone (clone(2): EAGAIN, too many processes); of the
+            // calls the child makes before the exec, dup2(2), chdir(2), close_range(2),
+            // setsid(2), sigprocmask(2) and sigaction(2) list no EAGAIN, and execve(2) gives it
+            // only after the real user ID was changed by a set*uid call, which Blaze never makes
+            // (the manual pages of the build machine, glibc 2.43). Java reports a start that
+            // fails in the parent under the default mechanism so.
+            // Java (JDK 25.0.2): java.base unix/native/libjava/ProcessImpl_md.c:766-777
+            // forkAndExec (:774-775)
+            SpawnFailure::Child(libc::EAGAIN) => {
+                internal_error_message("posix_spawn failed", libc::EAGAIN)
+            }
+            // Java (JDK 25.0.2): java.base unix/native/libjava/ProcessImpl_md.c:808-812 forkAndExec
+            // (the errno the child writes at childproc.c:426-442)
+            // PORT: deviation: an ENOMEM from glibc's posix_spawn is either its clone failing in
+            // the parent (Java: `posix_spawn failed`, ProcessImpl_md.c:774-775) or the child's
+            // exec (execve(2)); the two cannot be told apart, and the exec's form is kept. No
+            // record holds either text.
+            // PORT: the failures of the default mechanism's spawn helper (ProcessImpl_md.c:397-412
+            // and :786-799) cannot happen: Blaze starts no helper.
+            SpawnFailure::Child(errnum) => exec_failed_message(errnum),
+        })?;
 
         // SAFETY: plain syscall; the result is checked.
         let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
@@ -230,7 +313,9 @@ impl JavaProcessBuilder {
                 reaped: false,
                 exit_code: None,
             }),
-            stdin: Mutex::new(Some(File::from(stdin_write))),
+            // PORT: for an inherited stdin Java returns its null output stream, whose writes
+            // fail (ProcessImpl.java:330-332); here `get_output_stream` returns `None`.
+            stdin: Mutex::new(stdin_write),
             stdout: Mutex::new(Some(match stdout_read {
                 Some(f) => Box::new(f),
                 None => Box::new(io::empty()),
@@ -241,6 +326,45 @@ impl JavaProcessBuilder {
             })),
         })
     }
+}
+
+/// The process's environment as Java reads it once (`ProcessEnvironment`'s static
+/// initializer), from the C library's `environ`: the name of an entry ends at its first `=`
+/// (which may be its first byte), an entry without `=` is skipped, each name and value is
+/// decoded with the platform charset (ISO-8859-1 for Bazel's server), and of two entries with
+/// the same name the first one is kept.
+// Java (JDK 25.0.2): java.base unix/native/libjava/ProcessEnvironment_md.c:55-80
+// ProcessEnvironment.environ; java.base unix ProcessEnvironment.java:68-81 (the static
+// initializer, back to front), :175-176 Variable.valueOf(byte[]), :208-209 Value.valueOf(byte[])
+fn process_environment() -> &'static IndexMap<String, String> {
+    static ENVIRONMENT: OnceLock<IndexMap<String, String>> = OnceLock::new();
+    ENVIRONMENT.get_or_init(|| {
+        unsafe extern "C" {
+            static environ: *const *const c_char;
+        }
+        let mut entries: Vec<Vec<u8>> = Vec::new();
+        // SAFETY: `environ` is the C library's NULL-terminated array of NUL-terminated strings;
+        // it is read once, and Blaze does not change its environment while it runs.
+        unsafe {
+            let mut entry = environ;
+            if !entry.is_null() {
+                while !(*entry).is_null() {
+                    entries.push(std::ffi::CStr::from_ptr(*entry).to_bytes().to_vec());
+                    entry = entry.add(1);
+                }
+            }
+        }
+        let mut environment = IndexMap::new();
+        for entry in &entries {
+            let Some(end) = entry.iter().position(|&b| b == b'=') else {
+                continue;
+            };
+            let name = blaze_util::string_encoding::latin1_decode(&entry[..end]).into_owned();
+            let value = blaze_util::string_encoding::latin1_decode(&entry[end + 1..]).into_owned();
+            environment.entry(name).or_insert(value);
+        }
+        environment
+    })
 }
 
 /// Children are started in a new session (see [`set_start_children_in_new_session`]).
@@ -259,12 +383,100 @@ pub fn set_start_children_in_new_session(new_session: bool) {
     NEW_SESSION.store(new_session, Ordering::SeqCst);
 }
 
-/// Message of the JDK's native `throwIOException`: `error=<errno>, <strerror>`.
-fn java_native_error(e: &io::Error) -> String {
-    match e.raw_os_error() {
-        Some(errno) => format!("error={}, {}", errno, strerror(errno)),
-        None => e.to_string(),
+/// The message of an exception the JDK's native process start throws for a failure the child
+/// reports: `Exec failed, error: <errno> (<detail>) `, with an empty internal detail at the end.
+// Java (JDK 25.0.2): java.base unix/native/libjava/ProcessImpl_md.c:812 forkAndExec, :389
+// throwIOException, :334 throwIOExceptionImpl (the format at :320)
+fn exec_failed_message(errnum: i32) -> String {
+    format!("Exec failed, error: {errnum} ({}) ", error_detail(errnum))
+}
+
+/// The message of the IOException `ProcessBuilder.start` throws when the child reports `errnum`,
+/// for callers that start a process without [`JavaProcessBuilder`].
+// Java (JDK 25.0.1): java.base/java/lang/ProcessBuilder.java:1110-1111 ProcessBuilder.start, with
+// the detail of exec_failed_message
+pub fn exec_failed_start_message(program: &str, directory: Option<&str>, errnum: i32) -> String {
+    cannot_run_program(program, directory, &exec_failed_message(errnum))
+}
+
+/// `Cannot run program "<program>"`, the working directory if there is one, and `detail`.
+// Java (JDK 25.0.1): java.base/java/lang/ProcessBuilder.java:1110-1111 ProcessBuilder.start
+fn cannot_run_program(program: &str, directory: Option<&str>, detail: &str) -> String {
+    format!(
+        "Cannot run program \"{program}\"{}: {detail}",
+        match directory {
+            None => String::new(),
+            Some(d) => format!(" (in directory \"{d}\")"),
+        }
+    )
+}
+
+/// The error text in that message: the system's for `errnum`, `none` for 0, and `unknown` for a
+/// number the system does not know.
+// Java (JDK 25.0.2): java.base unix/native/libjava/ProcessImpl_md.c:342-351
+// throwIOExceptionImpl, jni_util_md.c:64 getErrorString (the XSI strerror_r, which libc's
+// strerror_r is on Linux)
+fn error_detail(errnum: i32) -> String {
+    if errnum == 0 {
+        return "none".to_string();
     }
+    let mut buf = [0 as c_char; 1024];
+    // SAFETY: buf is valid for buf.len() bytes; the XSI strerror_r NUL-terminates it.
+    let rc = unsafe { libc::strerror_r(errnum, buf.as_mut_ptr(), buf.len()) };
+    if rc == libc::EINVAL {
+        return "unknown".to_string();
+    }
+    // SAFETY: NUL-terminated by strerror_r.
+    let message = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) };
+    // A platform string (JNU_NewStringPlatform; ISO-8859-1 for Bazel's server).
+    blaze_util::string_encoding::latin1_decode(message.to_bytes()).into_owned()
+}
+
+/// The detail the JDK adds to an internal error of a start under the default launch mechanism
+/// (`POSIX_SPAWN`; Bazel does not set `jdk.lang.Process.launchMechanism`). The text is from
+/// the JDK-run record
+/// (~/.cache/blaze/work/debugger-fix/jdk-process-failure/record.txt, sha256 e23547d4…,
+/// made by scripts/jdk-process-failure-probe; lines 2, 3 and 19).
+// Java (JDK 25.0.2): java.base unix/native/libjava/ProcessImpl_md.c:322-331, :374-378
+// throwInternalIOException
+const SPAWN_HELPER_INTERNAL_ERROR_DETAIL: &str = "\nPossible reasons:\n  - Spawn helper ran into JDK version mismatch\n  - Spawn helper ran into unexpected internal error\n  - Spawn helper was terminated by another process\nPossible solutions:\n  - Restart JVM, especially after in-place JDK updates\n  - Check system logs for JDK-related errors\n  - Re-install JDK to fix permission/versioning problems\n  - Switch to legacy launch mechanism with -Djdk.lang.Process.launchMechanism=FORK\n";
+
+/// The message of an exception the JDK's native process start throws for a failure in the
+/// parent: `<what>, error: <errno> (<detail>) ` and the default mechanism's internal detail.
+// Java (JDK 25.0.2): java.base unix/native/libjava/ProcessImpl_md.c:374 throwInternalIOException,
+// :334 throwIOExceptionImpl (the format at :320)
+// PORT: the record holds errno 24 (the pipes) and errno 11 (the spawn); any other errno is
+// written in the same layout, which no record checks.
+fn internal_error_message(what: &str, errnum: i32) -> String {
+    format!(
+        "{what}, error: {errnum} ({}) {SPAWN_HELPER_INTERNAL_ERROR_DETAIL}",
+        error_detail(errnum)
+    )
+}
+
+/// The message for a pipe the parent cannot make: the words are `Bad file descriptor` whatever
+/// the errno is.
+// Java (JDK 25.0.2): java.base unix/native/libjava/ProcessImpl_md.c:729-736 forkAndExec
+fn pipe_failed_message(e: &io::Error) -> String {
+    internal_error_message("Bad file descriptor", os_errno(e))
+}
+
+/// The errno of a failed system call (`pipe2`, `fcntl`, the `posix_spawn` preparation all
+/// report one).
+fn os_errno(e: &io::Error) -> i32 {
+    e.raw_os_error()
+        .expect("a failed system call carries its errno")
+}
+
+/// The message of the IOException `ProcessBuilder.start` throws for a command with a NUL
+/// character in it, before anything is started, for callers that start a process without
+/// [`JavaProcessBuilder`], the same under every launch mechanism. The text is from
+/// the JDK-run record
+/// (~/.cache/blaze/work/debugger-fix/jdk-process-failure/record.txt, sha256 e23547d4…,
+/// made by scripts/jdk-process-failure-probe; line 1).
+// Java (JDK 25.0.1): java.base/java/lang/ProcessBuilder.java:1073 ProcessBuilder.start
+pub fn nul_in_command_message() -> &'static str {
+    "invalid null character in command"
 }
 
 fn pipe() -> io::Result<(File, OwnedFd)> {
@@ -442,16 +654,19 @@ impl ExecPlan {
         }
     }
 
-    // Java: src/java.base/unix/native/libjava/childproc.c JDK_execvpe /
-    // execve_with_shell_fallback (native code, in no src.zip; read at JDK 21, not re-checked at
-    // 25). Returns the child's pid, or the `errno` of the last
-    // attempt as the JDK child reports it.
-    fn spawn(&self, dir: Option<&std::ffi::CStr>, stdio: [libc::c_int; 3]) -> io::Result<i32> {
+    // Java (JDK 25.0.2): java.base unix/native/libjava/childproc.c:262-335 JDK_execvpe and
+    // :238 execve_with_shell_fallback. Returns the child's pid, or why no child started: the
+    // `errno` of the last attempt as the JDK child reports it, or a failure to prepare the spawn.
+    fn spawn(
+        &self,
+        dir: Option<&std::ffi::CStr>,
+        stdio: [Option<libc::c_int>; 3],
+    ) -> Result<i32, SpawnFailure> {
         if self.empty_file {
-            return Err(io::Error::from_raw_os_error(libc::ENOENT));
+            return Err(SpawnFailure::Child(libc::ENOENT));
         }
-        let actions = SpawnActions::new(dir, stdio)?;
-        let attr = SpawnAttr::new()?;
+        let actions = SpawnActions::new(dir, stdio).map_err(SpawnFailure::Setup)?;
+        let attr = SpawnAttr::new().map_err(SpawnFailure::Setup)?;
         let mut errno = 0;
         let mut sticky_errno = 0;
         for (i, cand) in self.candidates.iter().enumerate() {
@@ -492,14 +707,22 @@ impl ExecPlan {
                 | libc::ESTALE
                 | libc::ENODEV
                 | libc::ETIMEDOUT => {}
-                _ => return Err(io::Error::from_raw_os_error(errno)),
+                _ => return Err(SpawnFailure::Child(errno)),
             }
         }
         if sticky_errno != 0 {
             errno = sticky_errno;
         }
-        Err(io::Error::from_raw_os_error(errno))
+        Err(SpawnFailure::Child(errno))
     }
+}
+
+/// Why [`ExecPlan::spawn`] started no child.
+enum SpawnFailure {
+    /// Preparing the file actions or attributes failed, in the parent (Blaze only).
+    Setup(io::Error),
+    /// The `errno` of the failed step, as the JDK's child reports it to the parent.
+    Child(i32),
 }
 
 /// `posix_spawn(3)`: the child's pid, or the error number (of a failed file action or exec).
@@ -527,18 +750,22 @@ fn posix_spawn(
 }
 
 /// `childproc.c`'s steps before the exec, as `posix_spawn` file actions: stdin, stdout and
-/// stderr from the given descriptors, `chdir` to the working directory, and every other
-/// descriptor closed (`closeDescriptors`).
+/// stderr from the given descriptors (`None`: the child keeps the parent's), `chdir` to the
+/// working directory, and every other descriptor closed (`closeDescriptors`).
 struct SpawnActions(libc::posix_spawn_file_actions_t);
 
 impl SpawnActions {
-    fn new(dir: Option<&std::ffi::CStr>, stdio: [libc::c_int; 3]) -> io::Result<SpawnActions> {
+    fn new(
+        dir: Option<&std::ffi::CStr>,
+        stdio: [Option<libc::c_int>; 3],
+    ) -> io::Result<SpawnActions> {
         let mut actions = std::mem::MaybeUninit::<libc::posix_spawn_file_actions_t>::uninit();
         // SAFETY: initializes the value.
         check_rc(unsafe { libc::posix_spawn_file_actions_init(actions.as_mut_ptr()) })?;
         // SAFETY: initialized above.
         let mut actions = SpawnActions(unsafe { actions.assume_init() });
         for (target, fd) in stdio.into_iter().enumerate() {
+            let Some(fd) = fd else { continue };
             // SAFETY: initialized actions; plain integers.
             check_rc(unsafe {
                 libc::posix_spawn_file_actions_adddup2(&mut actions.0, fd, target as libc::c_int)
@@ -786,5 +1013,91 @@ impl Drop for JavaProcess {
                     }
                 });
         }
+    }
+}
+
+#[cfg(test)]
+mod exec_failed_tests {
+    use super::{
+        error_detail, exec_failed_message, exec_failed_start_message, internal_error_message,
+        nul_in_command_message,
+    };
+
+    /// A pipe that cannot be made, out of descriptors: the cause's message in
+    /// the JDK-run record
+    /// (~/.cache/blaze/work/debugger-fix/jdk-process-failure/record.txt, sha256 e23547d4…,
+    /// made by scripts/jdk-process-failure-probe; line 3, the default mechanism; the same at
+    /// line 19 with a merged error stream).
+    #[test]
+    fn blaze_only_internal_error_message_of_a_pipe_out_of_descriptors() {
+        assert_eq!(
+            internal_error_message("Bad file descriptor", libc::EMFILE),
+            "Bad file descriptor, error: 24 (Too many open files) \nPossible reasons:\n  - Spawn helper ran into JDK version mismatch\n  - Spawn helper ran into unexpected internal error\n  - Spawn helper was terminated by another process\nPossible solutions:\n  - Restart JVM, especially after in-place JDK updates\n  - Check system logs for JDK-related errors\n  - Re-install JDK to fix permission/versioning problems\n  - Switch to legacy launch mechanism with -Djdk.lang.Process.launchMechanism=FORK\n"
+        );
+    }
+
+    /// A spawn that fails at the process limit: the cause's message in
+    /// the JDK-run record
+    /// (~/.cache/blaze/work/debugger-fix/jdk-process-failure/record.txt, sha256 e23547d4…,
+    /// made by scripts/jdk-process-failure-probe; line 2, the default mechanism).
+    #[test]
+    fn blaze_only_internal_error_message_of_a_spawn_at_the_process_limit() {
+        assert_eq!(
+            internal_error_message("posix_spawn failed", libc::EAGAIN),
+            "posix_spawn failed, error: 11 (Resource temporarily unavailable) \nPossible reasons:\n  - Spawn helper ran into JDK version mismatch\n  - Spawn helper ran into unexpected internal error\n  - Spawn helper was terminated by another process\nPossible solutions:\n  - Restart JVM, especially after in-place JDK updates\n  - Check system logs for JDK-related errors\n  - Re-install JDK to fix permission/versioning problems\n  - Switch to legacy launch mechanism with -Djdk.lang.Process.launchMechanism=FORK\n"
+        );
+    }
+
+    /// A NUL in the command: the JDK-run record
+    /// (~/.cache/blaze/work/debugger-fix/jdk-process-failure/record.txt, sha256 e23547d4…,
+    /// made by scripts/jdk-process-failure-probe; line 1).
+    #[test]
+    fn blaze_only_nul_in_command_message() {
+        assert_eq!(
+            nul_in_command_message(),
+            "invalid null character in command"
+        );
+    }
+
+    /// The detail of a known errno is the system's text, as in exec-6's oracle record
+    /// (~/.cache/blaze/work/exec-6/probe-winsb-oracle/record.txt, lines 32-35).
+    #[test]
+    fn exec_failed_message_of_enoent() {
+        assert_eq!(
+            exec_failed_message(libc::ENOENT),
+            "Exec failed, error: 2 (No such file or directory) "
+        );
+    }
+
+    /// With a working directory: the whole line of exec-6's oracle record
+    /// (~/.cache/blaze/work/exec-6/probe-winsb-oracle/record.txt, lines 32-35).
+    #[test]
+    fn exec_failed_start_message_with_a_directory() {
+        assert_eq!(
+            exec_failed_start_message("BazelSandbox.exe", Some("."), libc::ENOENT),
+            "Cannot run program \"BazelSandbox.exe\" (in directory \".\"): Exec failed, error: 2 (No such file or directory) "
+        );
+    }
+
+    /// Without a working directory (ProcessBuilder.java:1110-1111). Not oracle-checked.
+    #[test]
+    fn exec_failed_start_message_without_a_directory() {
+        assert_eq!(
+            exec_failed_start_message("thisisnotreal", None, libc::ENOENT),
+            "Cannot run program \"thisisnotreal\": Exec failed, error: 2 (No such file or directory) "
+        );
+    }
+
+    /// Not oracle-checked: errno 0 (ProcessImpl_md.c:349-350).
+    #[test]
+    fn error_detail_of_zero_is_none() {
+        assert_eq!(error_detail(0), "none");
+    }
+
+    /// Not oracle-checked: a number the C library does not know (ProcessImpl_md.c:344-347,
+    /// jni_util_md.c:64).
+    #[test]
+    fn error_detail_of_an_unknown_errno_is_unknown() {
+        assert_eq!(error_detail(4000), "unknown");
     }
 }

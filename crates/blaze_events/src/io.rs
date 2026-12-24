@@ -350,7 +350,9 @@ impl SystemPatcher {
 /// `switch_back_to`.
 ///
 /// A `PrintStream` with `autoFlush`: every write is followed by a flush, and `IOException`s are
-/// swallowed (`PrintStream.checkError` is not ported: nothing reads it).
+/// swallowed. No error flag is kept: there is no reader at the pin for OutErr's streams. The two
+/// callers of `PrintStream.checkError`, MaxrankOutputFormatter.java:113 and
+/// MinrankOutputFormatter.java:122, call it on a `PrintStream` each makes itself (:105, :78).
 // Java: com/google/devtools/build/lib/util/io/OutErr.java:103 OutErr.SwitchingPrintStream
 struct SwitchingPrintStream {
     out: Mutex<Arc<dyn OutputStream>>,

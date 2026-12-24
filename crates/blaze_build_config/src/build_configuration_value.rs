@@ -9,14 +9,14 @@ use std::sync::{Arc, OnceLock};
 
 use blaze_actions::actions::command_line_limits::CommandLineLimits;
 use blaze_actions::{BuildConfigurationEvent, BuildConfigurationInfo};
-use blaze_cmdline::RepositoryName;
+use blaze_cmdline::{Label, RepositoryName};
 use blaze_events::{Event, EventHandler};
 use blaze_optdefs::fragment::compilation_mode::CompilationMode;
 use blaze_optdefs::fragment::core_options::CoreOptions;
 use blaze_optdefs::fragment::platform_options::PlatformOptions;
 use blaze_optdefs::fragment::test_configuration::TestConfigurationTestOptions;
 use blaze_options::value::OptionScalar;
-use blaze_options::{EnvVar, TriState};
+use blaze_options::{EnvVar, Foreign, TriState};
 use blaze_vfs::PathFragment;
 use indexmap::IndexMap;
 
@@ -314,6 +314,7 @@ impl BuildConfigurationValue {
         reserved_action_mnemonics: Vec<String>,
         action_environment: ActionEnvironment,
     ) -> BuildConfigurationValue {
+        // PORT: skipped (rust-idiom): the index is built here, in fragment order, a repeated name panicking as buildOrThrow does: BuildConfigurationValue.buildIndexOfStarlarkVisibleFragments
         let mut starlark_visible_fragments = IndexMap::new();
         for (fragment_class, _) in &fragments {
             if let Some(name) = fragment_class.starlark_name {
@@ -641,6 +642,13 @@ impl BuildConfigurationValue {
     // Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationValue.java:961 BuildConfigurationValue.getDefaultFeatures
     pub fn get_default_features(&self) -> &FeatureSet {
         &self.default_features
+    }
+
+    /// The environments every top-level target must be compatible with
+    /// (`--target_environment`); empty means no restriction.
+    // Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationValue.java:975 BuildConfigurationValue.getTargetEnvironments
+    pub fn get_target_environments(&self) -> &[Foreign<Label>] {
+        &self.options().target_environments
     }
 
     // Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationValue.java:980 BuildConfigurationValue.getStarlarkFragmentByName

@@ -240,8 +240,7 @@ fn ignored_subdirectories_value_to_string(value: &IgnoredSubdirectoriesValue) ->
     format!("{:?}", value.as_ignored_subdirectories())
 }
 
-/// The Java `toString` of a [`FileStateValue`], failing loudly where Java's text holds a
-/// `FileArtifactValue` text that is not ported.
+/// The Java `toString` of a [`FileStateValue`].
 // Java: com/google/devtools/build/lib/actions/FileStateValue.java:294 FileStateValue.toString
 fn file_state_value_to_string(value: &FileStateValue) -> String {
     match value {

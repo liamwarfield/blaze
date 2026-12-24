@@ -129,8 +129,8 @@ impl<'r, T: Clone + Eq + Hash + fmt::Debug> GraphOutputWriter<'r, T> {
             self.output_unfactored(graph, conditional_edges)
         };
         // PrintWriter swallows I/O errors (checkError is never called).
-        let _ = out.borrow_mut().write_all(text.as_bytes());
-        let _ = out.borrow_mut().flush();
+        let _ = out.lock().write_all(text.as_bytes());
+        let _ = out.lock().flush();
         Ok(())
     }
 

@@ -420,7 +420,7 @@ impl PackageFactory {
                     // PORT: runAsync declares no IOException (Globber.java:47-49); Blaze's
                     // run_async never returns Io (an I/O error is kept in the glob's result,
                     // glob_cache.rs safe_glob_unsorted), so this arm is not reached.
-                    Err(GlobberError::Io(_)) => {}
+                    Err(GlobberError::Io { .. }) => {}
                     Err(GlobberError::BadGlob(ex)) => {
                         // Java: com/google/devtools/build/lib/packages/PackageFactory.java:494 PackageFactory.executeBuildFile
                         if blaze_util::server_logger::is_loggable(

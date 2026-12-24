@@ -27,7 +27,10 @@ pub enum ExpandedArtifact {
         artifact: Artifact,
         metadata: FileArtifactValue,
     },
-    // PORT: FilesetExpandedArtifact is not ported (filesets are not ported).
+    // No `FilesetExpandedArtifact` variant (NamedArtifactGroup.java:196): its one maker,
+    // `accept_fileset_mapping` below, checks that no artifact is a fileset. Filesets are `dead at
+    // the pin` in docs/not-ported.md: only Google's unreleased fileset rule creates them (ruling of
+    // 2026-12-04).
 }
 
 impl ExpandedArtifact {

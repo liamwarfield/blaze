@@ -164,8 +164,9 @@ pub fn user_readable_error(status: &Status) -> String {
             .get_ref()
             .and_then(|e| e.downcast_ref::<blaze_remote::common::errors::JavaException>())
         && java.class_name == "io.netty.channel.AbstractChannel$AnnotatedConnectException"
-        && java.message.matches(": ").count() >= 2
-        && let Some((annotated_cause, _remote_address)) = java.message.rsplit_once(": ")
+        && let Some(java_message) = java.message.as_deref()
+        && java_message.matches(": ").count() >= 2
+        && let Some((annotated_cause, _remote_address)) = java_message.rsplit_once(": ")
     {
         message.push_str(annotated_cause);
         return message;

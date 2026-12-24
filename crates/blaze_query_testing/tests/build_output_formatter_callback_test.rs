@@ -9,8 +9,9 @@
 mod common;
 
 use std::cell::RefCell;
-use std::rc::Rc;
 use std::sync::Arc;
+
+use parking_lot::Mutex;
 
 use blaze_cquery::cquery::build_output_formatter_callback::BuildOutputFormatterCallback;
 use blaze_cquery::cquery::configured_target_query_environment::CqueryNode;
@@ -99,7 +100,7 @@ fn get_output(
     let expression = blaze_query_engine::QueryExpression::parse(query_expression, &env)
         .unwrap_or_else(|e| panic!("QuerySyntaxException: {}", e.get_message()));
 
-    let out: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(Vec::new()));
+    let out: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
     let reporter = t.helper.t.event_handler();
     {
         let executor = t.helper.t.skyframe_executor();
@@ -117,7 +118,7 @@ fn get_output(
         env.evaluate_query(&expression, &callback)
             .unwrap_or_else(|e| panic!("evaluateQuery threw: {e:?}"));
     }
-    let output = String::from_utf8(out.borrow().clone()).expect("UTF-8 output");
+    let output = String::from_utf8(out.lock().clone()).expect("UTF-8 output");
     let mut lines: Vec<String> = output.split('\n').map(str::to_owned).collect();
     while lines.len() > 1 && lines.last().is_some_and(String::is_empty) {
         lines.pop();
@@ -419,7 +420,7 @@ fn print_stream_is_shared_by_every_process_output() {
     let nodes = collector.nodes.take();
     assert_eq!(nodes.len(), names.len());
 
-    let stream = Rc::new(RefCell::new(RecordingStream::default()));
+    let stream = Arc::new(Mutex::new(RecordingStream::default()));
     let reporter = t.helper.t.event_handler();
     {
         let executor = t.helper.t.skyframe_executor();
@@ -441,7 +442,7 @@ fn print_stream_is_shared_by_every_process_output() {
             .expect("processOutput threw");
         OutputFormatterCallback::close(&callback, false).expect("close threw");
     }
-    let stream = stream.borrow();
+    let stream = stream.lock();
     let total = stream.bytes.len();
     assert!(total > 2 * 8192, "output of {total} bytes is too short");
     let mut expected = vec![8192; total / 8192];

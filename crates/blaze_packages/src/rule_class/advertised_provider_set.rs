@@ -8,6 +8,7 @@ use crate::rule_class::StarlarkProviderIdentifier;
 
 /// The providers a rule advertises (Java `AdvertisedProviderSet`). Builtin providers are named
 /// by their Java class simple name.
+// PORT: skipped (rust-idiom): the derived PartialEq compares can_have_any_provider, builtin_providers and starlark_providers as Java does (set equality): AdvertisedProviderSet.equals
 // Java: com/google/devtools/build/lib/packages/AdvertisedProviderSet.java:38 AdvertisedProviderSet
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdvertisedProviderSet {

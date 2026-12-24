@@ -954,5 +954,5 @@ foo_library(name = "sub/b")
     );
 }
 
-// PackageLoadingTest.testASTIsNotRetained (PackageLoadingTest.java:228) is not ported: it is jvm (a
-// reflection walk of the object graph), docs/not-ported.md paragraph "Added on 2026-12-23, 06:00".
+// PORT: skipped (jvm): PackageLoadingTest.testASTIsNotRetained (PackageLoadingTest.java:228) is a
+// reflection walk of the object graph; docs/not-ported.md paragraph "Added on 2026-12-23, 06:00".

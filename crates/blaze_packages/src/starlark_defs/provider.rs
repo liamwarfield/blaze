@@ -750,6 +750,7 @@ impl<'v> StarlarkInfoFactory<'v> {
                                 "got multiple values for parameter {name} in call to instantiate provider {printable_name}"
                             )));
                         }
+                        // PORT: skipped (rust-idiom): Blaze stores the depset itself, so nothing is re-wrapped: StarlarkProvider.retrieveOptimizedField
                         // `provider.optimizeField(pos, value)` stores a depset as its NestedSet
                         // and `retrieveOptimizedField` re-wraps it; Blaze stores the depset itself.
                         // No Starlark-visible difference: an empty set comes back as the order's
@@ -1125,7 +1126,7 @@ pub(crate) mod test_support {
                 bzl_file: label,
                 transitive_digest: Vec::new(),
                 bzl_visibility: None,
-                tools_repository: blaze_cmdline::repository_name::BAZEL_TOOLS.clone(),
+                tools_repository: Some(blaze_cmdline::repository_name::BAZEL_TOOLS.clone()),
                 fragment_names: Vec::new(),
                 main_repo_mapping: mapping,
             });

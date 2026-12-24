@@ -349,7 +349,7 @@ impl SkyQueryEnvironment {
         ]))
     }
 
-    // Java: com/google/devtools/build/lib/query2/SkyQueryEnvironment.java:480 SkyQueryEnvironment.targetifyValues
+    // Java: com/google/devtools/build/lib/query2/SkyQueryEnvironment.java:490 SkyQueryEnvironment.targetifyValues
     fn targetify_values(
         &self,
         input: &[(SkyKey, Vec<SkyKey>)],
@@ -456,7 +456,7 @@ impl SkyQueryEnvironment {
 
     /// The forward deps of `targets`, as a set; keys without a target go to
     /// `missing_target_collector`.
-    // Java: com/google/devtools/build/lib/query2/SkyQueryEnvironment.java:567 SkyQueryEnvironment.getFwdDeps
+    // Java: com/google/devtools/build/lib/query2/SkyQueryEnvironment.java:580 SkyQueryEnvironment.getFwdDeps
     pub(crate) fn get_fwd_deps_collecting(
         &self,
         targets: &[Target],
@@ -781,6 +781,7 @@ impl SkyQueryEnvironment {
     }
 
     // Java: com/google/devtools/build/lib/query2/SkyQueryEnvironment.java:1373 SkyQueryEnvironment.getTargetKeyToTargetMapForPackageKeyToTargetKeyMap
+    // Java: com/google/devtools/build/lib/query2/SkyQueryEnvironment.java:1389 SkyQueryEnvironment.getTargetsForPackageKeyToTargetKeyMapHelper
     pub(crate) fn get_target_key_to_target_map_for_package_key_to_target_key_map(
         &self,
         package_key_to_target_key_map: &PackageKeyToTargetKeyMap,

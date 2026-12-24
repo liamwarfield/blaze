@@ -1,15 +1,16 @@
 //! Port of `src/test/java/com/google/devtools/build/lib/vfs/UnixPathTest.java` together with the
 //! tests it inherits from `PathAbstractTest.java`.
 //!
-//! Java uses `InMemoryFileSystem`, which is not ported; these tests do no IO, so a
-//! `UnixFileSystem` instance stands in.
+//! The fixture file system is an `InMemoryFileSystem` with the default clock and SHA-256, as Java
+//! builds it (PathAbstractTest.java:34).
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 
 use blaze_vfs::{
-    DigestHashFunction, FileSystemExt, FileSystemRef, Path, PathFragment, UnixFileSystem,
+    DigestHashFunction, FileSystemExt, FileSystemRef, InMemoryFileSystem, Path, PathFragment,
 };
 
 struct Fixture {
@@ -18,7 +19,7 @@ struct Fixture {
 
 fn setup() -> Fixture {
     Fixture {
-        file_system: UnixFileSystem::create(DigestHashFunction::Sha256),
+        file_system: Arc::new(InMemoryFileSystem::new(DigestHashFunction::Sha256)),
     }
 }
 

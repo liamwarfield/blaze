@@ -5,6 +5,9 @@
 //! PORT: no Java counterpart (blocking engine, deleted in stage 7): Bazel never blocks a pool
 //! thread, and these pieces exist for Blaze's blocking Skyframe engine. Each test names the
 //! invariant of `fork_join_pool.rs` it checks.
+//!
+//! Also the tests of `submit`, `invoke_all` and `InterruptibleTask` (the `blaze_only_` tests at
+//! the end), which follow the JDK lines they cite.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -12,13 +15,15 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 
-use super::executor::{Executor, ExecutorService, Runnable};
+use super::executor::{Executor, ExecutorService, RejectedExecutionException, Runnable};
 use super::fork_join_pool::{
-    ForkJoinPool, PoolMeasurements, ResumeTicket, SpareThreadBudget, WorkerSlot, managed_block,
-    managed_block_parked, managed_block_parked_with,
+    Callable, ExecutionCause, ExecutionException, ForkJoinPool, GetError, PoolMeasurements,
+    ResumeTicket, SpareThreadBudget, WorkerSlot, managed_block, managed_block_parked,
+    managed_block_parked_with,
 };
 use super::named_fork_join_pool::{new_named_pool, new_named_pool_with_stack_size};
 use super::throwable::JavaError;
+use crate::thread_interrupt::{InterruptedException, ThreadInterrupt};
 
 /// A budget that counts reservations, with a cap.
 struct CountingBudget {
@@ -1321,9 +1326,7 @@ fn a_thread_that_cannot_start_at_a_park_leaves_the_counts_as_they_were() {
             run_on(&pool, move |pool| {
                 pool.execute(Box::new(|| {}));
                 let before = pool.thread_counts_for_testing();
-                pool.test_hooks()
-                    .fail_next_spawn
-                    .store(true, Ordering::SeqCst);
+                pool.fail_next_worker_spawn_for_testing();
                 let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     if flagged {
                         managed_block_parked(true, |_| ());
@@ -1501,4 +1504,410 @@ fn a_panic_before_the_park_ends_the_ticket() {
         }
     });
     await_terminated(&*pool);
+}
+
+// The tests below check `submit`, `invoke_all` and `InterruptibleTask` against the JDK lines
+// they port (JDK 25.0.2 ForkJoinPool.java and ForkJoinTask.java); Bazel's tree has no test of
+// these JDK methods, hence the `blaze_only_` names.
+
+/// Waits until `f` holds, failing after thirty seconds.
+fn eventually(f: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !f() {
+        assert!(Instant::now() < deadline, "condition not reached");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// ForkJoinPool.java:3365-3378: every task is done when invokeAll returns, and the futures come
+/// in the order of the callables.
+#[test]
+fn blaze_only_invoke_all_returns_the_tasks_in_order_all_done() {
+    let pool = new_named_pool("invoke-all-test", 2);
+    let tasks: Vec<Callable<usize>> = (0..8)
+        .map(|i| -> Callable<usize> { Box::new(move || i * 10) })
+        .collect();
+    let futures = pool.invoke_all(tasks).expect("not interrupted");
+    assert!(futures.iter().all(|f| f.is_done()));
+    let values: Vec<usize> = futures
+        .iter()
+        .map(|f| f.get().expect("completed normally"))
+        .collect();
+    assert_eq!(values, (0..8).map(|i| i * 10).collect::<Vec<_>>());
+    await_terminated(&*pool);
+}
+
+/// ForkJoinTask.java:1011-1021 and :537-567: get reports a thrown exception, and a cancellation,
+/// as an ExecutionException (an InterruptibleTask wraps the CancellationException too); cancel
+/// of a cancelled task answers true, of a completed one false (:1684-1689).
+#[test]
+fn blaze_only_get_reports_a_panic_and_a_cancellation() {
+    let pool = new_named_pool("get-test", 1);
+    let thrown = pool.submit::<()>(Box::new(|| {
+        std::panic::panic_any(JavaError::new("boom"));
+    }));
+    match thrown.get() {
+        Err(GetError::Execution(ExecutionException {
+            cause: ExecutionCause::Thrown(t),
+        })) => assert_eq!(t.lock().message(), "java.lang.Error: boom"),
+        other => panic!("expected the thrown error, got {other:?}"),
+    }
+    assert!(!thrown.cancel(true));
+
+    let release = Arc::new(Flag::default());
+    let blocker = {
+        let release = Arc::clone(&release);
+        pool.submit(Box::new(move || {
+            release.wait(Duration::from_secs(30));
+        }))
+    };
+    let queued = pool.submit(Box::new(|| 7));
+    assert!(queued.cancel(false));
+    assert!(queued.cancel(false));
+    assert!(queued.is_cancelled());
+    match queued.get() {
+        Err(GetError::Execution(ExecutionException {
+            cause: ExecutionCause::Cancellation,
+        })) => {}
+        other => panic!("expected a cancellation, got {other:?}"),
+    }
+    release.set();
+    assert_eq!(blocker.get().map_err(|e| format!("{e:?}")), Ok(()));
+    await_terminated(&*pool);
+}
+
+/// ForkJoinPool.java:3375-3383 with ForkJoinTask.java:1122-1133 and :1672-1689: an interrupt of
+/// the thread in invokeAll ends its join with InterruptedException, and every task is cancelled
+/// with an interrupt of its runner: the running task sees the interrupt, the queued one never
+/// runs.
+#[test]
+fn blaze_only_interrupted_invoke_all_cancels_pending_and_interrupts_running() {
+    let pool = new_named_pool("invoke-all-interrupt-test", 1);
+    let started = Arc::new(Flag::default());
+    let running_was_interrupted = Arc::new(AtomicBool::new(false));
+    let queued_ran = Arc::new(AtomicBool::new(false));
+    let tasks: Vec<Callable<()>> = {
+        let started = Arc::clone(&started);
+        let running_was_interrupted = Arc::clone(&running_was_interrupted);
+        let queued_ran = Arc::clone(&queued_ran);
+        vec![
+            Box::new(move || {
+                started.set();
+                let slept = super::interruptible_wait::sleep(Duration::from_secs(60));
+                running_was_interrupted.store(slept.is_err(), Ordering::SeqCst);
+            }),
+            Box::new(move || queued_ran.store(true, Ordering::SeqCst)),
+        ]
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let caller = {
+        let pool = Arc::clone(&pool);
+        std::thread::spawn(move || {
+            tx.send(ThreadInterrupt::current()).unwrap();
+            pool.invoke_all(tasks).map(|futures| futures.len())
+        })
+    };
+    let caller_interrupt = rx.recv().unwrap();
+    assert!(started.wait(Duration::from_secs(30)), "the first task runs");
+    caller_interrupt.interrupt();
+    assert_eq!(caller.join().unwrap(), Err(InterruptedException));
+    eventually(|| running_was_interrupted.load(Ordering::SeqCst));
+    await_terminated(&*pool);
+    assert!(
+        !queued_ran.load(Ordering::SeqCst),
+        "the cancelled task never ran"
+    );
+}
+
+/// ForkJoinPool.java:3208-3214: after shutdown, a submission from outside the pool is rejected
+/// as `execute` rejects one.
+#[test]
+fn blaze_only_submit_after_shutdown_is_rejected() {
+    let pool = new_named_pool("submit-shutdown-test", 1);
+    pool.shutdown();
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        pool.submit(Box::new(|| ()));
+    }))
+    .expect_err("rejected");
+    assert!(
+        payload
+            .downcast_ref::<RejectedExecutionException>()
+            .is_some()
+    );
+    await_terminated(&*pool);
+}
+
+/// The guard of `submit`'s dead-at-pin branch: a worker of the pool that submits to it gets an
+/// IllegalStateException, which its own task records as thrown.
+#[test]
+fn blaze_only_submit_from_a_worker_of_the_pool_is_refused() {
+    let pool = new_named_pool("submit-worker-test", 1);
+    let outer = {
+        let pool2 = Arc::clone(&pool);
+        pool.submit(Box::new(move || {
+            let _ = pool2.submit(Box::new(|| ()));
+        }))
+    };
+    match outer.get() {
+        Err(GetError::Execution(ExecutionException {
+            cause: ExecutionCause::Thrown(t),
+        })) => assert_eq!(
+            t.lock().message(),
+            "IllegalStateException: ForkJoinPool.submit called from a worker of a pool"
+        ),
+        other => panic!("expected the guard's exception, got {other:?}"),
+    }
+    await_terminated(&*pool);
+}
+
+/// The same guard for a worker of another pool: Java's adapter choice tests only that the
+/// thread is a worker thread (ForkJoinPool.java:3211), so a worker of any pool is refused, and
+/// so is `invokeAll` from one.
+#[test]
+fn blaze_only_submit_and_invoke_all_from_a_worker_of_another_pool_are_refused() {
+    let pool = new_named_pool("submit-other-worker-test", 1);
+    let other = new_named_pool("submit-other-pool", 1);
+    let outer = {
+        let other2 = Arc::clone(&other);
+        pool.submit(Box::new(move || {
+            let submitted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = other2.submit(Box::new(|| ()));
+            }));
+            let invoked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = other2.invoke_all::<()>(vec![Box::new(|| ())]);
+            }));
+            (submitted.is_err(), invoked.is_err())
+        }))
+    };
+    match outer.get() {
+        Ok(refused) => assert_eq!(refused, (true, true)),
+        other => panic!("expected both calls refused, got {other:?}"),
+    }
+    await_terminated(&*pool);
+    await_terminated(&*other);
+}
+
+/// The guard of `get`'s dead-at-pin branch: a worker of a pool that waits on another pool's
+/// task gets an IllegalStateException, which its own task records as thrown.
+#[test]
+fn blaze_only_get_from_a_worker_of_another_pool_is_refused() {
+    let pool = new_named_pool("get-worker-test", 1);
+    let other = new_named_pool("get-other-pool", 1);
+    let inner = other.submit(Box::new(|| 7));
+    let outer = {
+        let inner = Arc::clone(&inner);
+        pool.submit(Box::new(move || {
+            let _ = inner.get();
+        }))
+    };
+    match outer.get() {
+        Err(GetError::Execution(ExecutionException {
+            cause: ExecutionCause::Thrown(t),
+        })) => assert_eq!(
+            t.lock().message(),
+            "IllegalStateException: ForkJoinTask.get called from a worker of a pool"
+        ),
+        other => panic!("expected the guard's exception, got {other:?}"),
+    }
+    assert_eq!(inner.get().expect("the inner task's value"), 7);
+    await_terminated(&*pool);
+    await_terminated(&*other);
+}
+
+// The tests below check `shutdown_now` against the JDK 25.0.1 lines it ports (ForkJoinPool.java
+// and ForkJoinTask.java); Bazel's tree has no test of `shutdownNow` itself, hence the
+// `blaze_only_` names.
+
+/// ForkJoinPool.java:4075, :2746-2780: the running task's worker is interrupted, a queued
+/// future is cancelled and a queued task given to `execute` never runs; the list is empty, and
+/// the pool terminates.
+#[test]
+fn blaze_only_shutdown_now_cancels_queued_tasks_and_interrupts_the_running_one() {
+    let pool = new_named_pool("shutdown-now-test", 1);
+    let started = Arc::new(Flag::default());
+    let running_was_interrupted = Arc::new(AtomicBool::new(false));
+    let running = {
+        let started = Arc::clone(&started);
+        let running_was_interrupted = Arc::clone(&running_was_interrupted);
+        pool.submit(Box::new(move || {
+            started.set();
+            let slept = super::interruptible_wait::sleep(Duration::from_secs(60));
+            running_was_interrupted.store(slept.is_err(), Ordering::SeqCst);
+        }))
+    };
+    assert!(started.wait(Duration::from_secs(30)), "the first task runs");
+    let queued = pool.submit(Box::new(|| 7));
+    let executed_ran = Arc::new(AtomicBool::new(false));
+    {
+        let executed_ran = Arc::clone(&executed_ran);
+        pool.execute(Box::new(move || executed_ran.store(true, Ordering::SeqCst)));
+    }
+    assert!(pool.shutdown_now().is_empty());
+    assert!(pool.is_shutdown());
+    match queued.get() {
+        Err(GetError::Execution(ExecutionException {
+            cause: ExecutionCause::Cancellation,
+        })) => {}
+        other => panic!("expected a cancellation, got {other:?}"),
+    }
+    assert_eq!(running.get().map_err(|e| format!("{e:?}")), Ok(()));
+    assert!(running_was_interrupted.load(Ordering::SeqCst));
+    assert!(
+        pool.await_termination(Some(Duration::from_secs(30)))
+            .expect("not interrupted"),
+        "the pool terminates"
+    );
+    assert!(
+        !executed_ran.load(Ordering::SeqCst),
+        "the queued task never ran"
+    );
+}
+
+/// ForkJoinPool.java:2746-2758 with :3208-3214: after `shutdownNow`, a submission from outside
+/// the pool is rejected; a pool with no worker terminates at once.
+#[test]
+fn blaze_only_execute_after_shutdown_now_is_rejected() {
+    let pool = new_named_pool("shutdown-now-reject-test", 1);
+    assert!(pool.shutdown_now().is_empty());
+    assert!(pool.is_terminated());
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        pool.execute(Box::new(|| ()));
+    }))
+    .expect_err("rejected");
+    assert!(
+        payload
+            .downcast_ref::<RejectedExecutionException>()
+            .is_some()
+    );
+}
+
+/// ForkJoinPool.java:2848-2860: `interruptAll` skips the calling thread: a worker that stops its
+/// own pool is not interrupted, the other worker is.
+#[test]
+fn blaze_only_shutdown_now_from_a_worker_interrupts_the_other_workers_only() {
+    let pool = new_named_pool("shutdown-now-worker-test", 2);
+    let other_started = Arc::new(Flag::default());
+    let other_was_interrupted = Arc::new(AtomicBool::new(false));
+    let caller_was_interrupted = Arc::new(AtomicBool::new(true));
+    let caller_done = Arc::new(Flag::default());
+    {
+        let other_started = Arc::clone(&other_started);
+        let other_was_interrupted = Arc::clone(&other_was_interrupted);
+        pool.execute(Box::new(move || {
+            other_started.set();
+            let slept = super::interruptible_wait::sleep(Duration::from_secs(60));
+            other_was_interrupted.store(slept.is_err(), Ordering::SeqCst);
+        }));
+    }
+    {
+        let pool2 = Arc::clone(&pool);
+        let other_started = Arc::clone(&other_started);
+        let caller_was_interrupted = Arc::clone(&caller_was_interrupted);
+        let caller_done = Arc::clone(&caller_done);
+        pool.execute(Box::new(move || {
+            assert!(other_started.wait(Duration::from_secs(30)));
+            pool2.shutdown_now();
+            caller_was_interrupted.store(crate::thread_interrupt::interrupted(), Ordering::SeqCst);
+            caller_done.set();
+        }));
+    }
+    assert!(
+        caller_done.wait(Duration::from_secs(30)),
+        "the caller's task ends"
+    );
+    assert!(
+        pool.await_termination(Some(Duration::from_secs(30)))
+            .expect("not interrupted"),
+        "the pool terminates"
+    );
+    assert!(!caller_was_interrupted.load(Ordering::SeqCst));
+    assert!(other_was_interrupted.load(Ordering::SeqCst));
+}
+
+/// ForkJoinPool.java:2748-2749: on a terminated pool `shutdownNow` has no effect.
+#[test]
+fn blaze_only_shutdown_now_after_termination_does_nothing() {
+    let pool = new_named_pool("shutdown-now-terminated-test", 1);
+    pool.execute(Box::new(|| ()));
+    await_terminated(&*pool);
+    assert!(pool.shutdown_now().is_empty());
+    assert!(pool.is_terminated());
+}
+
+/// ForkJoinPool.java:2614-2625 and :1281-1302 with :1859 and :2776-2780: a worker of the pool
+/// still pushes after the stop, and the task is taken out when the worker leaves; it never runs,
+/// and the pool terminates.
+#[test]
+fn blaze_only_a_task_pushed_by_a_worker_after_shutdown_now_never_runs() {
+    let pool = new_named_pool("shutdown-now-push-test", 1);
+    let child_ran = Arc::new(AtomicBool::new(false));
+    let parent_done = Arc::new(Flag::default());
+    {
+        let pool2 = Arc::clone(&pool);
+        let child_ran = Arc::clone(&child_ran);
+        let parent_done = Arc::clone(&parent_done);
+        pool.execute(Box::new(move || {
+            pool2.shutdown_now();
+            pool2.execute(Box::new(move || child_ran.store(true, Ordering::SeqCst)));
+            parent_done.set();
+        }));
+    }
+    assert!(parent_done.wait(Duration::from_secs(30)), "the parent ends");
+    assert!(
+        pool.await_termination(Some(Duration::from_secs(30)))
+            .expect("not interrupted"),
+        "the pool terminates"
+    );
+    assert!(!child_ran.load(Ordering::SeqCst), "the child never ran");
+}
+
+/// ForkJoinTask.java:1649-1656 with :1672-1689: an interruptible task run by a worker whose pool
+/// is stopping is cancelled, with an interrupt of that worker as its runner, and not run. The
+/// task is queued on another pool whose only worker is busy, and run by hand on the stopped
+/// pool's worker, as a task taken before the stop.
+#[test]
+fn blaze_only_an_interruptible_task_on_a_stopping_pools_worker_is_cancelled_not_run() {
+    let pool = new_named_pool("shutdown-now-exec-test", 1);
+    let other = new_named_pool("shutdown-now-exec-other", 1);
+    let release = Arc::new(Flag::default());
+    let busy_started = Arc::new(Flag::default());
+    {
+        let release = Arc::clone(&release);
+        let busy_started = Arc::clone(&busy_started);
+        other.execute(Box::new(move || {
+            busy_started.set();
+            release.wait(Duration::from_secs(30));
+        }));
+    }
+    assert!(busy_started.wait(Duration::from_secs(30)));
+    let callable_ran = Arc::new(AtomicBool::new(false));
+    let task = {
+        let callable_ran = Arc::clone(&callable_ran);
+        other.submit(Box::new(move || callable_ran.store(true, Ordering::SeqCst)))
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    {
+        let pool2 = Arc::clone(&pool);
+        let task = Arc::clone(&task);
+        pool.execute(Box::new(move || {
+            pool2.shutdown_now();
+            task.run_for_testing();
+            tx.send((crate::thread_interrupt::interrupted(), task.is_cancelled()))
+                .unwrap();
+        }));
+    }
+    let (interrupted, cancelled) = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(interrupted, "the runner was interrupted");
+    assert!(cancelled, "the task is cancelled");
+    release.set();
+    await_terminated(&*other);
+    assert!(
+        pool.await_termination(Some(Duration::from_secs(30)))
+            .expect("not interrupted"),
+        "the pool terminates"
+    );
+    assert!(
+        !callable_ran.load(Ordering::SeqCst),
+        "the callable never ran"
+    );
 }

@@ -236,6 +236,18 @@ impl fmt::Debug for AbstractAction {
     }
 }
 
+/// What stops aquery's reading of a template expansion ([`Action::aquery_template_expansion`]):
+/// Java's two checked exceptions, kept apart.
+#[derive(Debug)]
+pub enum AqueryTemplateError {
+    /// The `IOException` of `AqueryUtils.getTemplateContent` (AqueryUtils.java:111-118): callers
+    /// let it pass as it is (ActionGraphDump.java:281,
+    /// ActionGraphTextOutputFormatterCallback.java:332).
+    Io(std::io::Error),
+    /// The message of a substitution's `EvalException` (`Substitution.getValue`).
+    Eval(String),
+}
+
 /// An Action represents a function from Artifacts to Artifacts executed as an atomic build step.
 /// Examples include compilation of a single C++ source file, or linking a single library.
 ///
@@ -712,9 +724,11 @@ pub trait Action: Send + Sync + fmt::Debug + Any {
     }
 
     /// `action instanceof TemplateExpansionAction` as aquery reads it: the template content
-    /// (`AqueryUtils.getTemplateContent`) and the substitutions as (key, value) pairs; `Err` is the
-    /// `EvalException`/`IOException` message.
-    fn aquery_template_expansion(&self) -> Option<Result<(String, Vec<(String, String)>), String>> {
+    /// (`AqueryUtils.getTemplateContent`) and the substitutions as (key, value) pairs; `Err` is
+    /// the exception that stops it, by kind.
+    fn aquery_template_expansion(
+        &self,
+    ) -> Option<Result<(String, Vec<(String, String)>), AqueryTemplateError>> {
         None
     }
 

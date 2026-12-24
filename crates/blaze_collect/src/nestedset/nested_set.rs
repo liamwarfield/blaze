@@ -587,7 +587,7 @@ impl<E> NestedSet<E> {
     /// cache.
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:308 NestedSet.getChildren
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:313 NestedSet.getChildrenInterruptibly
-    // PORT: skipped, serialization (no futures, so this never blocks or is interrupted).
+    // PORT: skipped, serialization (no futures, so this never blocks or is interrupted; the children are a future only while a deserialized set is filled in): NestedSet.getChildrenUninterruptibly
     pub(crate) fn get_children(&self) -> &Children<E> {
         &self.inner.children
     }

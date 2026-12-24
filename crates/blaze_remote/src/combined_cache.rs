@@ -40,6 +40,7 @@ use crate::reapi::{
 use crate::runtime::get_from_future;
 use crate::store::Store;
 use crate::util::digest_util::DigestUtil;
+use crate::util::virtual_thread_executor::VirtualThreadExecutor;
 
 pub use crate::common::progress_status_listener::SpawnProgressEvent;
 
@@ -64,8 +65,9 @@ fn spawn_checking_remote_cache_event() -> ProgressStatus {
 /// [`CombinedCache::shutdown_now`] to cancel all pending I/O and reject new requests.
 ///
 /// PORT: Java's subclass `RemoteExecutionCache` reads the `protected` fields; they are
-/// `pub(crate)` here with public accessors. `virtualThreadExecutor` only runs the chunked
-/// transfers, which are not ported, so there is no executor.
+/// `pub(crate)` here with public accessors. The chunked transfers (the upload at
+/// CombinedCache.java:415, the download at :579) are tasks of `virtual_thread_executor`, whose
+/// tasks are futures their callers drive (see [`VirtualThreadExecutor`]).
 // Java: com/google/devtools/build/lib/remote/CombinedCache.java:90 CombinedCache
 pub struct CombinedCache {
     /// `closeCountDownLatch` (a `CountDownLatch(1)`): whether `deallocate` ran.
@@ -87,6 +89,9 @@ pub struct CombinedCache {
     /// both are stateless apart from the configuration and are made per chunked transfer here
     /// (the downloader borrows the cache, the uploader runs as a task that owns its clients).
     chunking: Mutex<Option<Option<ChunkingConfig>>>,
+    /// `virtualThreadExecutor`, whose threads are named `combined-cache-<n>`.
+    // Java: com/google/devtools/build/lib/remote/CombinedCache.java:103 CombinedCache.virtualThreadExecutor
+    virtual_thread_executor: Arc<VirtualThreadExecutor>,
 }
 
 /// The body of `CombinedCache.uploadBlob(context, digest, blob, force)` over the cache's two
@@ -210,6 +215,7 @@ impl CombinedCache {
             digest_util,
             chunking_function,
             chunking: Mutex::new(None),
+            virtual_thread_executor: VirtualThreadExecutor::new("combined-cache-"),
         }
     }
 
@@ -605,9 +611,20 @@ impl CombinedCache {
         let context = context.detached();
         let digest = digest.clone();
         let file = file.clone();
+        let executor = self.virtual_thread_executor.clone();
+        // `virtualThreadExecutor.submit(...)` when the upload deduplication starts the task (Java
+        // calls this method from the dedup's supplier). A rejection (the cache was released)
+        // fails the upload: RxFutures.toCompletable hands the supplier's exception to its
+        // subscriber (RxFutures.java:108-113), so dedupUpload's future fails with it. A
+        // cancellation by `shutdown_now` interrupts the uploader where it waits for its calls
+        // (ChunkedBlobUploader's getFromFuture waits).
         async move {
-            uploader
-                .upload_chunked(&context, &digest, &file, force)
+            executor
+                .submit(async move {
+                    uploader
+                        .upload_chunked(&context, &digest, &file, force)
+                        .await
+                })
                 .await
         }
     }
@@ -841,8 +858,16 @@ impl CombinedCache {
             // committed to that path: chunks are written to `out` as they arrive, so restarting
             // would append the blob to the chunks already written. A missing chunk is reported
             // as a missing blob instead, letting the usual lost input handling regenerate it.
-            return match downloader
-                .download_chunked(context, digest, &mut *out)
+            // `virtualThreadExecutor.submit(...)`. A rejection (the cache was released) is thrown
+            // inside the fallback of downloadBlob's catchingAsync (CombinedCache.java:556-560),
+            // which fails the download's future with it; a waiting caller's getFromFuture
+            // rethrows it as the unchecked exception it is (Utils.java:117). PORT: here it is the
+            // error of the download, as this crate carries every failure in its io::Result. A
+            // cancellation by `shutdown_now` interrupts the downloader where it waits for its
+            // calls (ChunkedBlobDownloader's getFromFuture waits).
+            return match self
+                .virtual_thread_executor
+                .submit(downloader.download_chunked(context, digest, &mut *out))
                 .await
             {
                 Err(e) if BlobNotSplittableException::is(&e) => {
@@ -1084,7 +1109,7 @@ impl CombinedCache {
         if let Some(disk_cache_client) = &self.disk_cache_client {
             disk_cache_client.close();
         }
-        // Java: virtualThreadExecutor.shutdown();
+        self.virtual_thread_executor.shutdown();
         if let Some(remote_cache_client) = &self.remote_cache_client {
             remote_cache_client.shutdown_uploads();
             remote_cache_client.close();
@@ -1150,8 +1175,7 @@ impl CombinedCache {
             self.close_count_down_latch_released
                 .wait_for(&mut closed, std::time::Duration::from_millis(50));
         }
-        // Java: virtualThreadExecutor.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS);
-        Ok(())
+        self.virtual_thread_executor.await_termination()
     }
 
     /// Shuts the cache down and cancels active network I/Os.
@@ -1160,7 +1184,7 @@ impl CombinedCache {
         if let Some(remote_cache_client) = &self.remote_cache_client {
             remote_cache_client.shutdown_uploads_now();
         }
-        // Java: virtualThreadExecutor.shutdownNow();
+        self.virtual_thread_executor.shutdown_now();
     }
 
     /// `createFailureDetail(message, detailedCode)`.

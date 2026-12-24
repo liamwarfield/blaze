@@ -1,6 +1,7 @@
 //! Port of the string constants of `lib/actions/ExecutionRequirements.java`.
 //!
-//! PORT: `ParseableRequirement` (CPU, RESOURCES) and the worker maps are not ported yet.
+//! PORT: `ParseableRequirement`, `CPU`, `RESOURCES` and `parseResources` are in blaze_exec, above
+//! this crate (blaze_exec/src/actions/execution_requirements.rs:88, :145, :167, :198).
 
 // Java: com/google/devtools/build/lib/actions/ExecutionRequirements.java:127 ExecutionRequirements.TIMEOUT
 pub const TIMEOUT: &str = "timeout";
@@ -20,6 +21,9 @@ pub const SUPPORTS_WORKER_CANCELLATION: &str = "supports-worker-cancellation";
 pub const SUPPORTS_MULTIPLEX_SANDBOXING: &str = "supports-multiplex-sandboxing";
 // Java: com/google/devtools/build/lib/actions/ExecutionRequirements.java:292 ExecutionRequirements.WORKER_KEY_MNEMONIC
 pub const WORKER_KEY_MNEMONIC: &str = "worker-key-mnemonic";
+// PORT: skipped, no caller at the pin (no use in Bazel's sources but their definitions,
+// ExecutionRequirements.java:294-298): ExecutionRequirements.WORKER_MODE_ENABLED,
+// ExecutionRequirements.WORKER_MULTIPLEX_MODE_ENABLED
 // Java: com/google/devtools/build/lib/actions/ExecutionRequirements.java:305 ExecutionRequirements.LOCAL
 pub const LOCAL: &str = "local";
 // Java: com/google/devtools/build/lib/actions/ExecutionRequirements.java:315 ExecutionRequirements.NO_CACHE

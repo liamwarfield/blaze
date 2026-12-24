@@ -73,6 +73,7 @@ fn errors_during_construction_are_wrapped() {
 }
 
 option_enum! {
+    #[java_class = "com.google.devtools.common.options.OptionsParserTest$TestEnum"]
     pub enum TestEnum { DEFAULT, EXPLICIT }
 }
 

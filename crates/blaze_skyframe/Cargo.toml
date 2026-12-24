@@ -17,3 +17,8 @@ blaze_shell = { path = "../blaze_shell" }
 blaze_util = { path = "../blaze_util" }
 indexmap.workspace = true
 parking_lot.workspace = true
+
+[dev-dependencies]
+# The thread pool's worker-start failure hook for the engine's tests
+# (`ForkJoinPool::fail_next_worker_spawn_for_testing`).
+blaze_util = { path = "../blaze_util", features = ["testing"] }

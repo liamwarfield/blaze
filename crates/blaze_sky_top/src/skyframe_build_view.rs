@@ -283,12 +283,14 @@ pub fn configure_targets(
         // This operation is somewhat expensive, so we only do it if the graph might have changed
         // in some way -- either we analyzed a new target or we invalidated an old one or are
         // building targets together that haven't been built before.
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:443 SkyframeBuildView.configureTargets
+        // (InterruptedException leaves configureTargets)
         let analysis_traversal_result = collect_action_lookup_values_in_build(
             skyframe_executor.get_walkable_graph().as_ref(),
             non_incremental_graph(skyframe_executor),
             ct_keys,
             &aspect_keys,
-        );
+        )?;
         let action_key_context = skyframe_executor
             .get_action_key_context()
             .expect("IllegalStateException: the command does not configure targets");
@@ -914,9 +916,17 @@ pub(crate) fn action_lookup_value_actions(
 ///
 /// PORT: Java forks one task per key on a pool, so the order in which values are accumulated
 /// (and with it which of two conflicting actions `ArtifactConflictFinder` registers first)
-/// depends on thread timing. The port visits the keys one after the other: the roots in their
-/// order, each key before its dependencies, the dependencies of a key in their order (a key is
-/// marked seen when its parent finds it, as in Java). The counters do not depend on the order.
+/// depends on thread timing. The port visits the graph level by level from the roots (the
+/// top-level configured targets, then the aspects). A level of fewer than 64 keys is visited
+/// one key after the other, in its order. A larger level is visited in parallel (rayon), and
+/// the per-thread results are merged in the level's order. In both, a key is marked seen when
+/// a parent finds it, as in Java. In the parallel branch the threads race on the seen set, so a
+/// dependency shared by two keys of a level joins the next level after whichever parent marks
+/// it first; the order of the next level depends on thread timing, as Java's order does. The
+/// counters do not depend on the order.
+///
+/// `Err(Interrupted)` when the calling thread is interrupted during the traversal (Java's
+/// `future.get()` throws `InterruptedException`); the interrupt is consumed, as Java's is.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3683 SkyframeExecutor.collectActionLookupValuesInBuild
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4274 TransitiveActionLookupKeysCollector
 fn collect_action_lookup_values_in_build(
@@ -926,11 +936,7 @@ fn collect_action_lookup_values_in_build(
     non_incremental_graph: Option<&Evaluator>,
     top_level_ct_keys: &[ConfiguredTargetKey],
     aspect_keys: &[AspectKey],
-) -> ActionLookupValuesTraversal {
-    use blaze_util::FastHashSet;
-    use parking_lot::Mutex;
-    use rayon::prelude::*;
-
+) -> Result<ActionLookupValuesTraversal, Interrupted> {
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3686 SkyframeExecutor.collectActionLookupValuesInBuild
     // (`Profiler.instance().profile(String)`: an INFO task)
     let _c = blaze_util::profiler::Profiler::instance().profile(
@@ -949,8 +955,44 @@ fn collect_action_lookup_values_in_build(
                 alv_traversal.accumulate_key(key, value.clone());
             }
         });
-        return alv_traversal;
+        return Ok(alv_traversal);
     }
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3709 SkyframeExecutor.collectActionLookupValuesInBuild
+    // (`new TransitiveActionLookupKeysCollector(...).collect(...)`)
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        transitive_action_lookup_keys_collect(walkable_graph, top_level_ct_keys, aspect_keys)
+    })) {
+        Ok(result) => result,
+        // A visit failed: Java's task threw, `future.get()` throws an `ExecutionException` whose
+        // cause is the task's throwable, and `collect` wraps that in an
+        // `IllegalStateException`. The text has the three heads of Java's chain, each cause on a
+        // "Caused by: " line (the `ExecutionException`'s message is its cause's `toString`, here
+        // the inner panic's text), and ends with the inner panic's text unchanged, so the crash
+        // printer finds its record; it has no stack frames ("at ..." and "... n more" lines).
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4302 SkyframeExecutor.TransitiveActionLookupKeysCollector.collect
+        Err(payload) => {
+            let cause = blaze_util::uncaught_exception::panic_message(&*payload);
+            panic!(
+                "IllegalStateException: Error collecting transitive ActionLookupValues\n\
+                 Caused by: java.util.concurrent.ExecutionException: {cause}\n\
+                 Caused by: {cause}"
+            )
+        }
+    }
+}
+
+/// `TransitiveActionLookupKeysCollector.collect` over the analysis graph (see
+/// [`collect_action_lookup_values_in_build`]).
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4285 SkyframeExecutor.TransitiveActionLookupKeysCollector.collect
+fn transitive_action_lookup_keys_collect(
+    walkable_graph: &dyn WalkableGraph,
+    top_level_ct_keys: &[ConfiguredTargetKey],
+    aspect_keys: &[AspectKey],
+) -> Result<ActionLookupValuesTraversal, Interrupted> {
+    use blaze_util::FastHashSet;
+    use parking_lot::Mutex;
+    use rayon::prelude::*;
+
     const SEEN_SHARDS: usize = 128;
     let seen: Vec<Mutex<FastHashSet<SkyKey>>> = (0..SEEN_SHARDS)
         .map(|_| Mutex::new(FastHashSet::default()))
@@ -978,11 +1020,25 @@ fn collect_action_lookup_values_in_build(
         }
     }
 
+    // The calling thread's interrupt status, read by the parallel visits (Java's wait in
+    // `future.get()` is on the calling thread).
+    let caller = blaze_shell::thread_interrupt::ThreadInterrupt::current();
     let mut alv_traversal = ActionLookupValuesTraversal::default();
     while !frontier.is_empty() {
         if frontier.len() < 64 {
             let mut next_frontier = Vec::new();
             for key in &frontier {
+                // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4300 SkyframeExecutor.TransitiveActionLookupKeysCollector.collect
+                // (`future.get()` throws InterruptedException and clears the status)
+                if blaze_shell::thread_interrupt::interrupted() {
+                    return Err(Interrupted);
+                }
+                // Java's VisitActionLookupKey.compute catches an InterruptedException of
+                // `getValue` (:4331-4333) and of `getDirectDeps` (:4343-4345). Not applicable:
+                // on the in-memory graph neither throws (DelegatingWalkableGraph.java:36-46
+                // getEntryForValue and getValue, :123 getDirectDeps; InMemoryGraphImpl.java:150
+                // get; AbstractInMemoryNodeEntry.java:124 getValue), and this read has no
+                // interrupt.
                 let Some(value) = walkable_graph.visit_value_and_direct_deps(key, &mut |dep| {
                     if let Some(platform_key) = dep.downcast::<PlatformValueKey>() {
                         let mapped = SkyKey::new(PlatformFunction::configured_target_dep(
@@ -1011,6 +1067,11 @@ fn collect_action_lookup_values_in_build(
                 .fold(
                     || (ActionLookupValuesTraversal::default(), Vec::<SkyKey>::new()),
                     |(mut local_alv, mut local_next), key| {
+                        // An interrupt of the calling thread ends the level's visits; the level
+                        // then returns Err below.
+                        if caller.is_interrupted() {
+                            return (local_alv, local_next);
+                        }
                         if let Some(value) =
                             walkable_graph.visit_value_and_direct_deps(key, &mut |dep| {
                                 if let Some(platform_key) = dep.downcast::<PlatformValueKey>() {
@@ -1044,11 +1105,15 @@ fn collect_action_lookup_values_in_build(
                         (a_alv, a_next)
                     },
                 );
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4300 SkyframeExecutor.TransitiveActionLookupKeysCollector.collect
+            if blaze_shell::thread_interrupt::interrupted() {
+                return Err(Interrupted);
+            }
             alv_traversal.merge(level_traversal);
             frontier = next_frontier;
         }
     }
-    alv_traversal
+    Ok(alv_traversal)
 }
 
 /// The counters of the analysis phase's `AnalysisPhaseCompleteEvent`:
@@ -1812,7 +1877,7 @@ pub fn analyze_and_execute_targets(
                     skyframe_executor.get_evaluator(),
                     &coverage_report_artifacts,
                     &execution.config,
-                    crate::skyframe_executor::DEFAULT_THREAD_COUNT,
+                    crate::skyframe_executor::default_thread_count(),
                     event_handler.clone(),
                 )
             });
@@ -2019,7 +2084,7 @@ fn analysis_finished_callback(
     build_graph_metrics: &parking_lot::Mutex<Option<BuildGraphMetrics>>,
     // The build view's `enableAnalysis` (none for an executor without analysis services).
     analysis_services: Option<&blaze_analysis::analysis_services::AnalysisServices>,
-) {
+) -> Result<(), Interrupted> {
     if conflict_checking_mode != crate::execution_seam::ConflictCheckingMode::NONE {
         // Now that we have the full picture, it's time to collect the metrics of the whole
         // graph.
@@ -2028,12 +2093,14 @@ fn analysis_finished_callback(
             .keys()
             .cloned()
             .collect();
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:925 SkyframeBuildView.analysisFinishedCallback
+        // (InterruptedException leaves the callback: the rest of it does not run)
         let mut build_graph_metrics_builder = collect_action_lookup_values_in_build(
             walkable_graph,
             non_incremental_graph,
             configured_target_keys,
             &aspect_keys,
-        )
+        )?
         .get_metrics();
         if let Some(incremental_artifact_conflict_finder) =
             crate::execution_seam::get_checker_for_conflict_checking_mode(conflict_checking_mode)
@@ -2104,6 +2171,7 @@ fn analysis_finished_callback(
             measured_analysis_time,
         ),
     ));
+    Ok(())
 }
 
 /// Report the appropriate conflicts and return a TopLevelActionConflictReport.
@@ -2589,5 +2657,155 @@ mod evaluated_action_counts_by_mnemonic_tests {
         let insertion: Vec<(String, i32)> = counts.into_iter().collect();
         let old = action_data_order(&insertion, &executed);
         assert_eq!(&old[..2], &["RepoMappingManifest", "TestRunner"]);
+    }
+}
+
+/// Blaze-only tests of `TransitiveActionLookupKeysCollector.collect`'s failure and interrupt
+/// paths (SkyframeExecutor.java:4298-4304), with a graph whose every key has no value (Java's
+/// `value == null`: the key is skipped). At the pin no Java test covers them.
+#[cfg(test)]
+mod collect_action_lookup_values_tests {
+    use super::collect_action_lookup_values_in_build;
+    use blaze_analysis::configured_target_key::ConfiguredTargetKey;
+    use blaze_skyframe::{Interrupted, SkyError, SkyKey, SkyValue, WalkableGraph};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Counts the visits; panics in each when `panic_text` is set.
+    struct FakeGraph {
+        panic_text: Option<&'static str>,
+        visits: AtomicUsize,
+    }
+
+    impl FakeGraph {
+        fn new(panic_text: Option<&'static str>) -> FakeGraph {
+            FakeGraph {
+                panic_text,
+                visits: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl WalkableGraph for FakeGraph {
+        fn get_value(&self, _key: &SkyKey) -> Option<SkyValue> {
+            unreachable!("the traversal reads visit_value_and_direct_deps")
+        }
+        fn get_successful_values(&self, _keys: &[SkyKey]) -> Vec<(SkyKey, SkyValue)> {
+            unreachable!("not read by the traversal")
+        }
+        fn get_missing_and_exceptions(&self, _keys: &[SkyKey]) -> Vec<(SkyKey, Option<SkyError>)> {
+            unreachable!("not read by the traversal")
+        }
+        fn get_exception(&self, _key: &SkyKey) -> Option<SkyError> {
+            unreachable!("not read by the traversal")
+        }
+        fn is_cycle(&self, _key: &SkyKey) -> bool {
+            unreachable!("not read by the traversal")
+        }
+        fn get_direct_deps(&self, _key: &SkyKey) -> Vec<SkyKey> {
+            unreachable!("the traversal reads visit_value_and_direct_deps")
+        }
+        fn get_reverse_deps(&self, _keys: &[SkyKey]) -> Vec<(SkyKey, Vec<SkyKey>)> {
+            unreachable!("not read by the traversal")
+        }
+        fn visit_value_and_direct_deps(
+            &self,
+            _key: &SkyKey,
+            _visit_dep: &mut dyn FnMut(&SkyKey),
+        ) -> Option<SkyValue> {
+            self.visits.fetch_add(1, Ordering::SeqCst);
+            if let Some(text) = self.panic_text {
+                panic!("{text}");
+            }
+            None
+        }
+    }
+
+    /// `n` top-level configured target keys: fewer than 64 are visited one after the other,
+    /// 64 or more in parallel.
+    fn keys(n: usize) -> Vec<ConfiguredTargetKey> {
+        (0..n)
+            .map(|i| {
+                ConfiguredTargetKey::builder()
+                    .set_label(blaze_cmdline::Label::parse_canonical(&format!("//p:t{i}")).unwrap())
+                    .build()
+            })
+            .collect()
+    }
+
+    fn run(graph: &FakeGraph, roots: usize) -> Result<(), Interrupted> {
+        collect_action_lookup_values_in_build(graph, None, &keys(roots), &[]).map(|_| ())
+    }
+
+    /// The panic text of `f`.
+    fn panic_text(f: impl FnOnce()) -> String {
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+            .expect_err("the traversal should fail");
+        blaze_util::uncaught_exception::panic_message(&*payload)
+    }
+
+    /// Java's chain as read (not oracle-checked: no way was found to make a visit throw on the
+    /// oracle): SkyframeExecutor.java:4302-4303 wraps the `ExecutionException` of `future.get()`
+    /// (whose message is its cause's `toString`) in an `IllegalStateException`; the task's
+    /// throwable is the last cause. Without stack frames.
+    const EXPECTED_FAILURE: &str = "IllegalStateException: Error collecting transitive ActionLookupValues\n\
+        Caused by: java.util.concurrent.ExecutionException: IllegalStateException: visit failed\n\
+        Caused by: IllegalStateException: visit failed";
+
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4302 SkyframeExecutor.TransitiveActionLookupKeysCollector.collect
+    #[test]
+    fn blaze_only_a_failing_visit_is_wrapped_as_in_java_one_after_the_other() {
+        let graph = FakeGraph::new(Some("IllegalStateException: visit failed"));
+        assert_eq!(
+            panic_text(|| {
+                let _ = run(&graph, 1);
+            }),
+            EXPECTED_FAILURE
+        );
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4302 SkyframeExecutor.TransitiveActionLookupKeysCollector.collect
+    #[test]
+    fn blaze_only_a_failing_visit_is_wrapped_as_in_java_in_parallel() {
+        let graph = FakeGraph::new(Some("IllegalStateException: visit failed"));
+        assert_eq!(
+            panic_text(|| {
+                let _ = run(&graph, 64);
+            }),
+            EXPECTED_FAILURE
+        );
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4300 SkyframeExecutor.TransitiveActionLookupKeysCollector.collect
+    #[test]
+    fn blaze_only_a_pending_interrupt_ends_the_traversal_one_after_the_other() {
+        let graph = FakeGraph::new(None);
+        blaze_shell::thread_interrupt::interrupt_current();
+        let result = run(&graph, 1);
+        // The interrupt is consumed (Java's InterruptedException clears the status).
+        let still_set = blaze_shell::thread_interrupt::interrupted();
+        assert_eq!(result, Err(Interrupted));
+        assert!(!still_set);
+        assert_eq!(graph.visits.load(Ordering::SeqCst), 0);
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4300 SkyframeExecutor.TransitiveActionLookupKeysCollector.collect
+    #[test]
+    fn blaze_only_a_pending_interrupt_ends_the_traversal_in_parallel() {
+        let graph = FakeGraph::new(None);
+        blaze_shell::thread_interrupt::interrupt_current();
+        let result = run(&graph, 64);
+        let still_set = blaze_shell::thread_interrupt::interrupted();
+        assert_eq!(result, Err(Interrupted));
+        assert!(!still_set);
+        assert_eq!(graph.visits.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn blaze_only_without_an_interrupt_every_root_is_visited() {
+        for n in [1, 64] {
+            let graph = FakeGraph::new(None);
+            assert_eq!(run(&graph, n), Ok(()));
+            assert_eq!(graph.visits.load(Ordering::SeqCst), n);
+        }
     }
 }

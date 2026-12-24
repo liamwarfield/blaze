@@ -45,6 +45,7 @@ impl<'a> BuildOutputFormatterCallback<'a> {
             .map(|k| k.get_options().checksum().to_owned());
         if let Some(ConfiguredTarget::OutputFile(output_file)) = kct.as_configured_target() {
             // accessor.getGeneratingConfiguredTarget(kct).getConfigConditions()
+            // PORT: skipped (rust-idiom): the output file holds its generating rule's configured target, the one Java looks up in the graph by the rule's label and the output's configuration key: ConfiguredTargetAccessor.getGeneratingConfiguredTarget
             Some(configured_attribute_mapper(
                 associated_rule,
                 output_file

@@ -109,7 +109,7 @@ use parking_lot::Mutex;
 use crate::build_view::{self, AnalysisResult, BuildViewError, BuildViewUpdateOptions};
 use crate::incremental::{IncrementalCommand, KeepGraphMode, SkyframeIncrementalState};
 use crate::skyframe_executor::{
-    DEFAULT_THREAD_COUNT, RuleClassProviders, SkyframeExecutor, SkyframeExecutorInputs,
+    RuleClassProviders, SkyframeExecutor, SkyframeExecutorInputs, default_thread_count,
     get_configuration_from_graph,
 };
 use crate::testing::analysis_mock::{
@@ -400,6 +400,18 @@ impl RecordingEventBus {
                 any.downcast_ref::<T>().cloned()
             })
             .collect()
+    }
+
+    /// How many events of type `T` were posted (for event types without `Clone`).
+    pub fn count<T: Postable>(&self) -> usize {
+        self.events
+            .lock()
+            .iter()
+            .filter(|e| {
+                let any: &dyn std::any::Any = &***e;
+                any.is::<T>()
+            })
+            .count()
     }
 
     /// Forgets the posted events (Java: a new `EventBus` per `update`).
@@ -2486,9 +2498,12 @@ impl BuildViewTestCase {
                 .get_configuration(self.event_handler(), Arc::new(exec_options), false)
                 .unwrap_or_else(|e| panic!("InvalidConfigurationException: {}", e.get_message()));
             // Java: createBuildView's precondition.
+            // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:672 BuildViewTestCase.createBuildView
             blaze_util::check_state!(
-                Arc::ptr_eq(&exec_config, &target_config) || exec_config.is_exec_configuration(),
-                "Exec configuration is not an exec configuration"
+                *exec_config == *target_config || exec_config.is_exec_configuration(),
+                "Exec configuration {} is not an exec configuration' and does not match target configuration {}",
+                exec_config.checksum(),
+                target_config.checksum()
             );
             Some(exec_config)
         };
@@ -2584,9 +2599,12 @@ impl BuildViewTestCase {
         // createBuildView: its precondition, then setBaselineConfiguration(targetConfig's
         // options).
         // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:669 BuildViewTestCase.createBuildView
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:672 BuildViewTestCase.createBuildView
         blaze_util::check_state!(
-            Arc::ptr_eq(&exec_config, &target_config) || exec_config.is_exec_configuration(),
-            "Exec configuration is not an exec configuration"
+            *exec_config == *target_config || exec_config.is_exec_configuration(),
+            "Exec configuration {} is not an exec configuration' and does not match target configuration {}",
+            exec_config.checksum(),
+            target_config.checksum()
         );
         executor
             .set_baseline_configuration(target_config.get_options(), self.event_handler())
@@ -2755,10 +2773,21 @@ impl BuildViewTestCase {
             )
         };
         let handler = self.event_handler();
-        let result = self
-            .state()
-            .executor
-            .get_configuration(handler, build_options, false)
+        let executor = &self.state().executor;
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:458 BuildViewTestCase.createConfiguration
+        executor
+            .set_baseline_configuration(&build_options, handler.clone())
+            .unwrap_or_else(|e| match e {
+                crate::skyframe_executor::AdjustForExecError::InvalidConfiguration(e) => {
+                    panic!("InvalidConfigurationException: {}", e.get_message())
+                }
+                crate::skyframe_executor::AdjustForExecError::Interrupted => {
+                    panic!("InterruptedException")
+                }
+            });
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:459 BuildViewTestCase.createConfiguration
+        let result = executor
+            .create_configuration(handler, build_options, false)
             .unwrap_or_else(|e| panic!("InvalidConfigurationException: {}", e.get_message()));
         self.check_fail_fast();
         result
@@ -2877,20 +2906,21 @@ impl BuildViewTestCase {
             .evaluate(
                 &[SkyKey::new(key.clone())],
                 false,
-                DEFAULT_THREAD_COUNT,
+                default_thread_count(),
                 handler.clone(),
             )
             .unwrap_or_else(|_| panic!("InterruptedException"));
         drop(closer);
         let ctad = result.get(&key).map(|value: Arc<ConfiguredTargetValue>| {
             let configured_target = value.get_configured_target().clone();
-            let target = match value.get_target() {
-                Some(t) => t.clone(),
-                None => executor
-                    .get_package_manager()
-                    .get_target(handler.clone(), &configured_target.get_original_label())
-                    .unwrap_or_else(|e| panic!("{e:?}")),
-            };
+            // The target of the configured target's label, from its package
+            // (ConfiguredTargetAndDataProducer.java:220,
+            // `pkg.getTarget(configuredTarget.getLabel().getName())`): for an alias, the actual
+            // target, not the alias rule the key names.
+            let target = executor
+                .get_package_manager()
+                .get_target(handler.clone(), &configured_target.get_label())
+                .unwrap_or_else(|e| panic!("{e:?}"));
             let configuration = get_configuration_from_graph(
                 &*executor.get_walkable_graph(),
                 configured_target.get_configuration_key().as_ref(),
@@ -3923,7 +3953,7 @@ impl BuildViewTestCase {
         let result = self
             .state()
             .executor
-            .evaluate(keys, keep_going, DEFAULT_THREAD_COUNT, handler)
+            .evaluate(keys, keep_going, default_thread_count(), handler)
             .unwrap_or_else(|_| panic!("InterruptedException"));
         self.check_fail_fast();
         result
@@ -4103,7 +4133,7 @@ pub fn exec_options(
         .evaluate(
             &[SkyKey::new(scope_key.clone())],
             false,
-            DEFAULT_THREAD_COUNT,
+            default_thread_count(),
             handler.clone(),
         )
         .unwrap_or_else(|_| panic!("InterruptedException"));

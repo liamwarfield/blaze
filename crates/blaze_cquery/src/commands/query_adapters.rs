@@ -2,8 +2,7 @@
 //! blaze_sky_loading's `SkyframePackageManager` (Java: `SkyframeExecutor.getPackageManager()`
 //! implements `TargetProvider`, `CachingPackageLocator`; `SkyframeTargetPatternEvaluator`).
 //!
-//! PORT: not a Bazel class; the same adapters `blaze-query-dev` used, shared by
-//! `blaze_runtime`'s `QueryCommand`.
+//! PORT: not a Bazel class; used by `blaze_runtime`'s `QueryCommand`.
 
 use std::sync::Arc;
 

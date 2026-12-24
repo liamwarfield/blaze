@@ -549,6 +549,7 @@ impl ExecutionOptions {
 
 // Java: com/google/devtools/build/lib/exec/ExecutionOptions.java:528 ExecutionOptions.TestOutputFormat
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.exec.ExecutionOptions$TestOutputFormat"]
     /// An enum for specifying different formats of test output.
     // SUMMARY: summary output only; ERRORS: print output from failed tests to the stderr after
     // the test failure; ALL: print output from all tests; STREAMED: stream output from tests as
@@ -561,6 +562,7 @@ enum_converter!(pub TestOutputFormatConverter, TestOutputFormat, "test output");
 
 // Java: com/google/devtools/build/lib/exec/ExecutionOptions.java:552 ExecutionOptions.TestSummaryFormat
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.exec.ExecutionOptions$TestSummaryFormat"]
     /// An enum for specifying different formatting styles of test summaries.
     pub enum TestSummaryFormat {
         SHORT, SHORT_UNCACHED, TERSE, DETAILED, DETAILED_UNCACHED, NONE, TESTCASE,

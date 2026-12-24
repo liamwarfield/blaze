@@ -64,6 +64,7 @@ use crate::options_result::OptionsParsingResult;
 // PORT: skipped, default only (Bazel registers no service): BlazeService.getStartupOptions
 // PORT: skipped, default only (Bazel registers no service): BlazeService.getCommonCommandOptions
 // PORT: skipped, default only (Bazel registers no service): BlazeService.getCommandOptions
+// PORT: skipped (rust-idiom): the modules are built by a literal list, not by reflection over their classes: BlazeRuntime.createBlazeModules
 // Java: com/google/devtools/build/lib/bazel/Bazel.java:41 Bazel.BAZEL_MODULES
 pub fn bazel_modules() -> Vec<Arc<dyn BlazeModule>> {
     vec![
@@ -632,20 +633,22 @@ impl BlazeModule for RemoteModule {
 }
 
 /// Adds support for fetching external code.
-/// PORT: workspaceInit, beforeCommand (but for the repo contents cache's
-/// shared lock and garbage collection idle task and the symlinks under the external directory,
-/// below) and getPrecomputedValues are ported with the command's executor
+/// PORT: workspaceInit, getPrecomputedValues and the parts of beforeCommand that only configure
+/// the repository functions are ported with the command's executor
 /// (`blaze_repo_rules::setup::prepare_repository_functions_with`, called by
-/// `blaze_sky_top::skyframe_executor::SkyframeExecutor::create`).
+/// `blaze_sky_top::skyframe_executor::SkyframeExecutor::create`); the checks and exits of
+/// beforeCommand are this module's (`before_command`).
 // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:127 BazelRepositoryModule
 #[derive(Default)]
 pub struct BazelRepositoryModule {
-    /// The repo contents cache whose shared lock this command holds, from `beforeCommand` to
-    /// `afterCommand` (Java: `repositoryCache.getRepoContentsCache()` and its `sharedLock`).
-    /// PORT: Java's module keeps one `RepositoryCache` for the server and sets its paths at each
-    /// `beforeCommand`; here only the cache that holds the lock is kept, and only while it does.
-    repo_contents_cache:
-        parking_lot::Mutex<Option<blaze_repo_fetch::cache::LocalRepoContentsCache>>,
+    /// One for the server: `beforeCommand` sets its paths on every command, and its repo
+    /// contents cache holds the shared lock from `beforeCommand` to `afterCommand`.
+    // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:137 BazelRepositoryModule.repositoryCache
+    repository_cache: parking_lot::Mutex<blaze_repo_fetch::cache::RepositoryCache>,
+    /// The output base of the server whose command this module's `beforeCommand` began: it keys
+    /// the command's downloads (`blaze_repo_rules::setup::set_command_downloads`), and
+    /// `afterCommand`, which has no command environment, removes them by it.
+    command_output_base: parking_lot::Mutex<Option<blaze_vfs::Path>>,
     /// Java `builtinModules`: the built-in modules given at construction; `None` until
     /// `workspaceInit` takes `ModuleFileFunction.getBuiltinModules()`.
     // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:172 BazelRepositoryModule.builtinModules
@@ -729,86 +732,71 @@ impl BlazeModule for BazelRepositoryModule {
         builder.set_module_file_function_builtin_modules(builtin_modules);
     }
 
-    /// The repo contents cache part of `beforeCommand`: when the cache is enabled, its shared
-    /// lock (`acquireSharedLock`, released by `afterCommand`) and
-    /// `env.addIdleTask(repositoryCache.getRepoContentsCache().createGcIdleTask(maxAge,
-    /// idleDelay))`; then the symlinks under the external directory (the workspace's, and the
-    /// vendor directory's to the external directory), for every command run in a workspace.
+    /// The checks and exits of `beforeCommand`, in its order: the scale of the repository
+    /// timeouts; the paths of the repository cache and of the repo contents cache, and the
+    /// checks of the latter; the repo contents cache's shared lock (released by `afterCommand`)
+    /// and its garbage collection idle task; the netrc credentials, the downloader config and the
+    /// credential helpers, which are left for the command's executors
+    /// (`blaze_repo_rules::setup::set_command_downloads`); the symlinks under the external
+    /// directory; the registries' mirrors.
     ///
-    /// PORT: the rest of `beforeCommand` (download manager, repository cache paths, the checks
-    /// of the repo contents cache path) runs with the command's executor
-    /// (`blaze_repo_rules::setup::prepare_repository_functions_with`), which reports the path
-    /// errors; the lock is not taken, the task is not registered and the symlinks are not made in
-    /// those cases, as Java throws before it gets to them.
+    /// PORT: the rest of `beforeCommand` (the download manager's other settings, the overrides,
+    /// the values the functions read) is made with the command's executor
+    /// (`blaze_repo_rules::setup::prepare_repository_functions_with`).
     // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:276 BazelRepositoryModule.beforeCommand
     fn before_command(&self, env: &mut CommandEnvironment) -> Result<(), AbruptExitException> {
         use crate::commands::info::module_items::RepositoryCacheInfoItem;
+        use blaze_repo_rules::setup;
+        // Removed first on every command, so that no command reads what an earlier command's
+        // beforeCommand made (see setup::set_command_downloads).
+        let output_base = env.get_output_base().clone();
+        setup::set_command_downloads(&output_base, None);
+        *self.command_output_base.lock() = Some(output_base);
         let Some(repo_options) = env.get_options().get_options::<RepositoryOptions>() else {
             return Ok(());
         };
+        let reporter: Arc<dyn blaze_events::EventHandler> = env.get_reporter().clone();
+        let timeout_scaling = setup::repository_timeout_scaling(&repo_options, &*reporter);
         // Note that the repo contents cache stuff has to happen _after_ the repo cache stuff,
         // because the specific settings about the repo contents cache might overwrite the repo
         // cache settings.
-        let mut repository_cache = blaze_repo_fetch::cache::RepositoryCache::new();
+        let mut repository_cache = self.repository_cache.lock();
+        // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:323 BazelRepositoryModule.beforeCommand
         repository_cache.set_path(RepositoryCacheInfoItem::get_repository_cache_path(env));
         if let Some(p) = &repo_options.repo_contents_cache {
+            // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:336 BazelRepositoryModule.beforeCommand
             repository_cache
                 .get_repo_contents_cache_mut()
                 .set_path(RepositoryCacheInfoItem::to_path(p.get(), env));
         }
+        setup::check_repo_contents_cache_path(
+            &mut repository_cache,
+            env.get_output_base(),
+            env.get_workspace(),
+        )
+        .map_err(repository_setup_exit)?;
         let repo_contents_cache_path = repository_cache
             .get_repo_contents_cache()
             .get_path()
             .cloned();
+        // repositoryCache.getRepoContentsCache().isEnabled(): it has a path.
+        // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:403 BazelRepositoryModule.beforeCommand
         if let Some(repo_contents_cache_path) = &repo_contents_cache_path {
-            let resolve = |p: &blaze_vfs::Path| match p.resolve_symbolic_links() {
-                Ok(resolved) => Some(resolved),
-                // Will be created later.
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(p.clone()),
-                // "could not resolve ...": reported by the executor's setup.
-                Err(_) => None,
-            };
-            let (Some(resolved_output_base), Some(resolved_repo_contents_cache)) = (
-                resolve(env.get_output_base()),
-                resolve(repo_contents_cache_path),
-            ) else {
-                return Ok(());
-            };
-            if resolved_output_base.starts_with(&resolved_repo_contents_cache) {
-                // "The output base [...] is inside the repo contents cache [...]": the executor's
-                // setup throws it.
-                return Ok(());
-            }
-            if env
-                .get_workspace()
-                .is_some_and(|workspace| repo_contents_cache_path.starts_with(workspace))
-            {
-                // "The repo contents cache [...] is inside the main repo [...]": likewise.
-                return Ok(());
-            }
-            // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:403 BazelRepositoryModule.beforeCommand
             {
                 let _profile = blaze_util::profiler::Profiler::instance().profile(
                     blaze_util::profiler::ProfilerTask::REPO_CACHE_GC_WAIT,
                     "waiting to acquire repo cache lock",
                 );
-                let mut held = self.repo_contents_cache.lock();
-                // Preconditions.checkState(sharedLock == null, "this process already has the
-                // shared lock"): the previous command's afterCommand released it.
-                blaze_util::check_state!(
-                    held.is_none(),
-                    "this process already has the shared lock"
-                );
-                let mut repo_contents_cache =
-                    blaze_repo_fetch::cache::LocalRepoContentsCache::new();
-                repo_contents_cache.set_path(Some(repo_contents_cache_path.clone()));
-                if repo_contents_cache.acquire_shared_lock().is_err() {
+                if repository_cache
+                    .get_repo_contents_cache_mut()
+                    .acquire_shared_lock()
+                    .is_err()
+                {
                     return Err(detailed_exit_code(
                         "could not acquire lock on repo contents cache",
                         ExternalRepositoryCode::BadRepoContentsCache,
                     ));
                 }
-                *held = Some(repo_contents_cache);
             }
             env.add_idle_task(Arc::new(
                 crate::idle_tasks::RepoContentsCacheGcIdleTask::create(
@@ -818,6 +806,33 @@ impl BlazeModule for BazelRepositoryModule {
                 ),
             ));
         }
+        drop(repository_cache);
+        // AuthAndTLSOptions are a common command option (CredentialModule's), as in Java, which
+        // reads them without a null check.
+        let auth_and_tls_options = env
+            .get_options()
+            .get_options::<AuthAndTLSOptions>()
+            .expect("AuthAndTLSOptions: a common command option of CredentialModule");
+        let downloads = match setup::prepare_command_downloads(
+            &repo_options,
+            &auth_and_tls_options,
+            env.get_client_env(),
+            env.get_workspace(),
+            env.get_directories().get_working_directory(),
+            env.get_directories().get_install_base(),
+            env.get_output_base().get_file_system(),
+            reporter.clone(),
+            timeout_scaling,
+        ) {
+            Ok(downloads) => downloads,
+            Err(setup::CommandDownloadsError::Thrown(e)) => return Err(repository_setup_exit(e)),
+            // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:475 BazelRepositoryModule.beforeCommand
+            Err(setup::CommandDownloadsError::CredentialHelper(e)) => {
+                env.get_blaze_module_environment()
+                    .exit(repository_setup_exit(e));
+                return Ok(());
+            }
+        };
         // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:560 BazelRepositoryModule.beforeCommand
         if let Some(workspace) = env.get_workspace().cloned() {
             use blaze_events::EventHandler as _;
@@ -883,26 +898,59 @@ impl BlazeModule for BazelRepositoryModule {
                 }
             }
         }
+        // The registries' mirrors (BazelRepositoryModule.java:618-652; blaze_bzlmod config.rs).
+        if let Err(e) = blaze_bzlmod::skyframe::config::registries_and_module_mirrors(&repo_options)
+        {
+            let code = ExternalRepositoryCode::from_str_name(e.code)
+                .expect("the check of --module_mirrors names an ExternalRepository code");
+            return Err(detailed_exit_code(&e.message, code));
+        }
+        setup::set_command_downloads(env.get_output_base(), Some(downloads));
+        // PORT: skipped (cannot occur): reading RegistryFunction.LAST_INVALIDATION back from the
+        // graph (BazelRepositoryModule.java:666-675) is done with the executor (blaze_sky_top
+        // incremental.rs, last_registry_invalidation); Java's catch around it (:676-679) has
+        // nothing to catch here, as the in-memory graph's lookup of an existing value cannot be
+        // interrupted (Java's own comment at :677 says Bazel never throws it).
         Ok(())
     }
 
-    /// PORT: Java releases the lock when the module's repo contents cache is enabled, which is
-    /// when this command's `beforeCommand` took it; Blaze releases the lock it holds.
     // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:731 BazelRepositoryModule.afterCommand
     fn after_command(&self) -> Result<(), AbruptExitException> {
-        if let Some(mut repo_contents_cache) = self.repo_contents_cache.lock().take()
-            && repo_contents_cache.release_shared_lock().is_err()
+        let mut repository_cache = self.repository_cache.lock();
+        let result = if repository_cache.get_repo_contents_cache().is_enabled()
+            && repository_cache
+                .get_repo_contents_cache_mut()
+                .release_shared_lock()
+                .is_err()
         {
-            return Err(detailed_exit_code(
+            Err(detailed_exit_code(
                 "could not release lock on repo contents cache",
                 ExternalRepositoryCode::BadRepoContentsCache,
-            ));
+            ))
+        } else {
+            Ok(())
+        };
+        // Removed at the end of every command, also one whose beforeCommand failed (the
+        // dispatcher runs every module's afterCommand on its early exit, dispatcher.rs
+        // after_command_on_early_exit), so that no later command reads them.
+        if let Some(output_base) = self.command_output_base.lock().take() {
+            blaze_repo_rules::setup::set_command_downloads(&output_base, None);
         }
-        Ok(())
+        result
     }
 }
 
 use blaze_protos::failure_details::external_repository::Code as ExternalRepositoryCode;
+
+/// The `AbruptExitException` of a check of `beforeCommand` that the runtime's module shares
+/// with the executor's setup (`blaze_repo_rules::setup`): `detailedExitCode(message, code)`.
+fn repository_setup_exit(e: blaze_repo_rules::setup::RepositorySetupError) -> AbruptExitException {
+    let code = e
+        .code
+        .and_then(ExternalRepositoryCode::from_str_name)
+        .expect("the checks of beforeCommand name an ExternalRepository code");
+    detailed_exit_code(&e.message, code)
+}
 
 /// `new AbruptExitException(BazelRepositoryModule.detailedExitCode(message, code))`.
 // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:181 BazelRepositoryModule.detailedExitCode

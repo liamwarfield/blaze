@@ -218,7 +218,8 @@ pub fn compute_artifact(
         // cached remotely.
         return create_source_value(action_executor, artifact, env);
     }
-    // PORT: remote analysis caching (retrieveRemoteSkyValue) is not ported:
+    // PORT: remote analysis caching (retrieveRemoteSkyValue) is skipped (docs/not-ported.md,
+    // 2026-12-04, remote analysis caching):
     // `RemoteAnalysisCachingDependenciesProvider.isRetrievalEnabled()` is false without it.
 
     let Some(artifact_dependencies) = ArtifactDependencies::discover_dependencies(

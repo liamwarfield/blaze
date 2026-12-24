@@ -2116,8 +2116,10 @@ impl ParametrizedMapFn for CommandLineItemMapEachAdaptor {
 }
 
 // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1322 FilesetSymlinkFile
-// PORT: not ported; it is only created by fileset expansion (`VectorArg.expandFileset`), which
-// is unreachable in Bazel (no rule class has the FILESET output kind; see `expand_directories`).
+// PORT: skipped, not reachable at the pin: only fileset expansion (`VectorArg.expandFileset`)
+// creates one, and no rule class has the FILESET output kind (RuleClass.Builder.setOutputFileKind,
+// RuleClass.java:1517, has no caller; see `expand_directories`):
+// StarlarkCustomCommandLine.FilesetSymlinkFile
 // PORT: skipped, (as above): StarlarkCustomCommandLine.FilesetSymlinkFile.getDirnameForStarlark, StarlarkCustomCommandLine.FilesetSymlinkFile.getFilename, StarlarkCustomCommandLine.FilesetSymlinkFile.getExtension, StarlarkCustomCommandLine.FilesetSymlinkFile.getOwnerLabel, StarlarkCustomCommandLine.FilesetSymlinkFile.getRootForStarlark, StarlarkCustomCommandLine.FilesetSymlinkFile.isSourceArtifact, StarlarkCustomCommandLine.FilesetSymlinkFile.isDirectory
 // PORT: skipped, (as above): StarlarkCustomCommandLine.FilesetSymlinkFile.isSymlink, StarlarkCustomCommandLine.FilesetSymlinkFile.getRunfilesPathString, StarlarkCustomCommandLine.FilesetSymlinkFile.getExecPathStringForStarlark, StarlarkCustomCommandLine.FilesetSymlinkFile.getTreeRelativePathString, StarlarkCustomCommandLine.FilesetSymlinkFile.expandToCommandLine, StarlarkCustomCommandLine.FilesetSymlinkFile.repr
 

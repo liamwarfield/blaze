@@ -351,9 +351,15 @@ pub fn print_with_configuration(
                     ));
                 }
                 Ok(_) => {}
-                Err(_e) => {
-                    // PORT: skipped, logging (`LoggingUtil.logToRemote(Level.WARNING, "Error
-                    // while reading coverage data file size", e)`).
+                Err(e) => {
+                    // Java: com/google/devtools/build/lib/runtime/TestSummaryPrinter.java:213 TestSummaryPrinter.print
+                    blaze_util::logging_util::log_to_remote(
+                        blaze_util::server_logger::Level::Warning,
+                        "Error while reading coverage data file size",
+                        Some(&blaze_vfs::java_exception_class::vfs_exception_to_string(
+                            &e,
+                        )),
+                    );
                 }
             }
         }

@@ -1,4 +1,4 @@
-//! The options of `rules/proto/ProtoConfiguration.java` (`ProtoConfiguration.Options`). The fragment itself is not ported here.
+//! The options of `rules/proto/ProtoConfiguration.java` (`ProtoConfiguration.Options`). The fragment is in blaze_build_config `fragments/proto_configuration.rs`.
 
 use super::converters::{
     CoreOptionConvertersStrictDepsMode, EmptyToNullLabelConverter, LabelConverter,

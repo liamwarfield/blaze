@@ -626,7 +626,9 @@ impl Runfiles {
                 final_manifest.insert(external_path, value.clone());
             } else {
                 saw_workspace_name = true;
-                // PORT: workspacePathInterner (a memory optimization) is not ported.
+                // PORT: skipped, memory only: the weak interner of Runfiles.java:126-127 has
+                // this one use (:379); a PathFragment is compared by value, with no identity
+                // use: Runfiles.workspacePathInterner
                 final_manifest.insert(workspace_name.get_relative(path), value.clone());
             }
         }

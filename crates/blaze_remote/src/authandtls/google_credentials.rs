@@ -69,6 +69,75 @@ fn io_exception(message: impl Into<String>) -> io::Error {
     crate::common::errors::io_exception(message.into())
 }
 
+/// `com.google.auth.oauth2.GoogleAuthException`: the `IOException` of a failed token request,
+/// which says whether the request may be tried again (`Retryable.isRetryable()`). gRPC's call
+/// credentials fail a call as UNAVAILABLE for a retryable one (`grpc::channel`). It displays
+/// its message; `errors::java_to_string` gives its class name.
+///
+/// PORT: `getRetryCount()` has no reader on Bazel's paths (grpc-auth reads `isRetryable()`
+/// only), so it is not kept.
+// Java: com/google/auth/oauth2/GoogleAuthException.java GoogleAuthException (google-auth-library 1.24.1)
+#[derive(Debug, Clone)]
+pub struct GoogleAuthException {
+    /// `getMessage()`.
+    message: String,
+    /// `isRetryable()`.
+    retryable: bool,
+}
+
+impl GoogleAuthException {
+    /// `createWithTokenEndpointResponseException(e, message)` for a response with status
+    /// `status_code`: retryable when the status is one of
+    /// `OAuth2Utils.TOKEN_ENDPOINT_RETRYABLE_STATUS_CODES`. `message` is the caller's message,
+    /// or the response exception's `toString()` where the caller gives none.
+    // Java: com/google/auth/oauth2/GoogleAuthException.java:121 GoogleAuthException.createWithTokenEndpointResponseException (google-auth-library 1.24.1)
+    pub fn create_with_token_endpoint_response_exception(
+        status_code: i32,
+        message: impl Into<String>,
+    ) -> GoogleAuthException {
+        GoogleAuthException {
+            message: message.into(),
+            retryable: TOKEN_ENDPOINT_RETRYABLE_STATUS_CODES.contains(&status_code),
+        }
+    }
+
+    /// `createWithTokenEndpointIOException(e, message)`: an I/O failure of the token request,
+    /// always retryable. `message` as for a response exception.
+    // Java: com/google/auth/oauth2/GoogleAuthException.java:158 GoogleAuthException.createWithTokenEndpointIOException (google-auth-library 1.24.1)
+    pub fn create_with_token_endpoint_io_exception(
+        message: impl Into<String>,
+    ) -> GoogleAuthException {
+        GoogleAuthException {
+            message: message.into(),
+            retryable: true,
+        }
+    }
+
+    /// `isRetryable()`.
+    pub fn is_retryable(&self) -> bool {
+        self.retryable
+    }
+
+    /// `getMessage()`.
+    pub fn get_message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl std::fmt::Display for GoogleAuthException {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for GoogleAuthException {}
+
+impl From<GoogleAuthException> for io::Error {
+    fn from(e: GoogleAuthException) -> io::Error {
+        io::Error::other(e)
+    }
+}
+
 /// The message of an `IOException` a Java socket call would throw for `e`.
 fn java_message(e: &io::Error) -> String {
     blaze_util::io::io_exception_message(e)
@@ -141,7 +210,10 @@ fn illegal_argument(message: impl Into<String>) -> io::Error {
 /// The error of a shared refresh, for one of its waiters: a runtime exception stays one.
 fn shared_error(e: &Arc<io::Error>) -> io::Error {
     if let Some(runtime) = google_json::as_runtime_exception(e) {
-        google_json::runtime_exception(runtime.class, runtime.message.clone())
+        io::Error::other(google_json::JavaRuntimeException {
+            class: runtime.class,
+            message: runtime.message.clone(),
+        })
     } else {
         crate::common::errors::shared(e)
     }
@@ -656,9 +728,8 @@ impl GoogleCredentials {
         // ExternalAccountCredentials(Builder): checkNotNull(audience), checkNotNull(subjectTokenType)
         // (a NullPointerException without a message).
         let (Some(audience), Some(subject_token_type)) = (audience, subject_token_type) else {
-            return Err(google_json::runtime_exception(
+            return Err(google_json::runtime_exception_without_message(
                 google_json::NULL_POINTER_EXCEPTION,
-                "null",
             ));
         };
         // GoogleCredentials(Builder): a blank universe domain is the default one.
@@ -1092,6 +1163,8 @@ impl GoogleCredentials {
             ),
             Kind::External(account) => self.refresh_external(account),
             // checkNotNull(this.apiAudience, ...): Bazel never calls createWithGdchAudience.
+            // So the token request's failures (GoogleAuthExceptions at GdchCredentials.java:219
+            // and :221 (google-auth-library 1.24.1)) cannot be reached: the refresh fails before it.
             // Java: com/google/auth/oauth2/GdchCredentials.java GdchCredentials.refreshAccessToken
             Kind::Gdch => Err(google_json::runtime_exception(
                 google_json::NULL_POINTER_EXCEPTION,
@@ -1389,14 +1462,27 @@ impl GoogleCredentials {
                     }
                     let message =
                         http_response_exception_message(&head, &content, "POST", token_server_uri);
-                    return Err(io_exception(error_message(&message)));
+                    // Java: com/google/auth/oauth2/ServiceAccountCredentials.java:534 ServiceAccountCredentials.refreshAccessToken (google-auth-library 1.24.1)
+                    return Err(
+                        GoogleAuthException::create_with_token_endpoint_response_exception(
+                            head.code,
+                            error_message(&message),
+                        )
+                        .into(),
+                    );
                 }
                 Err(e) => {
                     if retries > 0 && back_off.sleep() {
                         retries -= 1;
                         continue;
                     }
-                    return Err(io_exception(error_message(&java_message(&e))));
+                    // Java: com/google/auth/oauth2/ServiceAccountCredentials.java:536 ServiceAccountCredentials.refreshAccessToken (google-auth-library 1.24.1)
+                    return Err(
+                        GoogleAuthException::create_with_token_endpoint_io_exception(
+                            error_message(&java_message(&e)),
+                        )
+                        .into(),
+                    );
                 }
             }
         };
@@ -1439,10 +1525,17 @@ impl GoogleCredentials {
         if head.code == 503 {
             // GoogleAuthException.createWithTokenEndpointResponseException(new
             // HttpResponseException(response)): its message is the cause's toString().
-            return Err(io_exception(format!(
-                "com.google.api.client.http.HttpResponseException: {}",
-                http_response_exception_message(&head, &content, "GET", &url)
-            )));
+            // Java: com/google/auth/oauth2/ComputeEngineCredentials.java:357 ComputeEngineCredentials.refreshAccessToken (google-auth-library 1.24.1)
+            return Err(
+                GoogleAuthException::create_with_token_endpoint_response_exception(
+                    head.code,
+                    format!(
+                        "com.google.api.client.http.HttpResponseException: {}",
+                        http_response_exception_message(&head, &content, "GET", &url)
+                    ),
+                )
+                .into(),
+            );
         }
         if head.code == 404 {
             return Err(io_exception(format!(
@@ -1688,7 +1781,7 @@ fn executable_response_of(content: &[u8]) -> Result<ExecutableResponse, (io::Err
 /// `Throwable.toString()` of an error this file made: its class and message.
 fn java_throwable_to_string(e: &io::Error) -> String {
     if let Some(runtime) = google_json::as_runtime_exception(e) {
-        return format!("{}: {}", runtime.class, runtime.message);
+        return runtime.to_java_string();
     }
     if is_pluggable_auth_exception(e) {
         return format!("com.google.auth.oauth2.PluggableAuthException: {e}");
@@ -1820,7 +1913,8 @@ fn cached_executable_response(output_file: Option<&str>) -> io::Result<Option<Ex
 /// joined with `\n` and trimmed. A command that cannot start is the `IOException` of
 /// `ProcessBuilder.start`; a timeout, an exit code other than 0 and an output that is not JSON
 /// are `PluggableAuthException`s; the process is destroyed (SIGTERM) after it.
-// Java: com/google/auth/oauth2/PluggableAuthHandler.java PluggableAuthHandler.getExecutableResponse
+// Java: com/google/auth/oauth2/PluggableAuthHandler.java:182 PluggableAuthHandler.getExecutableResponse
+// (google-auth-library 1.24.1)
 fn executable_response(
     source: &PluggableAuthCredentialSource,
     environment: &[(String, String)],
@@ -1839,14 +1933,22 @@ fn executable_response(
         .stdin(std::process::Stdio::piped())
         .stdout(writer.try_clone()?)
         .stderr(writer);
+    // Java: com/google/auth/oauth2/PluggableAuthHandler.java:196 (processBuilder.start(), no
+    // working directory)
     let mut process = process_builder.spawn().map_err(|e| {
-        // ProcessBuilder.start: 'Cannot run program "<program>": error=<errno>, <reason>'
-        io_exception(format!(
-            "Cannot run program \"{}\": error={}, {}",
-            components[0],
-            e.raw_os_error().unwrap_or(0),
-            java_message(&e)
-        ))
+        io_exception(match e.raw_os_error() {
+            // PORT: deviation: std reports its own failures in the parent (a fork or
+            // clone's EAGAIN or ENOMEM, its pipes) with a raw errno too, which cannot be
+            // told from the child's; for those Java prints its parent-side form
+            // (ProcessImpl_md.c:766-777, :729-736, :374-383).
+            Some(errnum) => {
+                blaze_shell::java_process::exec_failed_start_message(components[0], None, errnum)
+            }
+            // PORT: not ported yet: Java's check for a NUL in the command
+            // (ProcessBuilder.java:1073), which a `\u0000` in the credentials file's command
+            // reaches; no oracle record holds its text, so std's own message stands here.
+            None => java_message(&e),
+        })
     })?;
     // The parent's copies of the pipe's write end are gone with the command builder.
     drop(process_builder);
@@ -3514,11 +3616,24 @@ fn refresh_user(
         DEFAULT_TIMEOUT,
     ) {
         Ok((head, content)) if (200..300).contains(&head.code) => parse_token_response(&content),
-        Ok((head, content)) => Err(io_exception(format!(
-            "com.google.api.client.http.HttpResponseException: {}",
-            http_response_exception_message(&head, &content, "POST", token_server_uri)
-        ))),
-        Err(e) => Err(io_exception(java_exception_to_string(&e))),
+        // Java: com/google/auth/oauth2/UserCredentials.java:273 UserCredentials.doRefreshAccessToken (google-auth-library 1.24.1)
+        Ok((head, content)) => Err(
+            GoogleAuthException::create_with_token_endpoint_response_exception(
+                head.code,
+                format!(
+                    "com.google.api.client.http.HttpResponseException: {}",
+                    http_response_exception_message(&head, &content, "POST", token_server_uri)
+                ),
+            )
+            .into(),
+        ),
+        // Java: com/google/auth/oauth2/UserCredentials.java:275 UserCredentials.doRefreshAccessToken (google-auth-library 1.24.1)
+        Err(e) => Err(
+            GoogleAuthException::create_with_token_endpoint_io_exception(java_exception_to_string(
+                &e,
+            ))
+            .into(),
+        ),
     }
 }
 
@@ -4046,16 +4161,30 @@ impl blaze_repo_fetch::authandtls::Credentials for GoogleCredentials {
 }
 
 impl crate::authandtls::Credentials for GoogleCredentials {
+    /// `getRequestMetadata(uri)` as grpc-auth calls it: a `GoogleAuthException` and an unchecked
+    /// exception (the `NullPointerException` of a GDCH refresh; the oracle's gRPC log names that
+    /// class, record `transport-probe-oracle-1223-gdch.out`) reach the call credentials as
+    /// thrown; any other failure as `get_request_metadata` gives it.
+    // Java: com/google/auth/oauth2/OAuth2Credentials.java OAuth2Credentials.getRequestMetadata
+    fn get_request_metadata_as_thrown(&self, uri: &JavaUri) -> io::Result<Headers> {
+        self.request_metadata_for_uri(Some(uri)).map_err(|e| {
+            match crate::common::errors::downcast_ref::<GoogleAuthException>(&e) {
+                Some(thrown) => thrown.clone().into(),
+                None if google_json::is_runtime_exception(&e) => e,
+                None => {
+                    io::Error::other(IoException::of(IoExceptionKind::IOException, e.to_string()))
+                }
+            }
+        })
+    }
+
     fn get_request_metadata_checked(
         &self,
         uri: &JavaUri,
     ) -> Result<Headers, crate::authandtls::RequestMetadataError> {
         self.request_metadata_for_uri(Some(uri)).map_err(|e| {
             if let Some(runtime) = google_json::as_runtime_exception(&e) {
-                crate::authandtls::RequestMetadataError::Runtime(format!(
-                    "{}: {}",
-                    runtime.class, runtime.message
-                ))
+                crate::authandtls::RequestMetadataError::Runtime(runtime.to_java_string())
             } else {
                 crate::authandtls::RequestMetadataError::Io(IoException::of(
                     IoExceptionKind::IOException,
@@ -4701,6 +4830,25 @@ mod tests {
             error(&gdch(&format!(r#", "ca_cert_path": "{}""#, bad.display()))),
             "Error initiating transport with certificate stream."
         );
+    }
+
+    /// Not in the Java tests: an external account file without an audience fails in the
+    /// builder's `checkNotNull(audience)`, a `NullPointerException` without a message: its
+    /// `toString()` is the class alone, its message concatenated "null". (The text of
+    /// `GoogleAuthUtils.newGoogleCredentialsFromFile` for it waits for an oracle record.)
+    #[test]
+    fn blaze_only_external_account_without_audience_fails_without_a_message() {
+        let json = r#"{"type": "external_account",
+            "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+            "token_url": "https://127.0.0.1:1/token",
+            "credential_source": {"file": "/nonexistent/subject-token"}}"#;
+        let error = from_stream(json.as_bytes()).err().unwrap();
+        let runtime = google_json::as_runtime_exception(&error).expect("a runtime exception");
+        assert_eq!(
+            (runtime.to_java_string(), runtime.message.clone()),
+            ("java.lang.NullPointerException".to_string(), None)
+        );
+        assert_eq!(error.to_string(), "null");
     }
 
     /// Not in the Java tests: `external_account_authorized_user`. The request is the oracle's
@@ -5482,7 +5630,7 @@ mod tests {
         let message = |r: io::Result<()>| {
             let e = r.unwrap_err();
             let runtime = google_json::as_runtime_exception(&e).expect("a runtime exception");
-            format!("{}: {}", runtime.class, runtime.message)
+            runtime.to_java_string()
         };
         assert_eq!(
             message(fail("Accept-Encoding", JavaJson::Number("5".to_string()))),
@@ -5722,6 +5870,125 @@ mod tests {
         assert!(invalid_token_error("Bearer realm=x, error = invalid_token"));
         assert!(!invalid_token_error(r#"Bearer error="insufficient_scope""#));
         assert!(!invalid_token_error("Bearer realm=x"));
+    }
+
+    /// A token endpoint on 127.0.0.1 that answers every request with `status` and `body`, one
+    /// request per connection (`Connection: close`), until the test ends; gives its port and
+    /// the number of requests so far.
+    fn status_token_server(
+        status: &'static str,
+        body: &'static str,
+    ) -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{BufRead as _, Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = count.clone();
+        std::thread::spawn(move || {
+            for socket in listener.incoming() {
+                let Ok(mut socket) = socket else { return };
+                let mut reader = std::io::BufReader::new(socket.try_clone().unwrap());
+                let mut length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let line = line.trim_end();
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some(value) = line.strip_prefix("Content-Length: ") {
+                        length = value.parse().unwrap();
+                    }
+                }
+                let mut request_body = vec![0u8; length];
+                let _ = reader.read_exact(&mut request_body);
+                counted.fetch_add(1, Ordering::SeqCst);
+                let _ = write!(
+                    socket,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (port, count)
+    }
+
+    /// A service account (a key made for the test) whose token endpoint is `token_uri`, with
+    /// the scope Bazel asks for by default, so that its metadata comes from a token request.
+    fn scoped_service_account(token_uri: &str) -> Arc<GoogleCredentials> {
+        let key = service_account_key("").expect("openssl makes the test's key");
+        let key = key.replace("http://127.0.0.1:1/token", token_uri);
+        from_stream(key.as_bytes())
+            .unwrap()
+            .create_scoped(&[CLOUD_PLATFORM_SCOPE.to_string()])
+    }
+
+    fn google_auth_exception(e: &io::Error) -> &GoogleAuthException {
+        crate::common::errors::downcast_ref::<GoogleAuthException>(e)
+            .expect("a GoogleAuthException")
+    }
+
+    /// Not in the Java tests: a token endpoint that answers 500 fails the refresh, after the
+    /// library's three retries, with a retryable `GoogleAuthException`. The oracle's record
+    /// `~/.cache/blaze/work/remote-9/cred-probe-oracle-1223.out` (case `token-500`): 4 POSTs
+    /// per call, the call's status UNAVAILABLE (14), and the cause's `toString()` below (with
+    /// that run's port and account).
+    #[test]
+    fn blaze_only_token_endpoint_500_is_a_retryable_google_auth_exception() {
+        let (port, requests) =
+            status_token_server("500 Internal Server Error", r#"{"error":"probe_failure"}"#);
+        let credentials = scoped_service_account(&format!("http://127.0.0.1:{port}/token"));
+        let e = credentials.refresh_access_token().err().unwrap();
+        assert!(google_auth_exception(&e).is_retryable());
+        assert_eq!(
+            crate::common::errors::java_to_string(&e),
+            format!(
+                "com.google.auth.oauth2.GoogleAuthException: Error getting access token for service account: 500 Internal Server Error\nPOST http://127.0.0.1:{port}/token\n{{\"error\":\"probe_failure\"}}, iss: sa@p.iam.gserviceaccount.com"
+            )
+        );
+        assert_eq!(requests.load(Ordering::SeqCst), 4);
+    }
+
+    /// Not in the Java tests: a 400 is not a status the library retries; the exception is a
+    /// `GoogleAuthException` that is not retryable, and it reaches the gRPC side as thrown. The
+    /// oracle's record `~/.cache/blaze/work/remote-9/cred-probe-oracle-1223-400.out` (case
+    /// `token-400`): one POST, the call's status UNAUTHENTICATED (16), and the cause's
+    /// `toString()` below (with that run's port and account).
+    #[test]
+    fn blaze_only_token_endpoint_400_is_a_google_auth_exception_not_retryable() {
+        let (port, requests) =
+            status_token_server("400 Bad Request", r#"{"error":"invalid_grant"}"#);
+        let credentials = scoped_service_account(&format!("http://127.0.0.1:{port}/token"));
+        let uri = JavaUri::create("http://127.0.0.1:1/build.bazel.Service").unwrap();
+        let e = crate::authandtls::Credentials::get_request_metadata_as_thrown(&*credentials, &uri)
+            .err()
+            .unwrap();
+        assert!(!google_auth_exception(&e).is_retryable());
+        assert_eq!(
+            crate::common::errors::java_to_string(&e),
+            format!(
+                "com.google.auth.oauth2.GoogleAuthException: Error getting access token for service account: 400 Bad Request\nPOST http://127.0.0.1:{port}/token\n{{\"error\":\"invalid_grant\"}}, iss: sa@p.iam.gserviceaccount.com"
+            )
+        );
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+    }
+
+    /// Not in the Java tests: a token endpoint nothing listens on fails the refresh, after the
+    /// library's retries, with a retryable `GoogleAuthException`. The oracle's record
+    /// `~/.cache/blaze/work/remote-9/cred-probe-oracle-1223.out` (case `token-closed`): the
+    /// call's status UNAVAILABLE (14), and the cause's `toString()` below (with that run's
+    /// account).
+    #[test]
+    fn blaze_only_token_endpoint_refused_is_a_retryable_google_auth_exception() {
+        let credentials = scoped_service_account("http://127.0.0.1:1/token");
+        let e = credentials.refresh_access_token().err().unwrap();
+        assert!(google_auth_exception(&e).is_retryable());
+        assert_eq!(
+            crate::common::errors::java_to_string(&e),
+            "com.google.auth.oauth2.GoogleAuthException: Error getting access token for service account: Connection refused, iss: sa@p.iam.gserviceaccount.com"
+        );
     }
 
     #[test]

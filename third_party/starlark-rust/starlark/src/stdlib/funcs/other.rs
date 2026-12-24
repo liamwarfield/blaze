@@ -304,9 +304,11 @@ pub(crate) fn register_other(builder: &mut GlobalsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>, // BLAZE PATCH 0088
     ) -> starlark::Result<i32> { // BLAZE PATCH 0088
         let a = x; // BLAZE PATCH 0052: Java parameter name `x`
-        if let Some(s) = a.unpack_str() { // BLAZE PATCH 0088
-            crate::values::types::string::str_type::java_utf16_check(eval, s, "MethodLibrary.len"); // BLAZE PATCH 0088
-        } // BLAZE PATCH 0088
+        if let Some(s) = a.unpack_str() // BLAZE PATCH 0108
+            && crate::values::types::string::str_type::java_utf16_mode(eval, s) // BLAZE PATCH 0108
+        { // BLAZE PATCH 0108
+            return Ok(crate::values::types::string::str_type::java_utf16_len(s)); // BLAZE PATCH 0108
+        } // BLAZE PATCH 0108
         a.length()
     }
 

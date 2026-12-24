@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use super::blocking_queue::{BlockingQueue, Elements};
-use crate::thread_interrupt::InterruptedException;
+use crate::thread_interrupt::{self, InterruptedException};
 
 /// A [`BlockingQueue`] with LIFO (last-in-first-out) ordering.
 ///
@@ -91,6 +91,13 @@ impl<E: Send + 'static> BlockingQueue<E> for BlockingStack<E> {
 
     // Java: com/google/devtools/build/lib/concurrent/BlockingStack.java:65 BlockingStack.poll
     fn poll_timeout(&self, timeout: Duration) -> Result<Option<E>, InterruptedException> {
+        // `pollFirst` with a timeout takes the deque's lock interruptibly (JDK 25.0.1 java.base
+        // java/util/concurrent/LinkedBlockingDeque.java:510): an interrupt already set ends the
+        // call and is cleared, even when an element is there. `takeFirst` (:482) and `putFirst`
+        // (:370) take the lock plainly, so `take` and `put` have no such check.
+        if thread_interrupt::interrupted() {
+            return Err(InterruptedException);
+        }
         self.deque.poll_front_timeout(timeout)
     }
 
@@ -112,7 +119,12 @@ impl<E: Send + 'static> BlockingQueue<E> for BlockingStack<E> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use super::*;
+    use crate::concurrent::executor::{Executor, ExecutorService};
+    use crate::concurrent::named_fork_join_pool::new_named_pool;
 
     /// Not a Java test (BlockingStack has none at the pin): last in, first out.
     #[test]
@@ -129,5 +141,80 @@ mod tests {
         assert_eq!(s.drain_to(&mut rest), 1);
         assert_eq!(rest, vec![1]);
         assert_eq!(s.poll(), None);
+    }
+
+    /// Not a Java test. LinkedBlockingDeque.java:510 (JDK 25.0.1): `pollFirst` with a timeout
+    /// takes its lock interruptibly, so an interrupt already set ends it although an element is
+    /// there; the flag is cleared and the element stays.
+    #[test]
+    fn blaze_only_timed_poll_fails_at_once_when_the_flag_is_set() {
+        let s = BlockingStack::new();
+        s.put(1).unwrap();
+        thread_interrupt::interrupt_current();
+        assert_eq!(
+            s.poll_timeout(Duration::from_secs(10)),
+            Err(InterruptedException)
+        );
+        assert!(!thread_interrupt::is_current_interrupted());
+        assert_eq!(s.poll(), Some(1));
+    }
+
+    /// Not a Java test. LinkedBlockingDeque.java:482 and :370 (JDK 25.0.1): `takeFirst` and
+    /// `putFirst` take their lock plainly, so with an element there `take` returns it and `put`
+    /// inserts, and the interrupt stays set.
+    #[test]
+    fn blaze_only_take_and_put_ignore_a_set_flag_while_they_need_not_wait() {
+        let s = BlockingStack::new();
+        s.put(1).unwrap();
+        thread_interrupt::interrupt_current();
+        assert_eq!(s.take(), Ok(1));
+        assert_eq!(s.put(2), Ok(()));
+        assert!(thread_interrupt::is_current_interrupted());
+        assert!(thread_interrupt::interrupted());
+        assert_eq!(s.poll(), Some(2));
+    }
+
+    /// Not a Java test. JDK 25.0.1: a pool worker that waits in `takeFirst`
+    /// (LinkedBlockingDeque.java:485-486) blocks through the pool's managed block
+    /// (locks/AbstractQueuedSynchronizer.java:1747-1752), so a task queued behind it on a pool of
+    /// one slot runs.
+    #[test]
+    fn blaze_only_a_pool_worker_waiting_in_take_lets_a_queued_task_run() {
+        let pool = new_named_pool("stack-take-test", 1);
+        let stack = Arc::new(BlockingStack::new());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let started = Arc::new(AtomicBool::new(false));
+        {
+            let stack = stack.clone();
+            let started = started.clone();
+            pool.execute(Box::new(move || {
+                started.store(true, Ordering::SeqCst);
+                let _ = tx.send(stack.take());
+            }));
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !started.load(Ordering::SeqCst) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the task did not start"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        {
+            let stack = stack.clone();
+            pool.execute(Box::new(move || stack.put(7).unwrap()));
+        }
+        let got = rx.recv_timeout(Duration::from_secs(10));
+        if got.is_err() {
+            // Frees the waiting task, so that the pool can end.
+            stack.put(0).unwrap();
+        }
+        assert_eq!(got, Ok(Ok(7)), "the task queued behind the waiting one ran");
+        pool.shutdown();
+        assert!(
+            pool.await_termination(Some(Duration::from_secs(30)))
+                .expect("not interrupted"),
+            "the pool terminates"
+        );
     }
 }

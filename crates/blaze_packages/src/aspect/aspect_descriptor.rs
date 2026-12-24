@@ -14,6 +14,7 @@ use super::AspectParameters;
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct AspectDescriptor(Arc<Inner>);
 
+// PORT: skipped (rust-idiom): the derived PartialEq compares aspect_class and aspect_parameters as Java does: AspectDescriptor.equals
 #[derive(PartialEq, Eq, Hash)]
 struct Inner {
     aspect_class: AspectClass,

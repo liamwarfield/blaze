@@ -5149,3 +5149,158 @@ fn blaze_only_download_outputs_reports_the_download_progress_to_the_spawn_contex
     );
     assert!(progress.last().unwrap().finished, "{progress:?}");
 }
+
+// ---------------------------------------------------------------------------------------------
+// The profile lane of the background uploads
+// ---------------------------------------------------------------------------------------------
+
+/// `ByteArrayOutputStream`: the profile's sink.
+#[derive(Clone, Default)]
+struct ProfileBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl io::Write for ProfileBuffer {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A local resource collector that collects nothing.
+struct NoLocalResources;
+
+impl blaze_util::profiler::LocalResourceCollector for NoLocalResources {
+    fn start(&self) {}
+    fn register_counter_series_collector(
+        &self,
+        _collector: Box<dyn blaze_util::profiler::CounterSeriesCollector>,
+    ) {
+    }
+    fn stop(&self) {}
+}
+
+/// The system clock (`BlazeClock`).
+struct SystemProfileClock;
+
+impl blaze_util::profiler::Clock for SystemProfileClock {
+    fn current_time_millis(&self) -> i64 {
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+    }
+    fn nano_time(&self) -> i64 {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        START
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_nanos() as i64
+    }
+}
+
+/// The background uploads run on the executor's virtual threads (`Thread.ofVirtual()
+/// .name("remote-execution-bg-", 0)`), and the whole of `doUploadOutputs` runs there, so the
+/// profiler records its tasks on borrowed lanes named "remote-execution-bg-<k> (Virtual)".
+///
+/// Evidence for the expected tasks, their category and the lane names: the oracle's profile of
+/// a build with background uploads to a fake cache on 127.0.0.1,
+/// `~/.cache/blaze/work/remote-9/ofs-probe/oracle-1223/ur/5d5fee033f6c8c7a0a4578add8c24a69/command-de367473-cd33-4a0b-ae3c-b7836573b9a9.profile.gz`,
+/// has thread_name records "remote-execution-bg-0 (Virtual)" and "remote-execution-bg-1
+/// (Virtual)" whose lanes carry "build upload manifest" and "findMissingDigests" in category
+/// "general information"; the name's form follows Profiler.java:1062-1075. That profile does not
+/// record UPLOAD_TIME (off by default), so the "upload outputs" task on the same lanes is
+/// expected from RemoteExecutionService.java:1897 alone, not from an oracle run.
+///
+/// The profiler is one per process. No other test of this file starts or stops it; tasks of
+/// tests running at the same time may be recorded too, so the test asks that each task appears
+/// on a background lane, not that every recorded one does.
+// Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:200 RemoteExecutionService.backgroundTaskExecutor
+// Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:1897 RemoteExecutionService.doUploadOutputs
+// Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:1729 RemoteExecutionService.buildUploadManifest
+// Java: com/google/devtools/build/lib/remote/UploadManifest.java:618 UploadManifest.upload
+// Java: com/google/devtools/build/lib/profiler/Profiler.java:1062 Profiler.LaneGenerator.acquire
+#[test]
+fn blaze_only_background_upload_profiles_on_a_virtual_lane() {
+    use blaze_util::profiler::json_profile::JsonProfile;
+    use blaze_util::profiler::{Clock as _, Format, Profiler, ProfilerTask, ProfilerTaskSet};
+
+    // arrange
+    let f = Fixture::set_up();
+    f.fake_file_cache
+        .create_scratch_input(&from_path("outputs/a/foo"), "xyz")
+        .unwrap();
+    let output_file = create_artifact(&f.artifact_root, &f.exec_path("outputs/a/foo"));
+    let service = f.new_remote_execution_service();
+    let spawn = new_spawn(IndexMap::new(), [input(&output_file)].into_iter().collect());
+    let context = f.new_spawn_execution_context(&spawn);
+    let action = service.build_remote_action(&*spawn, &context).unwrap();
+    let spawn_result = successful_spawn_result();
+
+    let profiler = Profiler::instance();
+    let _ = profiler.stop();
+    profiler.clear();
+    let mut tasks = ProfilerTaskSet::empty();
+    tasks.add(ProfilerTask::INFO);
+    tasks.add(ProfilerTask::UPLOAD_TIME);
+    let buffer = ProfileBuffer::default();
+    let clock = Arc::new(SystemProfileClock);
+    profiler
+        .start(
+            tasks,
+            Some(Box::new(buffer.clone())),
+            Some(Format::JSON_TRACE_FILE_FORMAT),
+            "dummy_output_base".into(),
+            "00000000-0000-0000-0000-000000000000".into(),
+            /* record_all_durations= */ true,
+            clock.clone(),
+            clock.nano_time(),
+            /* slim_profile= */ false,
+            false,
+            false,
+            false,
+            false,
+            Arc::new(NoLocalResources),
+            "release 9.3.2".into(),
+        )
+        .unwrap();
+
+    // act
+    upload_outputs_and_wait(&service, &action, &spawn_result);
+    profiler.stop().unwrap();
+
+    // assert
+    let bytes = buffer.0.lock().unwrap().clone();
+    let profile = JsonProfile::from_reader(&bytes[..]).unwrap();
+    let events = profile.get_trace_events();
+    let lane_name = |thread_id: i64| -> Option<String> {
+        events
+            .iter()
+            .find(|e| {
+                e.type_() == Some("M") && e.name() == "thread_name" && e.thread_id() == thread_id
+            })
+            .and_then(|e| e.args()?.get("name")?.as_str().map(str::to_string))
+    };
+    let is_background_lane = |lane: Option<&str>| {
+        lane.and_then(|name| name.strip_prefix("remote-execution-bg-"))
+            .and_then(|rest| rest.strip_suffix(" (Virtual)"))
+            .is_some_and(|k| k.parse::<u32>().is_ok())
+    };
+    for (task, category) in [
+        ("build upload manifest", "general information"),
+        ("findMissingDigests", "general information"),
+        ("upload outputs", "Remote execution upload time"),
+    ] {
+        let lanes: Vec<Option<String>> = events
+            .iter()
+            .filter(|e| e.name() == task && e.category() == Some(category))
+            .map(|e| lane_name(e.thread_id()))
+            .collect();
+        assert!(!lanes.is_empty(), "no {task:?} task was profiled");
+        assert!(
+            lanes.iter().any(|lane| is_background_lane(lane.as_deref())),
+            "{task:?} is on lanes {lanes:?}, none is \"remote-execution-bg-<k> (Virtual)\""
+        );
+    }
+}

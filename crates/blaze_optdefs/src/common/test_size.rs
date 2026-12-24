@@ -11,6 +11,7 @@ type ConvResult = Result<Option<Value>, OptionsParsingException>;
 
 // Java: com/google/devtools/build/lib/packages/TestSize.java:28 TestSize
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.packages.TestSize"]
     /// Possible test sizes.
     ///
     /// Test size may affect the way how test is executed - e.g., it will determine default timeout

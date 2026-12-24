@@ -1086,3 +1086,112 @@ fn download_blob_blob_not_splittable_falls_back_to_whole_blob_download() {
     assert_eq!(out, blob_data);
     combined_cache.release();
 }
+
+/// Not in the Java tests: `shutdownNow()` cancels a chunked download in flight
+/// (CombinedCache.java:894 `virtualThreadExecutor.shutdownNow()`): the download, waiting for its
+/// second chunk, fails as interrupted (record
+/// `~/.cache/blaze/work/remote-9/jdk-thread-per-task/record.txt`, `sleep`: the submitter's
+/// future fails with the task's `InterruptedException`).
+#[test]
+fn blaze_only_shutdown_now_cancels_an_in_flight_chunked_download() {
+    let f = Fixture::set_up();
+    let context = f.remote_action_execution_context();
+    let chunk1_data = vec![1u8; 4096];
+    let chunk2_data = vec![2u8; 4096];
+    let blob_data = [chunk1_data.clone(), chunk2_data.clone()].concat();
+    let blob_digest = f.digest_util.compute(&blob_data);
+    let chunk1_digest = f.digest_util.compute(&chunk1_data);
+    let chunk2_digest = f.digest_util.compute(&chunk2_data);
+
+    let mut server = FakeServer::new();
+    server
+        .service_registry
+        .add_content_addressable_storage(split_blob_cas(
+            blob_digest.clone(),
+            vec![chunk1_digest.clone(), chunk2_digest.clone()],
+        ));
+    // The second chunk's answer never comes.
+    let never = Arc::new(AtomicBool::new(false));
+    server.service_registry.add_byte_stream(chunk_byte_stream(
+        HashMap::from([
+            (chunk1_digest.hash.clone(), chunk1_data.clone()),
+            (chunk2_digest.hash.clone(), chunk2_data.clone()),
+        ]),
+        Arc::new(Mutex::new(HashMap::new())),
+        Some((chunk2_digest.hash.clone(), never)),
+    ));
+    let grpc_cache_client = new_chunking_grpc_cache_client(&mut server);
+    let combined_cache = new_chunking_combined_cache(&grpc_cache_client);
+    let out_data = Arc::new(Mutex::new(Vec::new()));
+    let written = Arc::new(AtomicBool::new(false));
+    let mut out = SignallingOutputStream {
+        data: out_data.clone(),
+        written: written.clone(),
+    };
+
+    block_on(async {
+        let mut download =
+            Box::pin(combined_cache.download_blob_to(&context, &blob_digest, &mut out));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !written.load(Ordering::SeqCst) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the first chunk was not written"
+            );
+            if let Poll::Ready(result) = futures::poll!(download.as_mut()) {
+                panic!("the download finished without its second chunk: {result:?}");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        combined_cache.shutdown_now();
+        match futures::poll!(download.as_mut()) {
+            Poll::Ready(Err(e)) => assert!(errors::is_interrupted(&e), "{e:?}"),
+            Poll::Ready(Ok(())) => panic!("the download completed"),
+            Poll::Pending => panic!("the download is not cancelled"),
+        }
+    });
+    assert_eq!(*out_data.lock(), chunk1_data);
+    combined_cache.release();
+}
+
+/// Not in the Java tests: after the cache is released (`deallocate`, CombinedCache.java:859
+/// `virtualThreadExecutor.shutdown()`), a chunked download is refused with a
+/// `RejectedExecutionException`, whose `toString()` is the class alone (record
+/// `~/.cache/blaze/work/remote-9/jdk-thread-per-task/record.txt`, sha256
+/// 74dcfa7e3045ee828b68887a96e1cc1ad7fe0dd354c0b3a3fbfa8e9c0dbbbc71, the `reject` lines). A
+/// first download settles the chunking support, which Java checks before the submit.
+#[test]
+fn blaze_only_chunked_download_after_release_is_refused() {
+    let f = Fixture::set_up();
+    let context = f.remote_action_execution_context();
+    let blob_data = vec![1u8; 8192];
+    let blob_digest = f.digest_util.compute(&blob_data);
+    let small_digest = f.digest_util.compute(b"small");
+
+    let mut server = FakeServer::new();
+    server
+        .service_registry
+        .add_content_addressable_storage(split_blob_cas(blob_digest.clone(), vec![]));
+    server.service_registry.add_byte_stream(chunk_byte_stream(
+        HashMap::new(),
+        Arc::new(Mutex::new(HashMap::new())),
+        None,
+    ));
+    let grpc_cache_client = new_chunking_grpc_cache_client(&mut server);
+    let combined_cache = new_chunking_combined_cache(&grpc_cache_client);
+    // Below the chunking threshold: a whole-blob download, which the server does not have.
+    let e = block_on(combined_cache.download_blob_to(&context, &small_digest, &mut Vec::new()))
+        .unwrap_err();
+    assert!(
+        errors::downcast_ref::<CacheNotFoundException>(&e).is_some(),
+        "{e:?}"
+    );
+    combined_cache.release();
+
+    let e = block_on(combined_cache.download_blob_to(&context, &blob_digest, &mut Vec::new()))
+        .unwrap_err();
+    assert_eq!(
+        errors::java_to_string(&e),
+        "java.util.concurrent.RejectedExecutionException"
+    );
+}

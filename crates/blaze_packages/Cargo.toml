@@ -8,6 +8,9 @@ publish.workspace = true
 
 [dependencies]
 blaze_util = { path = "../blaze_util" }
+# The FailureDetail of a lib/util DetailedExitCode (exceptions.rs DetailedExitCode::from_util)
+# and the descriptor pool of the exceptions.rs tests.
+blaze_protos = { path = "../blaze_protos" }
 blaze_cmdline = { path = "../blaze_cmdline" }
 blaze_vfs = { path = "../blaze_vfs" }
 # thread_interrupt: an interrupt stops a running glob (UnixGlob).

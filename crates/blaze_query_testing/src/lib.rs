@@ -561,7 +561,7 @@ impl QueryHelper {
     pub fn get_query_environment(&mut self) -> Box<dyn AbstractBlazeQueryEnvironment> {
         let reporter: Arc<dyn ExtendedEventHandler> = self.t.event_handler();
         let output: blaze_query::query::output::output_formatter::OutputStream =
-            Rc::new(RefCell::new(Vec::<u8>::new()));
+            Arc::new(parking_lot::Mutex::new(Vec::<u8>::new()));
         let env = self.query_command_environment(output);
         let main_repo_mapping = env.main_repo_mapping.clone();
         let main_repo_target_parser = TargetPatternParser::new(

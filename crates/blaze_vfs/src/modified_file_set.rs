@@ -16,6 +16,7 @@ use crate::PathFragment;
 /// Skycache hooks (`getInstructionsMessage`, `getInstructionsPrelude`, `getMessages`, all null or
 /// empty in Bazel) are not ported.
 // Java: com/google/devtools/build/lib/vfs/ModifiedFileSet.java:28 ModifiedFileSet
+// PORT: skipped (rust-idiom): the derived PartialEq compares modified (None for everything) and everything_deleted; IndexSet equality ignores order like ImmutableSet: ModifiedFileSet.equals
 #[derive(Clone, PartialEq, Eq)]
 pub struct ModifiedFileSet {
     /// `None`: everything is modified.

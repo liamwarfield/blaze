@@ -1,5 +1,5 @@
 #!/bin/bash
-# Usage: scripts/jdk-thread-per-task-probe run [--out DIR]
+# Usage: scripts/jdk-thread-per-task-probe run [--out DIR] [--cases LIST]
 #        scripts/jdk-thread-per-task-probe help
 #
 # Records what the oracle's embedded JDK does with a thread-per-task executor
@@ -17,6 +17,13 @@
 #   sleep    a task blocked in Thread.sleep when shutdownNow() runs: what the task catches
 #            (exception chain, and its interrupt flag afterwards), and what the submitter's
 #            Future.get() throws, on the plain and on the decorated executor.
+#   procwait a child process (`sleep 30`) waited for with Process.waitFor(30 s, MILLISECONDS),
+#            and the waiting thread interrupted after 100 ms: what waitFor throws (exception
+#            chain, and the interrupt flag afterwards); once on a platform thread and once on a
+#            virtual thread. The child is destroyed afterwards.
+#   execexc  Future.get() of a task on Executors.newSingleThreadExecutor() that throws an
+#            IOException, with a message and without one: the ExecutionException's chain.
+# LIST is a comma-separated choice of the cases above (default: all of them, in that order).
 # In a message a backslash is doubled and a line break is written as \n; a null message is
 # written as null.
 #
@@ -26,12 +33,19 @@
 # job (MemoryMax=2G). No Bazel server, no network, no Cargo.
 set -euo pipefail
 case "${1:-help}" in
-  help|-h|--help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  help|-h|--help) sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   run) shift ;;
   *) echo "jdk-thread-per-task-probe: unknown command $1; see help" >&2; exit 2 ;;
 esac
 out="$HOME/.cache/blaze/work/remote-9/jdk-thread-per-task"
-if [[ "${1:-}" == "--out" ]]; then out="$2"; shift 2; fi
+cases="reject,names,await,sleep,procwait,execexc"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --out) out="$2"; shift 2 ;;
+    --cases) cases="$2"; shift 2 ;;
+    *) echo "jdk-thread-per-task-probe: unknown option $1; see help" >&2; exit 2 ;;
+  esac
+done
 base="$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9"
 java_bin="$base/embedded_tools/jdk/bin/java"
 server_jar="$base/A-server.jar"
@@ -46,6 +60,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.io.IOException;
 
 public class JdkThreadPerTaskProbe {
   static String escape(String m) {
@@ -166,12 +181,65 @@ public class JdkThreadPerTaskProbe {
     }
   }
 
+  static String waitOnce() throws Exception {
+    Process p = new ProcessBuilder("sleep", "30").start();
+    try {
+      boolean done = p.waitFor(30_000, TimeUnit.MILLISECONDS);
+      return "returned " + done;
+    } catch (Throwable t) {
+      return chain(t) + "\tinterruptedAfter=" + Thread.currentThread().isInterrupted();
+    } finally {
+      p.destroy();
+    }
+  }
+
+  static void procwait() throws Exception {
+    for (String kind : new String[] {"platform", "virtual"}) {
+      AtomicReference<String> seen = new AtomicReference<>("nothing");
+      Thread.Builder builder = kind.equals("platform") ? Thread.ofPlatform() : Thread.ofVirtual();
+      Thread t = builder.start(() -> {
+        try {
+          seen.set(waitOnce());
+        } catch (Throwable e) {
+          seen.set("start failed: " + chain(e));
+        }
+      });
+      Thread.sleep(100);
+      t.interrupt();
+      t.join(10_000);
+      System.out.println("procwait\t" + kind + "\t" + seen.get());
+    }
+  }
+
+  static void execexc() throws Exception {
+    for (String kind : new String[] {"with-message", "without-message"}) {
+      ExecutorService e = Executors.newSingleThreadExecutor();
+      Future<String> f = e.submit(() -> {
+        if (kind.equals("with-message")) {
+          throw new IOException("probe read failure");
+        }
+        throw new IOException();
+      });
+      String got;
+      try {
+        f.get();
+        got = "completed";
+      } catch (Throwable t) {
+        got = chain(t);
+      }
+      e.shutdownNow();
+      System.out.println("execexc\t" + kind + "\t" + got);
+    }
+  }
+
   public static void main(String[] args) throws Exception {
     switch (args[0]) {
       case "reject" -> reject();
       case "names" -> names();
       case "await" -> await();
       case "sleep" -> sleep();
+      case "procwait" -> procwait();
+      case "execexc" -> execexc();
       default -> throw new IllegalArgumentException(args[0]);
     }
   }
@@ -184,7 +252,7 @@ runner="$out/run-cases.sh"
 cat > "$runner" <<EOF
 #!/bin/bash
 set -u
-for c in reject names await sleep; do
+for c in ${cases//,/ }; do
   "$java_bin" -Xmx128m -XX:+UseSerialGC -cp "$out/classes:$server_jar" JdkThreadPerTaskProbe "\$c" 2>&1
 done
 EOF

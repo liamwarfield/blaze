@@ -102,6 +102,7 @@ pub fn default_toolchains_aspects_supplier() -> AspectPropagationEdgesSupplier<L
 }
 
 /// A supplier of the edges that is fixed and known at the aspect definition time.
+// PORT: skipped (rust-idiom): the derived PartialEq compares edges as Java does (set equality): AspectPropagationEdgesSupplier.FixedListSupplier.equals
 // Java: com/google/devtools/build/lib/packages/AspectPropagationEdgesSupplier.java:57 AspectPropagationEdgesSupplier.FixedListSupplier
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FixedListSupplier<T: std::hash::Hash + Eq> {

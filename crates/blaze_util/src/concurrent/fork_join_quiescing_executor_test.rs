@@ -2,9 +2,8 @@
 //! (src/test/java/com/google/devtools/build/lib/concurrent/ForkJoinQuiescingExecutorTest.java),
 //! and tests of the pool's order and names that have no Java test.
 //!
-//! PORT: Java's `finally { forkJoinPool.shutdownNow(); }` avoids leaving threads behind;
-//! `shutdownNow` is not ported, and the visitor owns its pool and shuts it down when it
-//! quiesces, after which the idle workers end. Each test's other pool is shut down here.
+//! Java's `finally { forkJoinPool.shutdownNow(); }` is a guard ([`ShutdownNowOnDrop`]) that
+//! calls `shutdown_now` when the test's scope ends, on success or failure.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,6 +16,16 @@ use super::fork_join_quiescing_executor::ForkJoinQuiescingExecutor;
 use super::named_fork_join_pool::new_named_pool;
 use super::quiescing_executor::QuiescingExecutor;
 
+/// Java's `finally { pool.shutdownNow(); }`: stops the pool when the test's scope ends.
+struct ShutdownNowOnDrop(Arc<ForkJoinPool>);
+
+impl Drop for ShutdownNowOnDrop {
+    fn drop(&mut self) {
+        // Avoid leaving dangling threads.
+        self.0.shutdown_now();
+    }
+}
+
 // Java: src/test/java/com/google/devtools/build/lib/concurrent/ForkJoinQuiescingExecutorTest.java:34 ForkJoinQuiescingExecutorTest.testExecuteFromTaskForksInSamePool
 ///
 /// PORT: Java spies on the pool (Mockito) to count its `execute` calls; the pool here counts
@@ -24,6 +33,7 @@ use super::quiescing_executor::QuiescingExecutor;
 #[test]
 fn test_execute_from_task_forks_in_same_pool() {
     let fork_join_pool = Arc::new(ForkJoinPool::new());
+    let _finally = ShutdownNowOnDrop(Arc::clone(&fork_join_pool));
     let under_test = Arc::new(
         ForkJoinQuiescingExecutor::new_builder()
             .with_ownership_of(Arc::clone(&fork_join_pool))
@@ -63,6 +73,9 @@ fn test_execute_from_task_forks_in_same_pool() {
 fn test_execute_from_task_in_different_pool_runs_in_right_pool() {
     let fork_join_pool = Arc::new(ForkJoinPool::new());
     let other_fork_join_pool = Arc::new(ForkJoinPool::new());
+    // Dropped in reverse order: `fork_join_pool` stops first, as in Java's `finally`.
+    let _finally_other = ShutdownNowOnDrop(Arc::clone(&other_fork_join_pool));
+    let _finally = ShutdownNowOnDrop(Arc::clone(&fork_join_pool));
     let original_executor = ForkJoinQuiescingExecutor::new_builder()
         .with_ownership_of(Arc::clone(&fork_join_pool))
         .build();
@@ -108,6 +121,7 @@ fn test_execute_from_task_in_different_pool_runs_in_right_pool() {
 #[test]
 fn test_await_termination_shuts_down_pool() {
     let fork_join_pool = Arc::new(ForkJoinPool::new());
+    let _finally = ShutdownNowOnDrop(Arc::clone(&fork_join_pool));
     let under_test = ForkJoinQuiescingExecutor::new_builder()
         .with_ownership_of(Arc::clone(&fork_join_pool))
         .build();

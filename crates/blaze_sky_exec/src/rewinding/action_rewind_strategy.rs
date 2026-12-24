@@ -45,7 +45,8 @@ pub(crate) const MAX_LOST_INPUTS_RECORDED: usize = 5;
 ///
 /// PORT: Java holds the `SkyframeActionExecutor`; here the executor holds the strategy and
 /// passes itself to the methods that need it. `cachingDependenciesSupplier` (remote analysis
-/// caching) is not ported: `allowSkyframeRestarts()` is false, as in Bazel without a remote
+/// caching) is skipped (docs/not-ported.md, 2026-12-04, remote analysis caching):
+/// `allowSkyframeRestarts()` is false, as in Bazel without a remote
 /// analysis cache.
 // Java: com/google/devtools/build/lib/skyframe/rewinding/ActionRewindStrategy.java:91 ActionRewindStrategy
 pub struct ActionRewindStrategy {

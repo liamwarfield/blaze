@@ -48,6 +48,16 @@ pub trait Credentials: blaze_repo_fetch::authandtls::Credentials {
         self.get_request_metadata(uri)
             .map_err(RequestMetadataError::Io)
     }
+
+    /// `getRequestMetadata(uri)` as grpc-auth's call credentials call it: the exception
+    /// reaches their callback as thrown, so that a google-auth `GoogleAuthException` keeps its
+    /// class and `isRetryable()`. The default: what `get_request_metadata` gives.
+    fn get_request_metadata_as_thrown(
+        &self,
+        uri: &blaze_repo_fetch::uri::JavaUri,
+    ) -> io::Result<blaze_repo_fetch::authandtls::Headers> {
+        self.get_request_metadata(uri).map_err(io::Error::other)
+    }
 }
 
 /// What `Credentials.getRequestMetadata(uri)` throws.

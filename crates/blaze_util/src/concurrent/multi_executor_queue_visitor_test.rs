@@ -32,6 +32,11 @@ impl ExecutorService for MockExecutorService {
         self.shutdown_called.store(true, Ordering::SeqCst);
     }
 
+    /// Mockito's default answer for a method that returns a `List`: an empty list.
+    fn shutdown_now(&self) -> Vec<Runnable> {
+        Vec::new()
+    }
+
     fn is_shutdown(&self) -> bool {
         false
     }

@@ -1713,9 +1713,10 @@ fn package_with_macro_name_conflict_package_from_package_pieces() {
 }
 
 // Java: PackageFunctionTest.testNonSkyframeGlobbingEncountersSymlinkCycleAndThrowsIOException
-// (`globUnderSingleDep = true`; MULTIPLE_GLOB_HYBRID is not ported). The harness evaluates from
-// scratch each time, so the reload after the BUILD file change is a second clean load; Java's
-// `stubStatError` applies only to `globUnderSingleDep = false`.
+// (`globUnderSingleDep = true`; PORT: skipped (dead-at-pin): the MULTIPLE_GLOB_HYBRID run, see
+// package_function.rs:518). The harness evaluates from scratch each time, so the reload after
+// the BUILD file change is a second clean load; Java's `stubStatError` applies only to
+// `globUnderSingleDep = false`.
 #[test]
 fn test_non_skyframe_globbing_encounters_symlink_cycle_and_throws_io_exception() {
     let mut t = PackageLoadingTestCase::new();
@@ -1868,7 +1869,8 @@ fn non_skyframe_globbing_encounters_symlink_cycle(
 }
 
 // Java: PackageFunctionTest.testGlobbingSkyframeDependencyStructure (MONOLITHIC_PACKAGE,
-// `globUnderSingleDep = true`; MULTIPLE_GLOB_HYBRID is not ported).
+// `globUnderSingleDep = true`; PORT: skipped (dead-at-pin): the MULTIPLE_GLOB_HYBRID run, see
+// package_function.rs:518).
 #[test]
 fn test_globbing_skyframe_dependency_structure() {
     let t = PackageLoadingTestCase::new();

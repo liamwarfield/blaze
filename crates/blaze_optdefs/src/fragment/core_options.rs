@@ -1049,6 +1049,7 @@ impl Converter for EmptyListConverter {
 
 blaze_options::option_enum! {
     #[starlark_value]
+    #[java_class = "com.google.devtools.build.lib.analysis.config.CoreOptions$ExecConfigurationDistinguisherScheme"]
     // Java: com/google/devtools/build/lib/analysis/config/CoreOptions.java:470 CoreOptions.ExecConfigurationDistinguisherScheme
     /// Values for the --experimental_exec_configuration_distinguisher options
     pub enum CoreOptionsExecConfigurationDistinguisherScheme {
@@ -1072,6 +1073,7 @@ blaze_options::enum_converter!(
 
 blaze_options::option_enum! {
     #[starlark_value]
+    #[java_class = "com.google.devtools.build.lib.analysis.config.CoreOptions$OutputDirectoryNamingScheme"]
     // Java: com/google/devtools/build/lib/analysis/config/CoreOptions.java:740 CoreOptions.OutputDirectoryNamingScheme
     /// Values for the --experimental_output_directory_naming_scheme options
     pub enum CoreOptionsOutputDirectoryNamingScheme {
@@ -1093,6 +1095,7 @@ blaze_options::enum_converter!(
 
 blaze_options::option_enum! {
     #[starlark_value]
+    #[java_class = "com.google.devtools.build.lib.analysis.config.CoreOptions$OutputPathsMode"]
     // Java: com/google/devtools/build/lib/analysis/config/CoreOptions.java:913 CoreOptions.OutputPathsMode
     /// Values for --experimental_output_paths.
     pub enum CoreOptionsOutputPathsMode {
@@ -1113,6 +1116,7 @@ blaze_options::enum_converter!(
 
 blaze_options::option_enum! {
     #[starlark_value]
+    #[java_class = "com.google.devtools.build.lib.analysis.config.CoreOptions$IncludeConfigFragmentsEnum"]
     // Java: com/google/devtools/build/lib/analysis/config/CoreOptions.java:1173 CoreOptions.IncludeConfigFragmentsEnum
     /// Ways configured targets may provide the `Fragment`s they require.
     pub enum CoreOptionsIncludeConfigFragmentsEnum {

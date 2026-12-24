@@ -118,6 +118,7 @@ mod generated_tests {
 
 // Java: com/google/devtools/build/lib/runtime/ExecutionGraphModule.java:173 ExecutionGraphModule.DependencyInfo
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.runtime.ExecutionGraphModule$DependencyInfo"]
     /// Which dependency edges to log.
     pub enum DependencyInfo { NONE, RUNFILES, ALL }
 }

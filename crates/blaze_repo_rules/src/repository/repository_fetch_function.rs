@@ -9,7 +9,8 @@
 //! Skyframe restarts do not rerun the repository rule. Blaze's evaluator blocks in
 //! `Environment::get_value` instead of restarting, so `compute_internal` runs directly on the
 //! SkyFunction's thread; the memory-pressure `CancellationException` retry loop has nothing to
-//! retry.
+//! retry. While it runs, the thread answers as the worker's virtual thread, with Java's name
+//! (`blaze_util::profiler::virtual_thread`), so the profiler puts its tasks on that thread's lane.
 //!
 //! PORT: the remote repository executor and the syscall cache are not passed to the context.
 
@@ -425,12 +426,19 @@ impl RepositoryFetchFunction {
         };
 
         // PORT: see the module comment (WorkerSkyKeyComputeState).
-        Ok(self.compute_internal(
-            env,
-            repository_name,
-            &starlark_semantics,
-            &repo_root,
-            repo_definition,
+        // Java: com/google/devtools/build/lib/bazel/repository/RepositoryFetchFunction.java:184 RepositoryFetchFunction.compute
+        let worker_thread_name = format!("starlark-repository-{}", repository_name.get_name());
+        Ok(blaze_util::profiler::virtual_thread::run_as_virtual_thread(
+            &worker_thread_name,
+            || {
+                self.compute_internal(
+                    env,
+                    repository_name,
+                    &starlark_semantics,
+                    &repo_root,
+                    repo_definition,
+                )
+            },
         )?)
     }
 

@@ -3,7 +3,9 @@
 //!
 //! PORT: Caffeine's sources are not in the pinned tree; this is ported from the class in the
 //! oracle's `A-server.jar` (`javap -c -p`), with the expected values of the tests recorded from
-//! that class (`scripts/caffeine-spec/run`). `toBuilder()` (building a cache) is not ported.
+//! that class (`scripts/caffeine-spec/run`). `toBuilder()` (building a cache) has no port here:
+//! the one cache built from a spec (`Caffeine.from`, ActionOutputDirectoryHelper.java:55) is in
+//! blaze_exec `action_output_directory_helper.rs`, with its docs/not-ported.md row of 2026-12-22.
 
 use std::fmt;
 

@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use blaze_actions::skyframe::actiongraph::v2::action_graph_dump::{
-    ActionGraphDump, ActionGraphDumpError, DumpedTarget,
+    ActionGraphDump, ActionGraphDumpError, AqueryActionFilter as AqueryActionFilterTrait,
+    DumpedTarget,
 };
 use blaze_analysis::configured_target::ConfiguredTarget;
 use blaze_protos::failure_details::{ActionQuery, FailureDetail, action_query, failure_detail};
@@ -20,6 +21,10 @@ use blaze_sky_top::build_view::AnalysisResult;
 use blaze_sky_top::skyframe_executor::SkyframeExecutor;
 
 use crate::aquery;
+use crate::aquery::action_graph_proto_output_formatter_callback::{
+    AqueryOutputHandlerRef, RootCause, ShutdownOnDrop, StreamedConsumingOutputHandler,
+    TaskException, get_root_cause, run_tasks_with_consumer, throw_unchecked,
+};
 use crate::aquery::action_graph_query_environment::{
     ActionGraphQueryEnvironment, aquery_functions, new_action_graph_query_environment,
 };
@@ -113,27 +118,36 @@ impl AqueryProcessor {
                 return get_failure_result(&message, action_query::Code::SkyframeStatePrereqUnmet);
             }
         };
-        let mut aquery_output_handler =
+        let aquery_output_handler =
             crate::aquery::action_graph_proto_output_formatter_callback::construct_aquery_output_handler(
                 output_type,
                 output.clone(),
             );
         let result = (|| -> Result<(), ActionGraphDumpError> {
-            let mut action_graph_dump = ActionGraphDump::new(
+            // PORT: Java's dump keeps the filter object it is given (ActionGraphDump.java:71);
+            // the dump's tasks outlive a borrow, so it gets a shared copy of the (immutable)
+            // filter.
+            let action_filters: Arc<dyn AqueryActionFilterTrait + Send + Sync> =
+                Arc::new(self.action_filters.clone());
+            let action_graph_dump = Arc::new(ActionGraphDump::new(
                 aquery_options.include_commandline,
                 aquery_options.include_artifacts,
                 aquery_options.include_pruned_inputs,
-                Some(&self.action_filters),
+                Some(action_filters),
                 aquery_options.include_param_files,
                 aquery_options.include_file_write_contents,
-                &mut *aquery_output_handler,
-            );
-            dump_action_graph(skyframe_executor, &mut action_graph_dump)?;
+                aquery_output_handler.as_output_handler(),
+            ));
+            dump_action_graph(
+                skyframe_executor,
+                &aquery_output_handler,
+                &action_graph_dump,
+            )?;
             drop(action_graph_dump);
             aquery_output_handler.close()?;
             Ok(())
         })();
-        let flushed = output.borrow_mut().flush();
+        let flushed = output.lock().flush();
         match result.and(flushed.map_err(ActionGraphDumpError::Io)) {
             Ok(()) => blaze_query_engine::DetailedExitCode::success(),
             Err(ActionGraphDumpError::CommandLineExpansion(m)) => {
@@ -335,6 +349,177 @@ mod tests {
         let filters = build_action_filters(None).unwrap();
         assert!(!filters.has_filter_for_function("mnemonic"));
     }
+
+    use blaze_actions::skyframe::actiongraph::v2::aquery_output_handler::{
+        AqueryOutputHandler, OutputType,
+    };
+    use blaze_query::query::output::output_formatter::OutputStream;
+    use blaze_util::concurrent::blocking_queue::LinkedBlockingQueue;
+    use blaze_util::concurrent::fork_join_pool::Callable;
+    use std::time::Duration;
+
+    fn text_handler() -> (
+        Arc<parking_lot::Mutex<Vec<u8>>>,
+        Arc<StreamedConsumingOutputHandler>,
+    ) {
+        let sink = Arc::new(parking_lot::Mutex::new(Vec::<u8>::new()));
+        let out: OutputStream = sink.clone();
+        let handler = Arc::new(StreamedConsumingOutputHandler::new(
+            OutputType::TEXT,
+            out,
+            Box::new(LinkedBlockingQueue::with_capacity(64)),
+        ));
+        (sink, handler)
+    }
+
+    fn task(
+        f: impl FnOnce() -> Result<(), TaskException> + Send + 'static,
+    ) -> Callable<Result<(), TaskException>> {
+        Box::new(f)
+    }
+
+    #[test]
+    fn blaze_only_skyframe_state_interrupted_exception_sets_the_flag_and_returns() {
+        let (_sink, h) = text_handler();
+        let result =
+            run_skyframe_state_tasks(&h, 4, vec![task(|| Err(TaskException::Interrupted))]);
+        assert!(result.is_ok());
+        assert!(blaze_util::thread_interrupt::interrupted());
+    }
+
+    #[test]
+    fn blaze_only_skyframe_state_command_line_expansion_exception_is_thrown() {
+        let (_sink, h) = text_handler();
+        let result = run_skyframe_state_tasks(
+            &h,
+            4,
+            vec![task(|| {
+                Err(TaskException::CommandLineExpansion(
+                    "bad command line".to_owned(),
+                ))
+            })],
+        );
+        match result {
+            Err(ActionGraphDumpError::CommandLineExpansion(m)) => assert_eq!(m, "bad command line"),
+            other => panic!("expected the CommandLineExpansionException, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn blaze_only_skyframe_state_io_exception_keeps_its_errno() {
+        let (_sink, h) = text_handler();
+        let result = run_skyframe_state_tasks(
+            &h,
+            4,
+            vec![task(|| {
+                Err(TaskException::Io(Arc::new(
+                    std::io::Error::from_raw_os_error(libc::EPIPE),
+                )))
+            })],
+        );
+        match result {
+            Err(ActionGraphDumpError::Io(e)) => assert_eq!(e.raw_os_error(), Some(libc::EPIPE)),
+            other => panic!("expected the IOException, got {other:?}"),
+        }
+    }
+
+    // Not oracle-checked: no oracle record of a failing `map_each` substitution under
+    // `--skyframe_state` was made. The text is Java's (SequencedSkyframeExecutor.java:621): the
+    // root cause of a TemplateExpansionException is its EvalException, which :616-620 do not name.
+    #[test]
+    #[should_panic(expected = "IllegalStateException: Unexpected exception type: ")]
+    fn blaze_only_skyframe_state_template_expansion_exception_is_unexpected() {
+        let (_sink, h) = text_handler();
+        let _ = run_skyframe_state_tasks(
+            &h,
+            4,
+            vec![task(|| {
+                Err(TaskException::TemplateExpansion(
+                    "map_each failed".to_owned(),
+                ))
+            })],
+        );
+    }
+
+    // Review F1: with one slot the consumer holds the only worker while it waits in take; Java's
+    // queue wait goes through the pool's managed block, which starts a spare worker.
+    #[test]
+    fn blaze_only_skyframe_state_one_slot_pool_prints_the_output() {
+        let (sink, h) = text_handler();
+        let producer = h.clone();
+        let consumer_side = h.clone();
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = run_skyframe_state_tasks(
+                &consumer_side,
+                1,
+                vec![task(move || {
+                    producer.output_artifact(blaze_protos::analysis::Artifact {
+                        id: 1,
+                        ..Default::default()
+                    });
+                    Ok(())
+                })],
+            );
+            let _ = send.send(result.is_ok());
+        });
+        assert!(
+            receive
+                .recv_timeout(Duration::from_secs(120))
+                .expect("the dump did not finish: the pool hangs")
+        );
+        h.close().unwrap();
+        // Not oracle-checked: the text is written from the Java, PrintTask.java:134 with the
+        // artifact in protobuf's text format.
+        assert_eq!(
+            String::from_utf8(sink.lock().clone()).unwrap(),
+            "artifacts {\nid: 1\n}\n"
+        );
+    }
+
+    // Review N1: the product's queue at one processor holds two tasks
+    // (ActionGraphProtoOutputFormatterCallback.java:51), and one action gives more messages
+    // than that, so the task waits in put and the consumer in take, in turn, on one slot.
+    #[test]
+    fn blaze_only_skyframe_state_one_slot_pool_with_a_full_queue_prints_every_message_in_order() {
+        let sink = Arc::new(parking_lot::Mutex::new(Vec::<u8>::new()));
+        let out: OutputStream = sink.clone();
+        let h = Arc::new(StreamedConsumingOutputHandler::new(
+            OutputType::BINARY,
+            out,
+            Box::new(LinkedBlockingQueue::with_capacity(2)),
+        ));
+        let producer = h.clone();
+        let consumer_side = h.clone();
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = run_skyframe_state_tasks(
+                &consumer_side,
+                1,
+                vec![task(move || {
+                    for id in 1..=10 {
+                        producer.output_artifact(blaze_protos::analysis::Artifact {
+                            id,
+                            ..Default::default()
+                        });
+                    }
+                    Ok(())
+                })],
+            );
+            let _ = send.send(result.is_ok());
+        });
+        assert!(
+            receive
+                .recv_timeout(Duration::from_secs(120))
+                .expect("the dump did not finish: the pool hangs")
+        );
+        h.close().unwrap();
+        // Not oracle-checked: the bytes are written from Java's ProtoPrintTask.print
+        // (PrintTask.java:59-61): the tag of field 1 with wire type 2 (0x0a), the length (2),
+        // then the artifact's field 1 as a varint (0x08, id).
+        let expected: Vec<u8> = (1..=10u8).flat_map(|id| [0x0a, 0x02, 0x08, id]).collect();
+        assert_eq!(*sink.lock(), expected);
+    }
 }
 
 // Java: com/google/devtools/build/lib/buildtool/AqueryProcessor.java:257 AqueryProcessor.getFailureResult
@@ -351,32 +536,37 @@ fn get_failure_result(
 }
 
 /// Dumps the action graph of every done configured target and aspect of the graph.
-///
-/// PORT: Java's `aqueryOutputHandler instanceof AqueryConsumingOutputHandler` branch
-/// (`dumpSkyframeStateInParallel`) prints the same messages through a consumer thread; Blaze's
-/// streamed handlers print on the calling thread (see `StreamedConsumingOutputHandler`), so both
-/// branches are `dumpSkyframeState`.
 // Java: com/google/devtools/build/lib/buildtool/AqueryProcessor.java:131 AqueryProcessor.dumpActionGraph
 pub fn dump_action_graph(
     skyframe_executor: &SkyframeExecutor,
-    action_graph_dump: &mut ActionGraphDump<'_>,
+    aquery_output_handler: &AqueryOutputHandlerRef,
+    action_graph_dump: &Arc<ActionGraphDump>,
 ) -> Result<(), ActionGraphDumpError> {
-    dump_skyframe_state(skyframe_executor, action_graph_dump)
+    if let Some(aquery_consuming_output_handler) = aquery_output_handler.as_consuming() {
+        dump_skyframe_state_in_parallel(
+            skyframe_executor,
+            action_graph_dump,
+            aquery_consuming_output_handler,
+        )
+    } else {
+        dump_skyframe_state(skyframe_executor, action_graph_dump)
+    }
 }
 
-// Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:631 SequencedSkyframeExecutor.dumpSkyframeState
-fn dump_skyframe_state(
-    skyframe_executor: &SkyframeExecutor,
-    action_graph_dump: &mut ActionGraphDump<'_>,
-) -> Result<(), ActionGraphDumpError> {
+/// The keys of the done values that can be dumped (configured targets and aspects), in the
+/// order the dumps visit them.
+///
+/// PORT: java-hash-order, not reproduced. Java iterates memoizingEvaluator.getDoneValues(), the
+/// entries of the in-memory graph's ConcurrentHashMap in its table order, which depends on the
+/// table's size (every key of the graph, past commands included) and on the hashCode of every
+/// key class; Blaze's graph is hashed with RandomState. So the keys that can be dumped are
+/// visited sorted by their Java toString (their Debug form), which makes the order of the
+/// messages and their ids the same for every run of the same graph in `dump_skyframe_state`.
+/// The order and ids differ from Bazel's when several targets have actions. In
+/// `dump_skyframe_state_in_parallel` the tasks run in parallel, so the order of their messages
+/// is not fixed in Java either.
+fn dump_keys(skyframe_executor: &SkyframeExecutor) -> Vec<blaze_skyframe::SkyKey> {
     let evaluator = skyframe_executor.get_evaluator();
-    // PORT: java-hash-order, not reproduced. Java iterates memoizingEvaluator.getDoneValues(),
-    // the entries of the in-memory graph's ConcurrentHashMap in its table order, which depends
-    // on the table's size (every key of the graph, past commands included) and on the hashCode
-    // of every key class; Blaze's graph is hashed with RandomState. So the keys that can be
-    // dumped (configured targets and aspects) are visited sorted by their Java toString (their
-    // Debug form), which makes the order of the messages and their ids the same for every run
-    // of the same graph. The order and ids differ from Bazel's when several targets have actions.
     let mut keys: Vec<(String, blaze_skyframe::SkyKey)> = evaluator
         .get_all_keys_for_testing()
         .into_iter()
@@ -390,7 +580,211 @@ fn dump_skyframe_state(
         .map(|key| (format!("{key:?}"), key))
         .collect();
     keys.sort_by(|a, b| a.0.cmp(&b.0));
-    for (_, key) in keys {
+    keys.into_iter().map(|(_, key)| key).collect()
+}
+
+/// `configuredTarget.getConfiguredTarget().getLookupKey().equals(key)`, then
+/// `actionGraphDump.dumpConfiguredTarget(configuredTarget)` for a `RuleConfiguredTargetValue`.
+fn dump_rule_configured_target_value(
+    action_graph_dump: &ActionGraphDump,
+    key: &blaze_skyframe::SkyKey,
+    configured_target_value: &blaze_analysis::configured_target_value::ConfiguredTargetValue,
+) -> Result<(), ActionGraphDumpError> {
+    let configured_target = &configured_target_value.get_configured_target();
+    // Only dumps the value for non-delegating keys.
+    let lookup_key = configured_target
+        .get_lookup_key()
+        .as_any()
+        .downcast_ref::<blaze_analysis::configured_target_key::ConfiguredTargetKey>();
+    if lookup_key.is_some()
+        && lookup_key
+            == key.downcast::<blaze_analysis::configured_target_key::ConfiguredTargetKey>()
+    {
+        let actions: Vec<Arc<dyn blaze_actions::Action>> =
+            configured_target_value.get_actions().to_vec();
+        action_graph_dump.dump_configured_target(&dumped_target(configured_target), &actions)?;
+    }
+    Ok(())
+}
+
+/// `actionGraphDump.dumpAspect(aspectValue, configuredTargetValue)`; a missing base value is
+/// the `NullPointerException` of `configuredTargetValue.getConfiguredTarget()`.
+fn dump_aspect_value(
+    action_graph_dump: &ActionGraphDump,
+    aspect_value: &blaze_analysis::aspect_value::AspectValue,
+    configured_target_value: Option<
+        &blaze_analysis::configured_target_value::ConfiguredTargetValue,
+    >,
+) -> Result<(), ActionGraphDumpError> {
+    let configured_target_value = configured_target_value
+        .expect("NullPointerException: the base configured target of an aspect");
+    let actions: Vec<Arc<dyn blaze_actions::Action>> = aspect_value.get_actions().to_vec();
+    action_graph_dump.dump_aspect(
+        Some(&actions),
+        &dumped_target(&configured_target_value.get_configured_target()),
+    )
+}
+
+/// `(ConfiguredTargetValue) memoizingEvaluator.getExistingValue(aspectKey
+/// .getBaseConfiguredTargetKey())`: `None` for a missing value.
+fn get_base_configured_target_value(
+    skyframe_executor: &SkyframeExecutor,
+    aspect_key: &blaze_analysis::aspect_key_creator::AspectKey,
+) -> Option<blaze_skyframe::SkyValue> {
+    let value =
+        skyframe_executor
+            .get_evaluator()
+            .get_existing_value(&blaze_skyframe::SkyKey::new(
+                aspect_key.get_base_configured_target_key().clone(),
+            ))?;
+    // The cast.
+    value
+        .downcast_ref::<blaze_analysis::configured_target_value::ConfiguredTargetValue>()
+        .expect("ClassCastException: ConfiguredTargetValue");
+    Some(value)
+}
+
+fn as_configured_target_value(
+    value: &blaze_skyframe::SkyValue,
+) -> &blaze_analysis::configured_target_value::ConfiguredTargetValue {
+    value
+        .downcast_ref::<blaze_analysis::configured_target_value::ConfiguredTargetValue>()
+        .expect("ClassCastException: ConfiguredTargetValue")
+}
+
+/// An `IOException` thrown again: the same message, and the same errno for an OS error (which
+/// `java_io_message` reads).
+fn io_exception_from_shared(e: &Arc<std::io::Error>) -> std::io::Error {
+    match e.raw_os_error() {
+        Some(errno) => std::io::Error::from_raw_os_error(errno),
+        None => std::io::Error::new(e.kind(), e.clone()),
+    }
+}
+
+// Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:564 SequencedSkyframeExecutor.dumpSkyframeStateInParallel
+fn dump_skyframe_state_in_parallel(
+    skyframe_executor: &SkyframeExecutor,
+    action_graph_dump: &Arc<ActionGraphDump>,
+    aquery_consuming_output_handler: &StreamedConsumingOutputHandler,
+) -> Result<(), ActionGraphDumpError> {
+    let mut tasks: Vec<
+        blaze_util::concurrent::fork_join_pool::Callable<Result<(), TaskException>>,
+    > = Vec::new();
+    let evaluator = skyframe_executor.get_evaluator();
+    for key in dump_keys(skyframe_executor) {
+        let Some(sky_value) = evaluator.get_existing_value(&key) else {
+            // The skyValue may be null in case analysis of the previous build failed.
+            continue;
+        };
+        let is_rule_configured_target_value = sky_value
+            .downcast_ref::<blaze_analysis::configured_target_value::ConfiguredTargetValue>()
+            .is_some_and(|v| matches!(v.get_configured_target(), ConfiguredTarget::Rule(_)));
+        if is_rule_configured_target_value {
+            let action_graph_dump = action_graph_dump.clone();
+            tasks.push(Box::new(move || {
+                dump_rule_configured_target_value(
+                    &action_graph_dump,
+                    &key,
+                    as_configured_target_value(&sky_value),
+                )
+                .map_err(TaskException::from)
+            }));
+        } else if let Some(aspect_key) =
+            key.downcast::<blaze_analysis::aspect_key_creator::AspectKey>()
+        {
+            // AspectValue aspectValue = (AspectValue) skyValue;
+            sky_value
+                .downcast_ref::<blaze_analysis::aspect_value::AspectValue>()
+                .expect("ClassCastException: AspectValue");
+            let configured_target_value =
+                get_base_configured_target_value(skyframe_executor, aspect_key);
+            let action_graph_dump = action_graph_dump.clone();
+            tasks.push(Box::new(move || {
+                let aspect_value = sky_value
+                    .downcast_ref::<blaze_analysis::aspect_value::AspectValue>()
+                    .expect("ClassCastException: AspectValue");
+                dump_aspect_value(
+                    &action_graph_dump,
+                    aspect_value,
+                    configured_target_value
+                        .as_ref()
+                        .map(as_configured_target_value),
+                )
+                .map_err(TaskException::from)
+            }));
+        }
+    }
+    run_skyframe_state_tasks(
+        aquery_consuming_output_handler,
+        blaze_optdefs::common::local_host_capacity::available_processors() as usize,
+        tasks,
+    )
+}
+
+/// `dumpSkyframeStateInParallel` from the pool on (SequencedSkyframeExecutor.java:601-627): the
+/// pool "action-graph-dump" of `parallelism` slots (Java passes `availableProcessors()`), the tasks
+/// through the consumer, the catch block's mapping of what they threw, and the outer catch of
+/// an `InterruptedException`, which sets the thread's interrupt flag and returns normally
+/// (:625-626).
+fn run_skyframe_state_tasks(
+    aquery_consuming_output_handler: &StreamedConsumingOutputHandler,
+    parallelism: usize,
+    tasks: Vec<blaze_util::concurrent::fork_join_pool::Callable<Result<(), TaskException>>>,
+) -> Result<(), ActionGraphDumpError> {
+    let executor = blaze_util::concurrent::named_fork_join_pool::new_named_pool(
+        "action-graph-dump",
+        parallelism,
+    );
+    let _finally = ShutdownOnDrop(executor.clone());
+    let interrupted = || {
+        blaze_util::thread_interrupt::ThreadInterrupt::current().interrupt();
+        Ok(())
+    };
+    let failure =
+        match run_tasks_with_consumer(&executor, aquery_consuming_output_handler, move || tasks) {
+            Ok(None) => return Ok(()),
+            Ok(Some(failure)) => failure,
+            Err(_) => return interrupted(),
+        };
+    // catch (ExecutionException e): stopConsumer(true) at SequencedSkyframeExecutor.java:614.
+    if aquery_consuming_output_handler
+        .stop_consumer(/* discard_remaining_tasks= */ true)
+        .is_err()
+    {
+        return interrupted();
+    }
+    // Throwables.getRootCause(e) (SequencedSkyframeExecutor.java:615); a
+    // TemplateExpansionException cannot be the root cause, so throwIfInstanceOf(cause,
+    // TemplateExpansionException.class) (:617) never throws (see get_root_cause).
+    let cause = get_root_cause(failure);
+    // SequencedSkyframeExecutor.java:616: throwIfInstanceOf(cause, CommandLineExpansionException.class).
+    if let RootCause::CommandLineExpansion(message) = &cause {
+        return Err(ActionGraphDumpError::CommandLineExpansion(message.clone()));
+    }
+    // SequencedSkyframeExecutor.java:618: throwIfInstanceOf(cause, IOException.class).
+    if let RootCause::Io(e) = &cause {
+        return Err(ActionGraphDumpError::Io(io_exception_from_shared(e)));
+    }
+    // SequencedSkyframeExecutor.java:619: throwIfInstanceOf(cause, InterruptedException.class),
+    // caught by the outer catch.
+    if let RootCause::Interrupted = &cause {
+        return interrupted();
+    }
+    // SequencedSkyframeExecutor.java:620: throwIfUnchecked(cause).
+    if let RootCause::Unchecked(c) = cause {
+        throw_unchecked(c);
+    }
+    // SequencedSkyframeExecutor.java:621.
+    panic!("IllegalStateException: Unexpected exception type: ")
+}
+
+// Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:631 SequencedSkyframeExecutor.dumpSkyframeState
+fn dump_skyframe_state(
+    skyframe_executor: &SkyframeExecutor,
+    action_graph_dump: &ActionGraphDump,
+) -> Result<(), ActionGraphDumpError> {
+    let evaluator = skyframe_executor.get_evaluator();
+    for key in dump_keys(skyframe_executor) {
         let Some(sky_value) = evaluator.get_existing_value(&key) else {
             // The skyValue may be null in case analysis of the previous build failed.
             continue;
@@ -399,44 +793,28 @@ fn dump_skyframe_state(
             sky_value
                 .downcast_ref::<blaze_analysis::configured_target_value::ConfiguredTargetValue>()
         {
-            let configured_target = &configured_target_value.get_configured_target();
             // RuleConfiguredTargetValue
-            if !matches!(configured_target, ConfiguredTarget::Rule(_)) {
+            if !matches!(
+                configured_target_value.get_configured_target(),
+                ConfiguredTarget::Rule(_)
+            ) {
                 continue;
             }
-            // Only dumps the value for non-delegating keys.
-            let lookup_key = configured_target
-                .get_lookup_key()
-                .as_any()
-                .downcast_ref::<blaze_analysis::configured_target_key::ConfiguredTargetKey>(
-            );
-            if lookup_key.is_some()
-                && lookup_key
-                    == key.downcast::<blaze_analysis::configured_target_key::ConfiguredTargetKey>()
-            {
-                let actions: Vec<Arc<dyn blaze_actions::Action>> =
-                    configured_target_value.get_actions().to_vec();
-                action_graph_dump
-                    .dump_configured_target(&dumped_target(configured_target), &actions)?;
-            }
+            dump_rule_configured_target_value(action_graph_dump, &key, configured_target_value)?;
         } else if let Some(aspect_key) =
             key.downcast::<blaze_analysis::aspect_key_creator::AspectKey>()
         {
             let aspect_value = sky_value
                 .downcast_ref::<blaze_analysis::aspect_value::AspectValue>()
                 .expect("ClassCastException: AspectValue");
-            let configured_target_value = evaluator
-                .get_existing_value(&blaze_skyframe::SkyKey::new(
-                    aspect_key.get_base_configured_target_key().clone(),
-                ))
-                .expect("NullPointerException: the base configured target of an aspect");
-            let configured_target_value = configured_target_value
-                .downcast_ref::<blaze_analysis::configured_target_value::ConfiguredTargetValue>()
-                .expect("ClassCastException: ConfiguredTargetValue");
-            let actions: Vec<Arc<dyn blaze_actions::Action>> = aspect_value.get_actions().to_vec();
-            action_graph_dump.dump_aspect(
-                Some(&actions),
-                &dumped_target(&configured_target_value.get_configured_target()),
+            let configured_target_value =
+                get_base_configured_target_value(skyframe_executor, aspect_key);
+            dump_aspect_value(
+                action_graph_dump,
+                aspect_value,
+                configured_target_value
+                    .as_ref()
+                    .map(as_configured_target_value),
             )?;
         }
     }
@@ -524,7 +902,7 @@ impl blaze_sky_top::build_tool::AqueryDumpAfterBuild for DumpSkyframeStateAfterB
         // initOutputStream(streamingContext, localOutputFilePath): the upload's stream, or the
         // file's.
         // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:844 BuildTool.initOutputStream
-        let output_stream: Box<dyn std::io::Write> =
+        let output_stream: Box<dyn std::io::Write + Send> =
             match (streaming_context, &local_output_file_path) {
                 (Some(context), _) => context.output_stream,
                 (None, Some(local_output_file_path)) => {
@@ -551,7 +929,7 @@ impl blaze_sky_top::build_tool::AqueryDumpAfterBuild for DumpSkyframeStateAfterB
                 }
                 (None, None) => unreachable!("no streaming context means a local file"),
             };
-        let output: OutputStream = std::rc::Rc::new(std::cell::RefCell::new(
+        let output: OutputStream = std::sync::Arc::new(parking_lot::Mutex::new(
             std::io::BufWriter::new(output_stream),
         ));
         let output_type =
@@ -562,14 +940,14 @@ impl blaze_sky_top::build_tool::AqueryDumpAfterBuild for DumpSkyframeStateAfterB
                 Err(_) => {
                     // catch (InvalidAqueryOutputFormatException e); try-with-resources closes
                     // the output stream it opened.
-                    let _ = output.borrow_mut().flush();
+                    let _ = output.lock().flush();
                     return Err(
                         "--skyframe_state must be used with --output=proto|streamed_proto|textproto|jsonproto."
                             .to_owned(),
                     );
                 }
             };
-        let mut aquery_output_handler =
+        let aquery_output_handler =
             crate::aquery::action_graph_proto_output_formatter_callback::construct_aquery_output_handler(
                 output_type,
                 output.clone(),
@@ -577,21 +955,25 @@ impl blaze_sky_top::build_tool::AqueryDumpAfterBuild for DumpSkyframeStateAfterB
         let result = (|| -> Result<(), ActionGraphDumpError> {
             // These options are fixed for simplicity. We'll add more configurability if the need
             // arises.
-            let mut action_graph_dump = ActionGraphDump::new(
+            let action_graph_dump = Arc::new(ActionGraphDump::new(
                 /* include_action_cmd_line= */ false,
                 /* include_artifacts= */ true,
                 /* include_pruned_inputs= */ true,
                 /* action_filters= */ None,
                 /* include_param_files= */ false,
                 /* include_file_write_contents= */ false,
-                &mut *aquery_output_handler,
-            );
-            dump_action_graph(skyframe_executor, &mut action_graph_dump)?;
+                aquery_output_handler.as_output_handler(),
+            ));
+            dump_action_graph(
+                skyframe_executor,
+                &aquery_output_handler,
+                &action_graph_dump,
+            )?;
             drop(action_graph_dump);
             aquery_output_handler.close()?;
             Ok(())
         })();
-        let flushed = output.borrow_mut().flush();
+        let flushed = output.lock().flush();
         // catch (CommandLineExpansionException | IOException | TemplateExpansionException e)
         // { throw new PostExecutionDumpException(e); }: the message is the cause's toString().
         // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:577 BuildTool.buildTargets

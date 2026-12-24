@@ -494,6 +494,8 @@ impl Path {
         self.file_system.get_digest(&self.path_fragment)
     }
 
+    // PORT: skipped (dead-at-pin): its only caller is its own recursion (Path.java:806): Path.getDirectoryDigest
+
     /// Opens for reading.
     // Java: com/google/devtools/build/lib/vfs/Path.java:846 Path.getInputStream
     pub fn get_input_stream(&self) -> io::Result<Box<dyn Read + Send>> {

@@ -208,7 +208,7 @@ pub fn action_completed(path: &PathFragment) -> BuildEventId {
     action_completed_with(path, None, None)
 }
 
-// Java: com/google/devtools/build/lib/buildeventstream/BuildEventIdUtil.java:213 BuildEventIdUtil.actionCompleted
+// Java: com/google/devtools/build/lib/buildeventstream/BuildEventIdUtil.java:217 BuildEventIdUtil.actionCompleted
 pub fn action_completed_with(
     path: &PathFragment,
     label: Option<&Label>,

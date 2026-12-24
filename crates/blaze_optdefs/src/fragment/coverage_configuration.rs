@@ -1,4 +1,4 @@
-//! The options of `analysis/test/CoverageConfiguration.java` (`CoverageConfiguration.CoverageOptions`). The fragment itself is not ported here.
+//! The options of `analysis/test/CoverageConfiguration.java` (`CoverageConfiguration.CoverageOptions`). The fragment is in blaze_build_config `fragments/coverage_configuration.rs`.
 
 use super::converters::LabelConverter;
 use blaze_cmdline::Label;

@@ -66,6 +66,32 @@ fn cc_info_get(
     })
 }
 
+/// Blaze only: `getConfiguredTargetAndData` of an alias (and of an alias of an alias) carries
+/// the actual target, as `ConfiguredTargetAndDataProducer.constructResult` takes the target of
+/// `configuredTarget.getLabel()` (ConfiguredTargetAndDataProducer.java:220), which an
+/// `AliasConfiguredTarget` answers with the actual's label (AliasConfiguredTarget.java:177);
+/// the configured target keeps the alias's label as its original label
+/// (AliasConfiguredTarget.java:236).
+#[test]
+fn blaze_only_configured_target_and_data_of_an_alias_has_the_actual_target() {
+    let mut t = BuildViewTestCase::new();
+    t.scratch.file(
+        "a/BUILD",
+        &["filegroup(name = \"a\")\n\nalias(\n    name = \"b\",\n    actual = \"a\",\n)\n\nalias(\n    name = \"c\",\n    actual = \"b\",\n)\n"],
+    );
+    for alias in ["//a:b", "//a:c"] {
+        let ctad = t.get_configured_target_and_data(alias).expect(alias);
+        assert_eq!(ctad.get_target_label().to_string(), "//a:a");
+        assert_eq!(ctad.get_target().get_target_kind(), "filegroup rule");
+        assert_eq!(
+            ctad.get_configured_target()
+                .get_original_label()
+                .to_string(),
+            alias
+        );
+    }
+}
+
 // Java: AliasTest.aliasToInputFile
 #[test]
 fn alias_to_input_file() {

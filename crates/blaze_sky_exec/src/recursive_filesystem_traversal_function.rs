@@ -934,7 +934,9 @@ impl RecursiveFilesystemTraversalFunction {
             .get_root_part()
             .as_path()
             .cloned()
-            .expect("UnsupportedOperationException: absolute root");
+            // Root.asPath() of an absolute root is null (Root.java:219-221); Java's
+            // rootPath.startsWith below (RecursiveFilesystemTraversalFunction.java:561) throws.
+            .expect("NullPointerException");
         // The roots of external repositories are always children of the external directory,
         // even if those are symlinks to other locations (e.g. in the case of a
         // local_repository), so all other roots are part of the main repository.

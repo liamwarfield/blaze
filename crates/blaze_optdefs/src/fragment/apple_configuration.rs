@@ -3,6 +3,7 @@
 
 blaze_options::option_enum! {
     #[starlark_value]
+    #[java_class = "com.google.devtools.build.lib.rules.apple.AppleConfiguration$ConfigurationDistinguisher"]
     // Java: com/google/devtools/build/lib/rules/apple/AppleConfiguration.java:370 AppleConfiguration.ConfigurationDistinguisher
     /// Value used to avoid multiple configurations from conflicting. No two instances of this
     /// transition may exist with the same value in a single Bazel invocation.

@@ -4,6 +4,7 @@ use blaze_options::{enum_converter, option_enum, options};
 
 // Java: com/google/devtools/build/lib/profiler/CommandProfilerModule.java:41 CommandProfilerModule.ProfileType
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.profiler.CommandProfilerModule$ProfileType"]
     /// The type of profile to capture.
     pub enum ProfileType { CPU = "cpu", WALL = "wall", ALLOC = "alloc", LOCK = "lock" }
 }

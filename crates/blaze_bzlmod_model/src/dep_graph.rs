@@ -336,6 +336,7 @@ impl BazelDepGraphFunction {
             &extension_unique_names,
             &canonical_repo_name_lookup,
         );
+        // PORT: skipped (rust-idiom): the AutoValue factory is this struct literal (one canonical name per module key, so ImmutableBiMap.copyOf cannot fail): BazelDepGraphValue.create
         Ok(BazelDepGraphValue {
             dep_graph: dep_graph.clone(),
             abridged_modules: dep_graph.values().map(AbridgedModule::from).collect(),

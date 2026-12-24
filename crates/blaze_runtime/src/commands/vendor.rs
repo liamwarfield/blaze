@@ -41,6 +41,7 @@ use crate::commands::target_patterns_helper;
 use crate::options_result::OptionsParsingResult;
 
 /// Fetches external repositories into a specified directory.
+// PORT: skipped (rust-idiom): a private copy of the fetch command's helper with the same body; vendor uses fetch.rs's create_failed_blaze_command_result: VendorCommand.createFailedBlazeCommandResult
 // Java: com/google/devtools/build/lib/bazel/commands/VendorCommand.java:110 VendorCommand
 pub struct VendorCommand;
 

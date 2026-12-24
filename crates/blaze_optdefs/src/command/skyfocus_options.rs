@@ -115,6 +115,7 @@ mod generated_tests {
 
 // Java: com/google/devtools/build/lib/skyframe/SkyfocusOptions.java:71 SkyfocusOptions.SkyfocusDumpOption
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.skyframe.SkyfocusOptions$SkyfocusDumpOption"]
     /// Options to dump the state of the Skyframe graph before/after Skyfocus.
     pub enum SkyfocusDumpOption { NONE, COUNT, VERBOSE }
 }
@@ -124,6 +125,7 @@ enum_converter!(pub SkyfocusDumpEnumConverter, SkyfocusDumpOption, "Skyframe Dum
 
 // Java: com/google/devtools/build/lib/skyframe/SkyfocusOptions.java:115 SkyfocusOptions.FrontierViolationCheck
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.skyframe.SkyfocusOptions$FrontierViolationCheck"]
     /// Strategies for handing the "sad path" in Skyfocus and analysis caching, where it needs to
     /// handle changes outside of the active directories. This usually requires some reanalysis
     /// to rebuild the dropped Skyframe nodes.

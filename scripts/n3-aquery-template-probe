@@ -1,0 +1,117 @@
+#!/bin/bash
+# Usage: scripts/n3-aquery-template-probe run
+#        scripts/n3-aquery-template-probe help
+#
+# Oracle side only. Records what Bazel 9.3.2's aquery prints when it dumps a template expansion
+# action whose template file cannot be read, with --include_file_write_contents (the action's
+# contents are computed, so the template is read): once for a template of mode 000, once for a
+# template that does not exist (the review item N3 of the patch owner (debugger-fix); F2's test
+# blaze_only_aquery_dump_of_unreadable_template_fails_with_its_io_exception).
+# The package n3/ holds one Starlark rule whose action is ctx.actions.expand_template with the
+# substitution %K% -> v, and two targets: `unreadable` (template unreadable.txt, written as
+# "a %K% b" and then set to mode 000 for the commands) and `missing` (template missing.txt,
+# never written).
+#
+# Workspace and output root, shared with the other probes of this owner, reused across runs:
+#   ~/.cache/blaze/work/debugger-fix/probe/ws   (this tool writes only the package n3/)
+#   ~/.cache/blaze/work/debugger-fix/probe/out  (--output_user_root)
+# Commands, in one systemd-run --user job (MemoryMax=12G, MemorySwapMax=0):
+#   aquery --include_file_write_contents --output=jsonproto //n3:unreadable
+#   aquery --include_file_write_contents --output=text //n3:unreadable
+#   aquery --include_file_write_contents --output=jsonproto //n3:missing
+#   aquery --include_file_write_contents --output=text //n3:missing
+# then `shutdown`; afterwards unreadable.txt goes back to mode 600. Startup option
+# --max_idle_secs=60; --jobs=4 and the shared repository cache. Refuses to run while a root-*
+# user unit is active or while another server of this output root runs.
+# Writes ~/.cache/blaze/work/debugger-fix/probe/n3-record.txt (each command's exit code,
+# stderr and stdout, and the BUILD and .bzl texts) and prints its sha256.
+set -euo pipefail
+case "${1:-help}" in
+  help|-h|--help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  run) ;;
+  *) echo "n3-aquery-template-probe: unknown command $1; see help" >&2; exit 2 ;;
+esac
+oracle=$HOME/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64
+active=$(systemctl --user list-units --state=active --plain --no-legend 'root-*' | awk '{print $1}')
+if [ -n "$active" ]; then echo "root unit(s) active: $active; try again later" >&2; exit 2; fi
+dir=$HOME/.cache/blaze/work/debugger-fix/probe
+ws=$dir/ws
+pkg=$ws/n3
+mkdir -p "$pkg" "$dir/out"
+if pgrep -u "$(id -u)" -f -- "--output_user_root=$dir/out" > /dev/null; then
+  echo "a server of $dir/out is still running; shut it down first" >&2; exit 2
+fi
+: > "$ws/MODULE.bazel"
+: > "$ws/.bazelrc"
+cat > "$pkg/defs.bzl" <<'EOF'
+def _impl(ctx):
+    out = ctx.actions.declare_file(ctx.label.name + ".out")
+    ctx.actions.expand_template(
+        template = ctx.file.template,
+        output = out,
+        substitutions = {"%K%": "v"},
+    )
+    return [DefaultInfo(files = depset([out]))]
+
+tpl = rule(
+    implementation = _impl,
+    attrs = {"template": attr.label(allow_single_file = True)},
+)
+EOF
+cat > "$pkg/BUILD" <<'EOF'
+load(":defs.bzl", "tpl")
+
+tpl(
+    name = "unreadable",
+    template = "unreadable.txt",
+)
+
+tpl(
+    name = "missing",
+    template = "missing.txt",
+)
+EOF
+if [ -e "$pkg/unreadable.txt" ]; then chmod 600 "$pkg/unreadable.txt"; fi
+printf 'a %%K%% b\n' > "$pkg/unreadable.txt"
+if [ -e "$pkg/missing.txt" ]; then echo "$pkg/missing.txt exists; it must not" >&2; exit 2; fi
+cases=(unreadable.jsonproto unreadable.text missing.jsonproto missing.text)
+for c in "${cases[@]}"; do for e in stdout stderr rc; do : > "$dir/n3.$c.$e"; done; done
+: > "$dir/n3-shutdown.log"
+runner=$dir/n3-runner.sh
+{
+  echo '#!/bin/bash'
+  echo '# Made by scripts/n3-aquery-template-probe.'
+  printf 'cd %q\n' "$ws"
+  printf 'b=%q\n' "$oracle"
+  printf 's=(--max_idle_secs=60 %q)\n' "--output_user_root=$dir/out"
+  printf 'c=(--jobs=4 %q --include_file_write_contents)\n' "--repository_cache=$HOME/.cache/blaze/repo-cache"
+  printf 'd=%q\n' "$dir"
+  for t in unreadable missing; do
+    for o in jsonproto text; do
+      echo "\"\$b\" \"\${s[@]}\" aquery \"\${c[@]}\" --output=$o //n3:$t > \"\$d/n3.$t.$o.stdout\" 2> \"\$d/n3.$t.$o.stderr\"; echo \$? > \"\$d/n3.$t.$o.rc\""
+    done
+  done
+  echo '"$b" "${s[@]}" shutdown > "$d/n3-shutdown.log" 2>&1'
+} > "$runner"
+chmod 000 "$pkg/unreadable.txt"
+set +e
+systemd-run --user --collect --wait -q -p MemoryMax=12G -p MemorySwapMax=0 \
+  --setenv=HOME="$HOME" --setenv=PATH="$PATH" --working-directory="$ws" \
+  bash "$runner"
+set -e
+chmod 600 "$pkg/unreadable.txt"
+record=$dir/n3-record.txt
+{
+  echo "== n3-aquery-template-probe, oracle $(basename "$oracle")"
+  for c in "${cases[@]}"; do
+    echo "== $c rc=$(cat "$dir/n3.$c.rc")"
+    echo "== $c stderr"; cat "$dir/n3.$c.stderr"
+    echo "== $c stdout"; cat "$dir/n3.$c.stdout"
+  done
+  echo "== n3/BUILD"; cat "$pkg/BUILD"
+  echo "== n3/defs.bzl"; cat "$pkg/defs.bzl"
+} > "$record.tmp"
+[ -s "$record.tmp" ] && mv "$record.tmp" "$record"
+grep -n -i "error\|exception\|denied\|no such file\|== .* rc=" "$record" | head -40
+echo "== shutdown: $(tr '\n' ' ' < "$dir/n3-shutdown.log")"
+sha256sum "$record"

@@ -490,6 +490,7 @@ impl GrpcServerImpl {
         // transport says IPv6 is not preferred (a Netty bug workaround); without Netty, a system
         // without IPv6 fails the bind below the same way. The macOS retries are skipped (macOS
         // only).
+        // PORT: skipped (rust-idiom): on Linux maxRetries is 1, so the retry loop is the one bind_and_start below: GrpcServerImpl.bindIpv6WithRetries
         // new InetSocketAddress("[::1]", port) throws for a port outside 0..=65535.
         let port = u16::try_from(self.port).unwrap_or_else(|_| {
             panic!("IllegalArgumentException: port out of range:{}", self.port)

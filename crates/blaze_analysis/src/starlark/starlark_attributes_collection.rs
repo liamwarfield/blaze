@@ -1141,6 +1141,29 @@ impl<'v> StarlarkValue<'v> for StarlarkAttributesCollectionValue<'v> {
     fn collect_repr(&self, collector: &mut String) {
         collector.push_str(&self.to_string());
     }
+
+    /// `isImmutable()` is the (aspect's) rule context's: a live `ctx.rule` is hashable (by
+    /// identity, `Object.hashCode`) and a depset element only while a subrule has locked the
+    /// context.
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkAttributesCollection.java:170 StarlarkAttributesCollection.isImmutable
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:586 StarlarkRuleContext.isImmutable
+    // Java: net/starlark/java/eval/StarlarkValue.java:104 StarlarkValue.checkHashable
+    fn write_hash(&self, hasher: &mut starlark_map::StarlarkHasher) -> starlark::Result<()> {
+        use std::hash::Hash;
+        if !self.context.is_immutable() {
+            return Err(starlark::Error::new_other(anyhow::anyhow!(
+                "unhashable type: 'rule_attributes'"
+            )));
+        }
+        (self as *const Self as usize).hash(hasher);
+        Ok(())
+    }
+
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        if self.context.is_immutable() {
+            demand.provide_value(blaze_starlark::structs::DeeplyImmutable);
+        }
+    }
 }
 
 #[starlark_value(type = "rule_attributes")]
@@ -1154,6 +1177,16 @@ impl<'v> StarlarkValue<'v> for ClosedStarlarkAttributesCollectionValue {
 
     fn collect_repr(&self, collector: &mut String) {
         collector.push_str(&self.to_string());
+    }
+
+    /// A closed `ctx.rule` is immutable (its rule context's `ruleContext` is null): hashable by
+    /// identity (`Object.hashCode`).
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkAttributesCollection.java:170 StarlarkAttributesCollection.isImmutable
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:586 StarlarkRuleContext.isImmutable
+    fn write_hash(&self, hasher: &mut starlark_map::StarlarkHasher) -> starlark::Result<()> {
+        use std::hash::Hash;
+        (self as *const Self as usize).hash(hasher);
+        Ok(())
     }
 }
 

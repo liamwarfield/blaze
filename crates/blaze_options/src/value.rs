@@ -299,6 +299,7 @@ pub trait FieldType: Sized + Clone + fmt::Debug + Send + Sync + 'static {
     const JAVA_TYPE_NAME: &'static str;
 
     /// `Converters.DEFAULT_CONVERTERS.get(getFieldSingularType())`.
+    // PORT: skipped (rust-idiom): the element type of a List<T> field is the option's static scalar type: FieldOptionDefinition.getFieldSingularType
     fn default_converter() -> Option<Arc<dyn Converter>> {
         None
     }

@@ -276,8 +276,11 @@ impl<'a> TopLevelConstraintSemantics<'a> {
         let Some(build_configuration_value) = build_configuration_value else {
             return Ok(Some(EnvironmentCompatibility::compatible()));
         };
-        let core_options = crate::rule::config_util::core_options(build_configuration_value);
-        if !core_options.enforce_constraints || core_options.target_environments.is_empty() {
+        if !crate::rule::config_util::enforce_constraints(build_configuration_value)
+            || build_configuration_value
+                .get_target_environments()
+                .is_empty()
+        {
             return Ok(Some(EnvironmentCompatibility::compatible()));
         }
 
@@ -301,8 +304,8 @@ impl<'a> TopLevelConstraintSemantics<'a> {
         }
 
         // Check explicitly expected environments.
-        let target_environments: Vec<Label> = core_options
-            .target_environments
+        let target_environments: Vec<Label> = build_configuration_value
+            .get_target_environments()
             .iter()
             .map(|l| l.get().clone())
             .collect();

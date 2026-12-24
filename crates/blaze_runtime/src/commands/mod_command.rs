@@ -41,7 +41,7 @@ use blaze_util::string_encoding::internal_to_unicode;
 use crate::command::{BlazeCommand, BlazeCommandResult, CommandAnnotation};
 use crate::command_environment::CommandEnvironment;
 use crate::command_registry::MOD_COMMAND;
-use crate::commands::query::{AfterCommand, create_skyframe_executor, reporter};
+use crate::commands::query::{AfterCommand, create_skyframe_executor_for_own_sync, reporter};
 use crate::exit_code::DetailedExitCode;
 use crate::options_result::OptionsParsingResult;
 
@@ -102,8 +102,11 @@ fn mod_exec_internal(
 
     // env.syncPackageLoading(options)
     // Java: com/google/devtools/build/lib/bazel/commands/ModCommand.java:282 ModCommand.execInternal
-    crate::commands::query::prepare_package_loading();
-    let skyframe_executor = match create_skyframe_executor(env, None) {
+    crate::commands::query::prepare_package_loading(
+        env.get_package_locator(),
+        env.get_ui_event_handler(),
+    );
+    let skyframe_executor = match create_skyframe_executor_for_own_sync(env) {
         Ok(e) => e,
         Err(result) => return result,
     };

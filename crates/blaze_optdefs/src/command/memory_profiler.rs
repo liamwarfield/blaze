@@ -39,6 +39,7 @@ option_field_type!(
 pub struct MemoryProfileStableHeapParametersConverter;
 
 impl MemoryProfileStableHeapParametersConverter {
+    // Java: com/google/devtools/build/lib/profiler/MemoryProfiler.java:175 MemoryProfiler.MemoryProfileStableHeapParameters.Converter.convert
     pub fn convert_parameters(
         &self,
         input: &str,

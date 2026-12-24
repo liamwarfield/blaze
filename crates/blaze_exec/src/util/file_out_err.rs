@@ -19,8 +19,7 @@ pub struct FileOutErr {
     child_count: Arc<AtomicI32>,
 }
 
-// PORT: the one-file constructor `FileOutErr(Path)` (both streams one object) has no caller at
-// the pin and is not ported.
+// PORT: skipped, no caller at the pin (src/main and src/test): FileOutErr.<init>(Path)
 // PORT: skipped, OutErr's stream accessors (Rust callers use write_out, write_err): FileOutErr.getFileOutputStream, FileOutErr.getFileErrorStream
 // PORT: skipped, the abstract stream class is FileRecordingOutputStream with an optional file: FileOutErr.hadError, FileOutErr.getFile, FileOutErr.getFileUnsafe
 // PORT: skipped, the abstract stream class is FileRecordingOutputStream with an optional file: FileOutErr.getRecordedOutput, FileOutErr.clear

@@ -415,6 +415,7 @@ impl UrlRewriter {
             .any(|h| is_matching_host_name(url, h))
     }
 
+    // Java: com/google/devtools/build/lib/bazel/repository/downloader/UrlRewriter.java:243 UrlRewriter.isBlockMatched
     fn is_block_matched(&self, url: &JavaUri) -> bool {
         self.config
             .get_block_list()

@@ -20,8 +20,10 @@ use blaze_optdefs::command::common_command_options::CommonCommandOptions;
 use blaze_optdefs::misc::auth_and_tls_options::AuthAndTLSOptions;
 use blaze_optdefs::misc::local_execution_options::LocalExecutionOptions;
 use blaze_optdefs::misc::repository_options::RepositoryOptions;
+use blaze_repo_fetch::authandtls::Credentials;
 use blaze_repo_fetch::cache::local_repo_contents_cache::LocalRepoContentsCache;
 use blaze_repo_fetch::cache::repository_cache::RepositoryCache;
+use blaze_repo_fetch::downloader::download_manager::CredentialFactory;
 use blaze_repo_fetch::downloader::download_manager::DownloadManager;
 use blaze_repo_fetch::downloader::http_downloader::DelegatingDownloader;
 use blaze_repo_fetch::downloader::http_downloader::HttpDownloader;
@@ -230,6 +232,308 @@ impl std::fmt::Display for RepositorySetupError {
     }
 }
 
+/// What `BazelRepositoryModule.beforeCommand` gives the command's download manager
+/// (`setNetrcCreds`, `setUrlRewriter`, `setCredentialFactory`) and its repository functions
+/// (`setTimeoutScaling`).
+///
+/// PORT: Java's module makes them once per command and sets them on functions that live as long
+/// as the server. Blaze makes the functions with each executor a command creates (a build-phase
+/// command creates two), after the module's `beforeCommand` ran; so the runtime's module
+/// (blaze_runtime `bazel_modules.rs`, `BazelRepositoryModule::before_command`) leaves them in
+/// [`set_command_downloads`], and every executor of the command reads them
+/// ([`prepare_repository_functions_with`]).
+#[derive(Clone)]
+pub struct CommandDownloads {
+    pub timeout_scaling: f64,
+    pub netrc_creds: Option<Arc<dyn Credentials>>,
+    pub url_rewriter: UrlRewriter,
+    pub credential_factory: CredentialFactory,
+}
+
+/// The current command's [`CommandDownloads`] of each server, keyed by the server's output base
+/// (one process may hold several servers' runtimes, as the test harnesses do): set by the
+/// runtime's module once its `beforeCommand` got through the checks; removed at the start of its
+/// `beforeCommand` and at the end of its `afterCommand`, so that no command reads what another
+/// command's `beforeCommand` made.
+static COMMAND_DOWNLOADS: parking_lot::Mutex<std::collections::BTreeMap<String, CommandDownloads>> =
+    parking_lot::Mutex::new(std::collections::BTreeMap::new());
+
+/// Sets (with `None`: removes) the current command's [`CommandDownloads`] of the server whose
+/// output base is `output_base`.
+pub fn set_command_downloads(output_base: &Path, downloads: Option<CommandDownloads>) {
+    let key = output_base.get_path_string().to_owned();
+    let mut slots = COMMAND_DOWNLOADS.lock();
+    match downloads {
+        Some(downloads) => {
+            slots.insert(key, downloads);
+        }
+        None => {
+            slots.remove(&key);
+        }
+    }
+}
+
+/// The current command's [`CommandDownloads`] of the server whose output base is `output_base`,
+/// if the runtime's module set them.
+pub fn command_downloads(output_base: &Path) -> Option<CommandDownloads> {
+    COMMAND_DOWNLOADS
+        .lock()
+        .get(output_base.get_path_string())
+        .cloned()
+}
+
+/// The scale of the repository functions' timeouts (`--experimental_scale_timeouts`), with the
+/// warning for a factor that is not positive.
+// Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:310 BazelRepositoryModule.beforeCommand
+pub fn repository_timeout_scaling(
+    repo_options: &RepositoryOptions,
+    reporter: &dyn blaze_events::EventHandler,
+) -> f64 {
+    if repo_options.experimental_scale_timeouts > 0.0 {
+        repo_options.experimental_scale_timeouts
+    } else {
+        reporter.handle(&Event::warn(
+            "Ignoring request to scale timeouts for repositories by a non-positive factor",
+        ));
+        1.0
+    }
+}
+
+/// The checks of the repo contents cache's path once `repository_cache` has its paths: both the
+/// output base and the cache's path must resolve, the output base must not be inside the cache,
+/// and the cache must not be inside the main repo (`workspace`); in that last case the repo
+/// contents cache is disabled before the exception, as Java does.
+// Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:338 BazelRepositoryModule.beforeCommand
+pub fn check_repo_contents_cache_path(
+    repository_cache: &mut RepositoryCache,
+    output_base: &Path,
+    workspace: Option<&Path>,
+) -> Result<(), RepositorySetupError> {
+    let Some(repo_contents_cache_path) = repository_cache
+        .get_repo_contents_cache()
+        .get_path()
+        .cloned()
+    else {
+        return Ok(());
+    };
+    // Check that the repo contents cache directory, which is managed by a garbage collecting
+    // idle task, does not contain the output base. Since the specified output base path may be
+    // a symlink, we resolve it fully. Intermediate symlinks do not have to be checked as the
+    // garbage collector ignores symlinks. We also resolve the repo contents cache directory,
+    // where intermediate symlinks also don't matter since deletion only occurs under the fully
+    // resolved path.
+    let resolved_output_base = match output_base.resolve_symbolic_links() {
+        Ok(p) => p,
+        // Will be created later.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => output_base.clone(),
+        Err(e) => {
+            return Err(RepositorySetupError::new(
+                format!("could not resolve output base: {}", io_message(e)),
+                "BAD_REPO_CONTENTS_CACHE",
+            ));
+        }
+    };
+    let resolved_repo_contents_cache = match repo_contents_cache_path.resolve_symbolic_links() {
+        Ok(p) => p,
+        // Will be created later.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => repo_contents_cache_path.clone(),
+        Err(e) => {
+            return Err(RepositorySetupError::new(
+                format!(
+                    "could not resolve repo contents cache path: {}",
+                    io_message(e)
+                ),
+                "BAD_REPO_CONTENTS_CACHE",
+            ));
+        }
+    };
+    if resolved_output_base.starts_with(&resolved_repo_contents_cache) {
+        // This is dangerous as the repo contents cache GC may delete files in the output base.
+        return Err(RepositorySetupError::new(
+            format!(
+                "The output base [{}] is inside the repo contents cache [{}]. This can cause \
+                 spurious failures. Disable the repo contents cache with \
+                 `--repo_contents_cache=`, or specify `--repo_contents_cache=<path that doesn't \
+                 contain the output base>`.\n",
+                resolved_output_base.get_path_string(),
+                resolved_repo_contents_cache.get_path_string()
+            ),
+            "BAD_REPO_CONTENTS_CACHE",
+        ));
+    }
+    if let Some(workspace) = workspace
+        && repo_contents_cache_path.starts_with(workspace)
+    {
+        // Having the repo contents cache inside the main repo is very dangerous. During the
+        // lifetime of a Bazel invocation, we treat files inside the main repo as immutable. This
+        // can cause mysterious failures if we write files inside the main repo during the
+        // invocation, as is often the case with the repo contents cache.
+        // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:392 BazelRepositoryModule.beforeCommand
+        repository_cache
+            .get_repo_contents_cache_mut()
+            .set_path(None);
+        return Err(RepositorySetupError::new(
+            format!(
+                "The repo contents cache [{}] is inside the main repo [{}]. This can cause \
+                 spurious failures. Disable the repo contents cache with \
+                 `--repo_contents_cache=`, or specify `--repo_contents_cache=<path outside the \
+                 main repo>`.\n",
+                repo_contents_cache_path.get_path_string(),
+                workspace.get_path_string()
+            ),
+            "BAD_REPO_CONTENTS_CACHE",
+        ));
+    }
+    Ok(())
+}
+
+/// How [`prepare_command_downloads`] failed.
+pub enum CommandDownloadsError {
+    /// The `AbruptExitException` that `beforeCommand` throws (an unusable downloader config).
+    Thrown(RepositorySetupError),
+    /// The credential helpers could not be set up. The error event is reported already; Java
+    /// hands the exception to `env.getBlazeModuleEnvironment().exit(...)` and returns.
+    CredentialHelper(RepositorySetupError),
+}
+
+/// The netrc credentials, the URL rewriter of `--downloader_config` and the credential helpers'
+/// factory of the command's download manager; `timeout_scaling` (from
+/// [`repository_timeout_scaling`], which comes first in `beforeCommand`) is carried along.
+/// `working_directory` is the netrc file's base (`env.getDirectories().getWorkingDirectory()`).
+// Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:421 BazelRepositoryModule.beforeCommand
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_command_downloads(
+    repo_options: &RepositoryOptions,
+    auth_and_tls_options: &AuthAndTLSOptions,
+    client_env: &IndexMap<String, String>,
+    workspace: Option<&Path>,
+    working_directory: Option<&Path>,
+    install_base: &Path,
+    fs: &FileSystemRef,
+    reporter: Arc<dyn blaze_events::EventHandler>,
+    timeout_scaling: f64,
+) -> Result<CommandDownloads, CommandDownloadsError> {
+    // The client environment holds internal strings, as in Java.
+    let client_env_map: std::collections::HashMap<String, String> = client_env
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let netrc_creds =
+        match UrlRewriter::new_credentials_from_netrc(&client_env_map, working_directory) {
+            Ok(netrc_creds) => netrc_creds,
+            Err(e) => {
+                // If the credentials extraction failed, we're letting bazel try without
+                // credentials.
+                reporter.handle(&Event::warn(format!(
+                    "Error parsing the .netrc file: {}.",
+                    e.message
+                )));
+                None
+            }
+        };
+    let downloader_config = repo_options.downloader_config.as_ref().map(|p| p.get());
+    let url_rewriter = match workspace {
+        Some(workspace) => UrlRewriter::get_downloader_url_rewriter(workspace, downloader_config),
+        // Outside a workspace Java passes the null workspace on; UrlRewriter.java:91-93 returns
+        // the empty rewriter without reading it when there is no config file (the root given
+        // here is not read either), and UrlRewriter.java:104 dereferences it for a config file:
+        // the server crashes with a NullPointerException (exit 37), as the oracle record
+        // ~/.cache/blaze/work/server-5/probe-p1/oracle-p2.txt (sha256
+        // e1411bf806c85c654f70b0e91881cbb72f0bc9beefd100136af252871c9ca5df, case (b): `version
+        // --downloader_config=x.cfg` outside any workspace) shows.
+        None => match downloader_config.filter(|p| !p.is_empty()) {
+            None => UrlRewriter::get_downloader_url_rewriter(install_base, None),
+            Some(_) => panic!("NullPointerException"),
+        },
+    };
+    let url_rewriter = match url_rewriter {
+        Ok(rewriter) => rewriter,
+        Err(e) => {
+            // It's important that the build stops ASAP, because this config file may be required
+            // for security purposes, and the build must not proceed ignoring it.
+            return Err(CommandDownloadsError::Thrown(RepositorySetupError::new(
+                format!(
+                    "Failed to parse downloader config{}: {}",
+                    match &e.location {
+                        Some(location) => format!(" at {location}"),
+                        None => String::new(),
+                    },
+                    e.message
+                ),
+                "BAD_DOWNLOADER_CONFIG",
+            )));
+        }
+    };
+
+    // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:448 BazelRepositoryModule.beforeCommand
+    let credential_factory: CredentialFactory = {
+        use blaze_repo_fetch::authandtls::credentialhelper::{
+            CommandLinePathFactory, CredentialHelperCredentials, CredentialHelperEnvironment,
+            CredentialHelperProvider, credential_module,
+        };
+        let credential_helper_environment = CredentialHelperEnvironment {
+            event_reporter: reporter.clone(),
+            workspace_path: workspace.cloned(),
+            client_environment: client_env.clone(),
+            helper_execution_timeout: auth_and_tls_options.credential_helper_timeout,
+        };
+        // env.getCommandLinePathFactory(): the workspace and install base roots.
+        let path_factory = CommandLinePathFactory::create_for(
+            fs.clone(),
+            workspace.cloned(),
+            Some(install_base.clone()),
+        );
+        // GoogleAuthUtils.newCredentialHelperProvider(environment, pathFactory, helpers).
+        // Java: com/google/devtools/build/lib/authandtls/GoogleAuthUtils.java:416 GoogleAuthUtils.newCredentialHelperProvider
+        let mut builder = CredentialHelperProvider::builder();
+        let mut provider_error = None;
+        for helper in &auth_and_tls_options.credential_helpers {
+            let added = path_factory
+                .create(
+                    &credential_helper_environment.client_environment,
+                    &helper.path,
+                )
+                .and_then(|path| match &helper.scope {
+                    Some(scope) => builder.add(scope, path).map(|_| ()),
+                    None => builder.add_default(path).map(|_| ()),
+                });
+            if let Err(e) = added {
+                provider_error = Some(e);
+                break;
+            }
+        }
+        if let Some(e) = provider_error {
+            reporter.handle(&Event::error(e.get_message()));
+            return Err(CommandDownloadsError::CredentialHelper(
+                RepositorySetupError::new(
+                    "Error initializing credential helper",
+                    "CREDENTIALS_INIT_FAILURE",
+                ),
+            ));
+        }
+        let credential_helper_provider = builder.build();
+        let credential_cache = credential_module().get_credential_cache().clone();
+        Arc::new(move |headers| {
+            Arc::new(CredentialHelperCredentials::<
+                dyn blaze_repo_fetch::authandtls::Credentials,
+            >::new(
+                credential_helper_provider.clone(),
+                credential_helper_environment.clone(),
+                credential_cache.clone(),
+                Some(Arc::new(
+                    blaze_repo_fetch::authandtls::StaticCredentials::new(headers.clone()),
+                )),
+            ))
+        })
+    };
+    Ok(CommandDownloads {
+        timeout_scaling,
+        netrc_creds,
+        url_rewriter,
+        credential_factory,
+    })
+}
+
 /// `BazelRepositoryModule.DEFAULT_CACHE_LOCATION`.
 // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:138 BazelRepositoryModule.DEFAULT_CACHE_LOCATION
 const DEFAULT_CACHE_LOCATION: &str = "cache/repos/v1";
@@ -354,13 +658,12 @@ pub fn prepare_repository_functions_with(
     let retries = (repo_options.repository_downloader_retries >= 0)
         .then_some(repo_options.repository_downloader_retries);
 
-    let timeout_scaling = if repo_options.experimental_scale_timeouts > 0.0 {
-        repo_options.experimental_scale_timeouts
-    } else {
-        reporter.handle(&Event::warn(
-            "Ignoring request to scale timeouts for repositories by a non-positive factor",
-        ));
-        1.0
+    // What the runtime's module made in this command's beforeCommand (see [`CommandDownloads`]).
+    // A caller without the module (the fetch evaluator, tests) runs the same code here instead.
+    let command_downloads = command_downloads(&output_base);
+    let timeout_scaling = match &command_downloads {
+        Some(downloads) => downloads.timeout_scaling,
+        None => repository_timeout_scaling(repo_options, &**reporter),
     };
 
     // The repository cache (Java `repositoryCache.setPath(...)`): `--repository_cache` (relative
@@ -401,74 +704,15 @@ pub fn prepare_repository_functions_with(
             .get_repo_contents_cache_mut()
             .set_path(to_workspace_path(p.get(), &workspace));
     }
+    // The module made the checks in this command's beforeCommand when it left the command's
+    // downloads.
+    if command_downloads.is_none() {
+        check_repo_contents_cache_path(&mut repository_cache, &output_base, Some(&workspace))?;
+    }
     let repo_contents_cache_path = repository_cache
         .get_repo_contents_cache()
         .get_path()
         .cloned();
-    if let Some(repo_contents_cache_path) = &repo_contents_cache_path {
-        // Check that the repo contents cache directory, which is managed by a garbage collecting
-        // idle task, does not contain the output base. Since the specified output base path may be
-        // a symlink, we resolve it fully. Intermediate symlinks do not have to be checked as the
-        // garbage collector ignores symlinks. We also resolve the repo contents cache directory,
-        // where intermediate symlinks also don't matter since deletion only occurs under the fully
-        // resolved path.
-        let resolved_output_base = match output_base.resolve_symbolic_links() {
-            Ok(p) => p,
-            // Will be created later.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => output_base.clone(),
-            Err(e) => {
-                return Err(RepositorySetupError::new(
-                    format!("could not resolve output base: {}", io_message(e)),
-                    "BAD_REPO_CONTENTS_CACHE",
-                ));
-            }
-        };
-        let resolved_repo_contents_cache = match repo_contents_cache_path.resolve_symbolic_links() {
-            Ok(p) => p,
-            // Will be created later.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => repo_contents_cache_path.clone(),
-            Err(e) => {
-                return Err(RepositorySetupError::new(
-                    format!(
-                        "could not resolve repo contents cache path: {}",
-                        io_message(e)
-                    ),
-                    "BAD_REPO_CONTENTS_CACHE",
-                ));
-            }
-        };
-        if resolved_output_base.starts_with(&resolved_repo_contents_cache) {
-            // This is dangerous as the repo contents cache GC may delete files in the output base.
-            return Err(RepositorySetupError::new(
-                format!(
-                    "The output base [{}] is inside the repo contents cache [{}]. This can cause \
-                 spurious failures. Disable the repo contents cache with \
-                 `--repo_contents_cache=`, or specify `--repo_contents_cache=<path that doesn't \
-                 contain the output base>`.\n",
-                    resolved_output_base.get_path_string(),
-                    resolved_repo_contents_cache.get_path_string()
-                ),
-                "BAD_REPO_CONTENTS_CACHE",
-            ));
-        }
-        if repo_contents_cache_path.starts_with(&workspace) {
-            // Having the repo contents cache inside the main repo is very dangerous. During the
-            // lifetime of a Bazel invocation, we treat files inside the main repo as immutable.
-            // This can cause mysterious failures if we write files inside the main repo during
-            // the invocation, as is often the case with the repo contents cache.
-            return Err(RepositorySetupError::new(
-                format!(
-                    "The repo contents cache [{}] is inside the main repo [{}]. This can cause \
-                 spurious failures. Disable the repo contents cache with \
-                 `--repo_contents_cache=`, or specify `--repo_contents_cache=<path outside the \
-                 main repo>`.\n",
-                    repo_contents_cache_path.get_path_string(),
-                    workspace.get_path_string()
-                ),
-                "BAD_REPO_CONTENTS_CACHE",
-            ));
-        }
-    }
     // PORT: BazelRepositoryModule.java:560-610 (the symlinks under the external directory) runs
     // in the module's beforeCommand for every command (blaze_runtime bazel_modules.rs
     // BazelRepositoryModule::before_command), not with the executor.
@@ -496,113 +740,38 @@ pub fn prepare_repository_functions_with(
         download_manager.set_retries(retries);
     }
 
-    // The client environment holds internal strings, as in Java.
-    let client_env: std::collections::HashMap<String, String> = setup
-        .client_env
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    match UrlRewriter::new_credentials_from_netrc(&client_env, Some(&working_directory)) {
-        Ok(netrc_creds) => download_manager.set_netrc_creds(netrc_creds),
-        Err(e) => {
-            // If the credentials extraction failed, we're letting bazel try without credentials.
-            reporter.handle(&Event::warn(format!(
-                "Error parsing the .netrc file: {}.",
-                e.message
-            )));
+    let downloads = match command_downloads {
+        Some(downloads) => downloads,
+        None => {
+            let default_auth_and_tls_options;
+            let auth_and_tls_options = match inputs.auth_and_tls_options {
+                Some(o) => o,
+                None => {
+                    default_auth_and_tls_options =
+                        blaze_options::Options::<AuthAndTLSOptions>::get_defaults();
+                    &default_auth_and_tls_options
+                }
+            };
+            let event_reporter: Arc<dyn blaze_events::EventHandler> = reporter.clone();
+            prepare_command_downloads(
+                repo_options,
+                auth_and_tls_options,
+                &setup.client_env,
+                Some(&workspace),
+                Some(&working_directory),
+                &to_path(&fs, setup.install_base),
+                &fs,
+                event_reporter,
+                timeout_scaling,
+            )
+            .map_err(|e| match e {
+                CommandDownloadsError::Thrown(e) | CommandDownloadsError::CredentialHelper(e) => e,
+            })?
         }
-    }
-    match UrlRewriter::get_downloader_url_rewriter(
-        &workspace,
-        repo_options.downloader_config.as_ref().map(|p| p.get()),
-    ) {
-        Ok(rewriter) => download_manager.set_url_rewriter(Some(rewriter)),
-        Err(e) => {
-            // It's important that the build stops ASAP, because this config file may be required
-            // for security purposes, and the build must not proceed ignoring it.
-            return Err(RepositorySetupError::new(
-                format!(
-                    "Failed to parse downloader config{}: {}",
-                    match &e.location {
-                        Some(location) => format!(" at {location}"),
-                        None => String::new(),
-                    },
-                    e.message
-                ),
-                "BAD_DOWNLOADER_CONFIG",
-            ));
-        }
-    }
-
-    // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:448 BazelRepositoryModule.beforeCommand
-    {
-        use blaze_repo_fetch::authandtls::credentialhelper::{
-            CommandLinePathFactory, CredentialHelperCredentials, CredentialHelperEnvironment,
-            CredentialHelperProvider, credential_module,
-        };
-        let default_auth_and_tls_options;
-        let auth_and_tls_options = match inputs.auth_and_tls_options {
-            Some(o) => o,
-            None => {
-                default_auth_and_tls_options =
-                    blaze_options::Options::<AuthAndTLSOptions>::get_defaults();
-                &default_auth_and_tls_options
-            }
-        };
-        let event_reporter: Arc<dyn blaze_events::EventHandler> = reporter.clone();
-        let credential_helper_environment = CredentialHelperEnvironment {
-            event_reporter,
-            workspace_path: Some(workspace.clone()),
-            client_environment: setup.client_env.clone(),
-            helper_execution_timeout: auth_and_tls_options.credential_helper_timeout,
-        };
-        // env.getCommandLinePathFactory(): the workspace and install base roots.
-        let path_factory = CommandLinePathFactory::create_for(
-            fs.clone(),
-            Some(workspace.clone()),
-            Some(to_path(&fs, setup.install_base)),
-        );
-        // GoogleAuthUtils.newCredentialHelperProvider(environment, pathFactory, helpers).
-        // Java: com/google/devtools/build/lib/authandtls/GoogleAuthUtils.java:416 GoogleAuthUtils.newCredentialHelperProvider
-        let mut builder = CredentialHelperProvider::builder();
-        let mut provider_error = None;
-        for helper in &auth_and_tls_options.credential_helpers {
-            let added = path_factory
-                .create(
-                    &credential_helper_environment.client_environment,
-                    &helper.path,
-                )
-                .and_then(|path| match &helper.scope {
-                    Some(scope) => builder.add(scope, path).map(|_| ()),
-                    None => builder.add_default(path).map(|_| ()),
-                });
-            if let Err(e) = added {
-                provider_error = Some(e);
-                break;
-            }
-        }
-        if let Some(e) = provider_error {
-            reporter.handle(&Event::error(e.get_message()));
-            return Err(RepositorySetupError::new(
-                "Error initializing credential helper",
-                "CREDENTIALS_INIT_FAILURE",
-            ));
-        }
-        let credential_helper_provider = builder.build();
-        let credential_cache = credential_module().get_credential_cache().clone();
-        download_manager.set_credential_factory(Arc::new(move |headers| {
-            Arc::new(CredentialHelperCredentials::<
-                dyn blaze_repo_fetch::authandtls::Credentials,
-            >::new(
-                credential_helper_provider.clone(),
-                credential_helper_environment.clone(),
-                credential_cache.clone(),
-                Some(Arc::new(
-                    blaze_repo_fetch::authandtls::StaticCredentials::new(headers.clone()),
-                )),
-            ))
-        }));
-    }
+    };
+    download_manager.set_netrc_creds(downloads.netrc_creds);
+    download_manager.set_url_rewriter(Some(downloads.url_rewriter));
+    download_manager.set_credential_factory(downloads.credential_factory);
 
     download_manager.set_distdir(
         repo_options

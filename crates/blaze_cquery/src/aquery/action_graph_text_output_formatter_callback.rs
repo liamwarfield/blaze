@@ -148,7 +148,7 @@ impl<'a> ActionGraphTextOutputFormatterCallback<'a> {
         }
         // printStream.write(stringBuilder.toString().getBytes(UTF_8))
         self.print_stream
-            .borrow_mut()
+            .lock()
             .write_all(string_builder.as_bytes())?;
         Ok(())
     }
@@ -319,7 +319,15 @@ impl<'a> ActionGraphTextOutputFormatterCallback<'a> {
         // `action instanceof TemplateExpansionAction`
         match action.aquery_template_expansion() {
             None => {}
-            Some(Err(e)) => return Err(ActionGraphDumpError::TemplateExpansion(e)),
+            // Java: the IOException of getTemplateContent leaves writeAction as it is (:332).
+            Some(Err(blaze_actions::actions::action::AqueryTemplateError::Io(e))) => {
+                return Err(ActionGraphDumpError::Io(e));
+            }
+            // Java: a substitution's EvalException leaves writeAction as it is, and
+            // processOutput's catch turns it into an IOException with its message (:125-126).
+            Some(Err(blaze_actions::actions::action::AqueryTemplateError::Eval(m))) => {
+                return Err(ActionGraphDumpError::Io(std::io::Error::other(m)));
+            }
             Some(Ok((template_content, substitutions))) => {
                 string_builder.push_str("  Template: ");
                 string_builder.push_str(&template_content);

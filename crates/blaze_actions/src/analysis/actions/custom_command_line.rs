@@ -78,7 +78,8 @@ fn add_uuid(fingerprint: &mut Fingerprint, uuid: (i64, i64)) {
 /// A `CharSequence` that delays string construction (mostly till the execution phase); its
 /// `toString()` is the `Display` output.
 // Java: com/google/devtools/build/lib/util/OnDemandString.java:21 OnDemandString
-// PORT: lib/util's OnDemandString is not ported elsewhere; any `Display` type qualifies.
+// PORT: lib/util's OnDemandString is ported here, as a trait every `Display` type has; its
+// CharSequence methods are skipped (blaze_util/src/java_idioms.rs:13).
 pub trait OnDemandString: fmt::Display + fmt::Debug + Send + Sync {}
 
 impl<T: fmt::Display + fmt::Debug + Send + Sync + ?Sized> OnDemandString for T {}

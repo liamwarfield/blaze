@@ -321,16 +321,48 @@ fn spawn_failure_of_batch_helpers_falls_back_to_the_requesting_thread() {
     assert_eq!(ev.live_threads(), 0);
 }
 
-// Review S2-3: no root worker can start: crash.
+// Review S2-3: no root worker can start: crash. Since stage 0a the roots run on workers of the
+// evaluation's fork-join pool, not on engine spawns, so the start that fails is the pool's:
+// Java's `Thread.start` failure, an `OutOfMemoryError` "unable to create native thread"
+// (fork_join_pool.rs `add_worker`). The engine's own text, "unable to create evaluator thread"
+// (`spawns_before_failure_for_testing`), is for its depth-guard threads, which roots no longer
+// use (the tests above).
 #[test]
-#[ignore = "stage 0a: the roots run on workers of the evaluation's fork-join pool, which are not \
-            engine spawns; a worker the OS refuses panics with OutOfMemoryError in the pool \
-            (fork_join_pool.rs add_worker), and no hook injects that failure yet"]
-#[should_panic(expected = "unable to create evaluator thread")]
 fn spawn_failure_of_every_root_worker_crashes() {
+    use blaze_util::concurrent::abstract_queue_visitor::{
+        AbstractQueueVisitor, ExceptionHandlingMode,
+    };
+    use blaze_util::concurrent::named_fork_join_pool::new_named_pool;
+    use blaze_util::concurrent::quiescing_executor::QuiescingExecutor;
+    use blaze_util::concurrent::throwable::JavaError;
     let ev = evaluator();
-    *ev.spawns_before_failure_for_testing.lock() = Some(0);
-    let _ = ev.evaluate(&[SkyKey::new(Num(30))], &ctx(true, 4));
+    let pool = new_named_pool("spawn-failure-roots", 4);
+    // The first worker start of the evaluation's pool fails: the first root's task cannot start.
+    pool.fail_next_worker_spawn_for_testing();
+    let executor: Arc<dyn QuiescingExecutor> =
+        Arc::new(AbstractQueueVisitor::create_with_executor_service(
+            pool,
+            ExceptionHandlingMode::KeepGoing,
+            Arc::new(ParallelEvaluatorErrorClassifier::instance()),
+        ));
+    let context = EvaluationContext {
+        executor: Some(executor),
+        ..ctx(true, 4)
+    };
+    let crash = catch_unwind(AssertUnwindSafe(|| {
+        ev.evaluate(&[SkyKey::new(Num(30))], &context)
+    }))
+    .expect_err("crash");
+    let error = crash.downcast_ref::<JavaError>().expect("a Java error");
+    assert_eq!(error.class_name, "java.lang.OutOfMemoryError");
+    assert!(
+        error
+            .message
+            .as_deref()
+            .is_some_and(|m| m.contains("unable to create native thread")),
+        "{error:?}"
+    );
+    assert_eq!(ev.live_threads(), 0);
 }
 
 // Review S2-4, first corner. Java: a parent that does not throw gets
@@ -1114,4 +1146,677 @@ fn crash_text(payload: &(dyn std::any::Any + Send)) -> String {
                 .map(|s| s.to_string())
         })
         .unwrap_or_else(|| "<payload not text>".to_string())
+}
+
+// ---------------------------------------------------------------------------------------------
+// A task the executor refuses (a worker start that fails): AbstractQueueVisitor.java:321-338
+// records the catastrophe and lowers the count of that one task (:382-395); `awaitQuiescence`
+// throws it at once if it is there when the wait begins (:264-266), else once every other task
+// has ended (:270, :611). `evaluate` rethrows it unwrapped: ParallelEvaluator catches only
+// `SchedulerException` (ParallelEvaluator.java:209-213), and the finally blocks of
+// `ParallelEvaluator.eval` (:690-695) and `AbstractInMemoryMemoizingEvaluator.evaluate`
+// (AbstractInMemoryMemoizingEvaluator.java:188-192: `lastGraphVersion` when keeping edges,
+// `setAndCheckEvaluateState(false)`) still run.
+
+/// A key of the regular pool.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct RegularPoolKey(&'static str);
+impl Key for RegularPoolKey {
+    type Value = String;
+    const FUNCTION: SkyFunctionName = SkyFunctionName("F1_REGULAR");
+    const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
+}
+
+/// A key of the CPU-heavy pool (Java: a `CPUHeavySkyKey`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct CpuHeavyKey(&'static str);
+impl Key for CpuHeavyKey {
+    type Value = String;
+    const FUNCTION: SkyFunctionName = SkyFunctionName("F1_CPU_HEAVY");
+    const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
+    const CPU_HEAVY: bool = true;
+}
+
+/// A `MultiExecutorQueueVisitor` over two pools of its own (it shuts them down at its end).
+fn two_pool_executor(
+    regular: &Arc<blaze_util::concurrent::fork_join_pool::ForkJoinPool>,
+    cpu_heavy: &Arc<blaze_util::concurrent::fork_join_pool::ForkJoinPool>,
+) -> Arc<blaze_util::concurrent::multi_executor_queue_visitor::MultiExecutorQueueVisitor> {
+    use blaze_util::concurrent::abstract_queue_visitor::ExceptionHandlingMode;
+    use blaze_util::concurrent::multi_executor_queue_visitor::MultiExecutorQueueVisitor;
+    Arc::new(MultiExecutorQueueVisitor::create_with_executor_services(
+        regular.clone(),
+        cpu_heavy.clone(),
+        ExceptionHandlingMode::KeepGoing,
+        Arc::new(ParallelEvaluatorErrorClassifier::instance()),
+    ))
+}
+
+/// Asserts that `crash` is the refused worker start's error: `OutOfMemoryError` "unable to
+/// create native thread" (fork_join_pool.rs `add_worker`).
+fn assert_worker_start_failure(crash: &(dyn std::any::Any + Send)) {
+    use blaze_util::concurrent::throwable::JavaError;
+    let error = crash.downcast_ref::<JavaError>().expect("a Java error");
+    assert_eq!(error.class_name, "java.lang.OutOfMemoryError");
+    assert!(
+        error
+            .message
+            .as_deref()
+            .is_some_and(|m| m.contains("unable to create native thread")),
+        "{error:?}"
+    );
+}
+
+/// The visitor rethrows the catastrophe before it would shut down the pools it owns
+/// (AbstractQueueVisitor.java:611 comes before :625-627), so their workers live on after
+/// `evaluate`: this checks that, shuts the pools down, and waits until every pool worker the
+/// evaluator counts has ended.
+fn shut_down_pools_left_running(
+    ev: &Evaluator,
+    pools: &[&Arc<blaze_util::concurrent::fork_join_pool::ForkJoinPool>],
+) {
+    use blaze_util::concurrent::executor::ExecutorService;
+    for pool in pools {
+        assert!(!pool.is_shutdown(), "the visitor shut down its pool");
+        pool.shutdown();
+    }
+    wait_until("the pools' workers did not end", || ev.live_threads() == 0);
+}
+
+/// Waits until `condition` holds (a timeout fails the test).
+fn wait_until(what: &str, condition: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + WAIT_TIMEOUT;
+    while !condition() {
+        assert!(std::time::Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+// Java's case of AbstractQueueVisitor.java:270 and :611: the refusal comes while the evaluating
+// thread waits. Nothing else is stopped (no `jobsMustBeStopped`: `recordError` passes
+// markToStopJobs=false, :391; KEEP_GOING, so `blockNewActions` is false, :489-492): the batch's
+// other key runs to its end, the refused key's function is never called, its requester is never
+// signalled, and the wait throws the error once the other tasks have ended.
+#[test]
+fn blaze_only_a_task_refused_during_the_wait_stops_no_other_task() {
+    let regular = blaze_util::concurrent::named_fork_join_pool::new_named_pool("f1-regular", 4);
+    let cpu_heavy = blaze_util::concurrent::named_fork_join_pool::new_named_pool("f1-cpu-heavy", 2);
+    let executor = two_pool_executor(&regular, &cpu_heavy);
+    let waiting = Latch::new(1);
+    let refused_key_called = Arc::new(AtomicBool::new(false));
+    let other_key_ended = Arc::new(AtomicBool::new(false));
+    let ev = {
+        let waiting = waiting.clone();
+        let cpu_heavy = cpu_heavy.clone();
+        let executor = executor.clone();
+        let other_key_ended = other_key_ended.clone();
+        let refused_key_called = refused_key_called.clone();
+        EvaluatorBuilder::new()
+            .typed_function::<RegularPoolKey, _>(move |key, env| match key.0 {
+                "root" => {
+                    waiting.wait("the evaluating thread did not begin to wait");
+                    // The next worker start of the CPU-heavy pool fails: the task of "x" is
+                    // refused as it is handed on.
+                    cpu_heavy.fail_next_worker_spawn_for_testing();
+                    env.get_values_and_exceptions(&[
+                        SkyKey::new(RegularPoolKey("y")),
+                        SkyKey::new(CpuHeavyKey("x")),
+                    ])?;
+                    if env.values_missing() {
+                        return Ok(None);
+                    }
+                    Ok(Some("root".to_string()))
+                }
+                "y" => {
+                    use blaze_util::concurrent::quiescing_executor::QuiescingExecutor;
+                    wait_until("the refusal was not recorded", || {
+                        executor.has_catastrophe()
+                    });
+                    other_key_ended.store(true, Ordering::SeqCst);
+                    Ok(Some("y".to_string()))
+                }
+                other => panic!("unexpected key {other}"),
+            })
+            .typed_function::<CpuHeavyKey, _>(move |_, _| {
+                refused_key_called.store(true, Ordering::SeqCst);
+                Ok(Some("x".to_string()))
+            })
+            .build()
+    };
+    *ev.run_stage_for_testing.lock() = Some(Arc::new(move |stage: &'static str, _: usize| {
+        if stage == "wait" {
+            waiting.count_down();
+        }
+    }));
+    let context = EvaluationContext {
+        executor: Some(executor),
+        ..ctx(true, 4)
+    };
+    let crash = catch_unwind(AssertUnwindSafe(|| {
+        ev.evaluate(&[SkyKey::new(RegularPoolKey("root"))], &context)
+    }))
+    .expect_err("crash");
+    assert_worker_start_failure(&*crash);
+    assert!(other_key_ended.load(Ordering::SeqCst));
+    assert!(!refused_key_called.load(Ordering::SeqCst));
+    shut_down_pools_left_running(&ev, &[&regular, &cpu_heavy]);
+}
+
+// Java's case of AbstractQueueVisitor.java:264-266: the refusal comes before the evaluating
+// thread waits, which throws at once. Here the wait is bounded: the running function sees new
+// evaluations prevented, the key it then asks for is not evaluated, and the refused root's
+// function is never called. The state of AbstractInMemoryMemoizingEvaluator.java:188-192 is
+// reset: the last graph version is set (edges are kept), and the next evaluation runs.
+#[test]
+fn blaze_only_a_task_refused_before_the_wait_bounds_the_wait() {
+    let regular = blaze_util::concurrent::named_fork_join_pool::new_named_pool("f1-regular", 4);
+    let cpu_heavy = blaze_util::concurrent::named_fork_join_pool::new_named_pool("f1-cpu-heavy", 2);
+    // The first worker start of the CPU-heavy pool fails: the root task of "b" is refused.
+    cpu_heavy.fail_next_worker_spawn_for_testing();
+    let a_started = Latch::new(1);
+    let a_calls = Arc::new(AtomicUsize::new(0));
+    let b_calls = Arc::new(AtomicUsize::new(0));
+    let c_called = Arc::new(AtomicBool::new(false));
+    let ev = {
+        let a_started = a_started.clone();
+        let a_calls = a_calls.clone();
+        let b_calls = b_calls.clone();
+        let c_called = c_called.clone();
+        EvaluatorBuilder::new()
+            .typed_function::<RegularPoolKey, _>(move |key, env| match key.0 {
+                "a" => {
+                    if a_calls.fetch_add(1, Ordering::SeqCst) > 0 {
+                        return Ok(Some("a".to_string()));
+                    }
+                    a_started.count_down();
+                    wait_until("new evaluations were not prevented", || {
+                        env.new_evaluations_prevented()
+                    });
+                    env.get_value(RegularPoolKey("c"))?;
+                    if env.values_missing() {
+                        return Ok(None);
+                    }
+                    Ok(Some("a".to_string()))
+                }
+                "c" => {
+                    c_called.store(true, Ordering::SeqCst);
+                    Ok(Some("c".to_string()))
+                }
+                other => panic!("unexpected key {other}"),
+            })
+            .typed_function::<CpuHeavyKey, _>(move |_, _| {
+                b_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(Some("b".to_string()))
+            })
+            .build()
+    };
+    // The root task of "b" (the second route) is handed on once "a" runs.
+    *ev.run_stage_for_testing.lock() =
+        Some(Arc::new(move |stage: &'static str, route_index: usize| {
+            if stage == "root task" && route_index == 1 {
+                a_started.wait("a did not start");
+            }
+        }));
+    let roots = [
+        SkyKey::new(RegularPoolKey("a")),
+        SkyKey::new(CpuHeavyKey("b")),
+    ];
+    assert!(!ev.has_evaluated());
+    let context = EvaluationContext {
+        executor: Some(two_pool_executor(&regular, &cpu_heavy)),
+        ..ctx(true, 4)
+    };
+    let crash =
+        catch_unwind(AssertUnwindSafe(|| ev.evaluate(&roots, &context))).expect_err("crash");
+    assert_worker_start_failure(&*crash);
+    assert_eq!(a_calls.load(Ordering::SeqCst), 1);
+    assert!(!c_called.load(Ordering::SeqCst));
+    assert_eq!(b_calls.load(Ordering::SeqCst), 0);
+    shut_down_pools_left_running(&ev, &[&regular, &cpu_heavy]);
+    // The finally blocks ran: the graph version of the failed evaluation is the last one, and
+    // the evaluator is not left evaluating.
+    assert!(ev.has_evaluated());
+    *ev.run_stage_for_testing.lock() = None;
+    let regular = blaze_util::concurrent::named_fork_join_pool::new_named_pool("f1-regular", 4);
+    let cpu_heavy = blaze_util::concurrent::named_fork_join_pool::new_named_pool("f1-cpu-heavy", 2);
+    let context = EvaluationContext {
+        executor: Some(two_pool_executor(&regular, &cpu_heavy)),
+        ..ctx(true, 4)
+    };
+    let r = ev.evaluate(&roots, &context).expect("not interrupted");
+    assert!(!r.has_error(), "{r:?}");
+    assert_eq!(*r.get(&RegularPoolKey("a")).unwrap(), "a");
+    assert_eq!(*r.get(&CpuHeavyKey("b")).unwrap(), "b");
+    assert_eq!(b_calls.load(Ordering::SeqCst), 1);
+    assert!(!c_called.load(Ordering::SeqCst));
+    assert_eq!(ev.live_threads(), 0);
+}
+
+/// Set in the child process of
+/// [`blaze_only_a_refused_task_started_after_its_evaluation_runs_nothing_of_it`].
+const LATE_START_CHILD: &str = "BLAZE_F1_LATE_START_CHILD";
+
+// The refused root task stays in its pool's queue (Java's too: :332-337 does not take it back).
+// With a pool that outlives the visitor (`ExecutorOwnership::Shared`), a worker started later runs
+// it after `evaluate` returned. Java would run the root's `Evaluate` there and then count the
+// task down a second time (:444 after :393), below zero, which fails `decrementRemainingTasks`'
+// check (:472-477) on the worker: the uncaught exception ends the process. Blaze ends the same
+// way, but runs nothing of the evaluation, whose run is gone (the refusal hook took the task;
+// `Run::submit_counted`). The process end is why this runs in a child process: the test crash
+// handler (`install_test_crash_handler`) aborts.
+#[test]
+fn blaze_only_a_refused_task_started_after_its_evaluation_runs_nothing_of_it() {
+    if std::env::var_os(LATE_START_CHILD).is_some() {
+        late_start_child();
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "tests::engine_test::blaze_only_a_refused_task_started_after_its_evaluation_runs_nothing_of_it",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(LATE_START_CHILD, "1")
+        .output()
+        .expect("child process");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("late start child: evaluate crashed"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("uncaught exception"), "{stderr}");
+    assert!(
+        stderr.contains(
+            "Decrementing remaining tasks counter resulted in impossible negative number."
+        ),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("late start child: root function called"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("late start child: no crash"), "{stderr}");
+}
+
+fn late_start_child() {
+    use blaze_util::concurrent::abstract_queue_visitor::{
+        AbstractQueueVisitor, ExceptionHandlingMode, ExecutorOwnership,
+    };
+    use blaze_util::concurrent::executor::Executor;
+    use blaze_util::concurrent::quiescing_executor::QuiescingExecutor;
+    let ev = EvaluatorBuilder::new()
+        .typed_function::<RegularPoolKey, _>(|_, _| {
+            eprintln!("late start child: root function called");
+            Ok(Some("root".to_string()))
+        })
+        .build();
+    let pool = blaze_util::concurrent::named_fork_join_pool::new_named_pool("f1-shared", 1);
+    // The first worker start fails: the root task is refused and stays queued.
+    pool.fail_next_worker_spawn_for_testing();
+    let executor: Arc<dyn QuiescingExecutor> =
+        Arc::new(AbstractQueueVisitor::with_executor_service(
+            pool.clone(),
+            ExecutorOwnership::Shared,
+            ExceptionHandlingMode::KeepGoing,
+            Arc::new(ParallelEvaluatorErrorClassifier::instance()),
+        ));
+    let context = EvaluationContext {
+        executor: Some(executor),
+        ..ctx(true, 1)
+    };
+    let crash = catch_unwind(AssertUnwindSafe(|| {
+        ev.evaluate(&[SkyKey::new(RegularPoolKey("root"))], &context)
+    }))
+    .expect_err("crash");
+    assert_worker_start_failure(&*crash);
+    eprintln!("late start child: evaluate crashed");
+    // A later task starts a worker, which runs the queued root task too.
+    pool.execute(Box::new(|| {}));
+    std::thread::sleep(WAIT_TIMEOUT);
+    eprintln!("late start child: no crash");
+}
+
+// ---------------------------------------------------------------------------------------------
+// K-1 (review of 58d): a dep whose node left the graph between the function's request and the
+// registration of the dep (`--heuristically_drop_nodes` removes nodes while an evaluation runs,
+// SkyframeProgressReceiver). Java looks each dep up when it registers it, in two ways
+// (`Run::graph_node_for_registration`): after a value or an error,
+// `maybeHandleRegisteringNewlyDiscoveredDepsForDoneEntry` notes a missing new dep as
+// ALREADY_DECLARED_CHILD_MISSING and creates it anew (AbstractParallelEvaluator.java:1077-1091),
+// and fails on a missing dep the node registered earlier (:1022-1027); after null, Evaluate.run
+// creates a missing new dep without a note (:745-746) and fails on a missing dep of the last
+// evaluation (:394-400). No Java test drives these paths. The crash texts are taken from the Java
+// lines, not checked against the oracle.
+
+/// A key the tests drop from the graph; injected or computed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct DroppableKey(&'static str);
+impl Key for DroppableKey {
+    type Value = String;
+    const FUNCTION: SkyFunctionName = SkyFunctionName("K1_DROPPABLE");
+    // Injected between evaluations, like `Flag`.
+    const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Nonhermetic;
+}
+
+fn droppable(name: &'static str) -> SkyKey {
+    SkyKey::new(DroppableKey(name))
+}
+
+/// The calls of the tests' function, by key name.
+#[derive(Default)]
+struct DroppableCalls(Mutex<HashMap<&'static str, usize>>);
+
+impl DroppableCalls {
+    /// Counts a call of `name`; the number of earlier calls.
+    fn note(&self, name: &'static str) -> usize {
+        let mut calls = self.0.lock();
+        let count = calls.entry(name).or_insert(0);
+        *count += 1;
+        *count - 1
+    }
+
+    fn of(&self, name: &'static str) -> usize {
+        self.0.lock().get(name).copied().unwrap_or(0)
+    }
+}
+
+/// The evaluator's graph, for a function that drops a node (set once the evaluator is built).
+type GraphSlot = Arc<std::sync::OnceLock<crate::in_memory_graph::InMemoryGraphHandle>>;
+
+fn drop_node(graph: &GraphSlot, name: &'static str) {
+    graph
+        .get()
+        .expect("the graph is set")
+        .remove(&droppable(name));
+}
+
+use crate::graph_inconsistency_receiver::Inconsistency;
+
+/// Records the inconsistencies instead of throwing.
+#[derive(Default)]
+struct RecordingInconsistencies(Mutex<Vec<(SkyKey, Vec<SkyKey>, Inconsistency)>>);
+
+impl crate::graph_inconsistency_receiver::GraphInconsistencyReceiver for RecordingInconsistencies {
+    fn note_inconsistency_and_maybe_throw(
+        &self,
+        key: &SkyKey,
+        other_keys: Option<&[SkyKey]>,
+        inconsistency: Inconsistency,
+    ) {
+        self.0.lock().push((
+            key.clone(),
+            other_keys.map(<[SkyKey]>::to_vec).unwrap_or_default(),
+            inconsistency,
+        ));
+    }
+}
+
+/// An evaluator over `DroppableKey`, with "dep" injected ("injected dep"); `parent` is the
+/// function of "parent", every other key computes "computed <name>".
+fn droppable_evaluator(
+    keep_edges: bool,
+    restartable: bool,
+    receiver: Option<Arc<RecordingInconsistencies>>,
+    calls: &Arc<DroppableCalls>,
+    parent: impl Fn(usize, &mut Environment<'_>) -> Result<Option<String>, ComputeError>
+    + Send
+    + Sync
+    + 'static,
+) -> (Evaluator, GraphSlot) {
+    let graph: GraphSlot = Default::default();
+    let calls = calls.clone();
+    let mut builder = EvaluatorBuilder::new()
+        .keep_edges(keep_edges)
+        .typed_function::<DroppableKey, _>(move |key, env| {
+            let run = calls.note(key.0);
+            match key.0 {
+                "parent" => parent(run, env),
+                name => Ok(Some(format!("computed {name}"))),
+            }
+        })
+        .inject(DroppableKey("dep"), "injected dep".to_string());
+    if restartable {
+        builder = builder.restartable(DroppableKey::FUNCTION);
+    }
+    if let Some(receiver) = receiver {
+        builder = builder.graph_inconsistency_receiver(receiver);
+    }
+    let ev = builder.build();
+    assert!(graph.set(ev.in_memory_graph_handle()).is_ok());
+    (ev, graph)
+}
+
+/// The function of "parent" in the tests of a function that returns a value: it reads "dep"
+/// and, in its first run, drops it from the graph before it returns.
+fn parent_dropping_dep(
+    graph: &Arc<std::sync::OnceLock<GraphSlot>>,
+) -> impl Fn(usize, &mut Environment<'_>) -> Result<Option<String>, ComputeError> + Send + Sync + 'static
+{
+    let graph = graph.clone();
+    move |run: usize, env: &mut Environment<'_>| {
+        let dep = env.get_value(DroppableKey("dep"))?;
+        if run == 0 {
+            drop_node(graph.get().expect("set"), "dep");
+        }
+        let Some(dep) = dep else {
+            return Ok(None);
+        };
+        Ok(Some(format!("parent of {dep}")))
+    }
+}
+
+/// Runs the scenario of [`parent_dropping_dep`] and checks Java's outcome: the dropped dep is
+/// noted as ALREADY_DECLARED_CHILD_MISSING and created anew (:1087-1090), the new node answers
+/// `NEEDS_SCHEDULING` and is noted as BUILDING_PARENT_FOUND_UNDONE_CHILD and enqueued
+/// (`maybeHandleUndoneDepForDoneEntry`, :1126-1131), and the parent runs again and reads the new
+/// value.
+fn check_dep_dropped_before_a_value_is_registered(restartable: bool) {
+    let calls = Arc::new(DroppableCalls::default());
+    let receiver = Arc::new(RecordingInconsistencies::default());
+    let graph_of_parent: Arc<std::sync::OnceLock<GraphSlot>> = Default::default();
+    let (ev, graph) = droppable_evaluator(
+        false,
+        restartable,
+        Some(receiver.clone()),
+        &calls,
+        parent_dropping_dep(&graph_of_parent),
+    );
+    assert!(graph_of_parent.set(graph).is_ok());
+    let r = ev
+        .evaluate(&[droppable("parent")], &ctx(true, 2))
+        .expect("not interrupted");
+    assert!(!r.has_error(), "{r:?}");
+    assert_eq!(
+        *r.get(&DroppableKey("parent")).unwrap(),
+        "parent of computed dep"
+    );
+    assert_eq!(calls.of("parent"), 2);
+    assert_eq!(calls.of("dep"), 1);
+    assert_eq!(
+        *receiver.0.lock(),
+        vec![
+            (
+                droppable("parent"),
+                vec![droppable("dep")],
+                Inconsistency::AlreadyDeclaredChildMissing
+            ),
+            (
+                droppable("parent"),
+                vec![droppable("dep")],
+                Inconsistency::BuildingParentFoundUndoneChild
+            ),
+        ]
+    );
+    assert!(ev.committed_entry(&droppable("dep")).is_some());
+    assert_eq!(ev.live_threads(), 0);
+}
+
+#[test]
+fn blaze_only_a_dep_dropped_before_a_value_is_registered_is_noted_and_evaluated_again() {
+    check_dep_dropped_before_a_value_is_registered(false);
+}
+
+// The same with a restartable parent: its registration after a value
+// (AbstractParallelEvaluator.java:983-1067) enqueues the new node and does not commit; the dep
+// signals the parent, which runs again.
+#[test]
+fn blaze_only_a_dep_dropped_before_a_restartable_value_is_registered_is_noted_and_evaluated_again()
+{
+    check_dep_dropped_before_a_value_is_registered(true);
+}
+
+// With the default receiver (`THROWING`, GraphInconsistencyReceiver.java:35) the note fails the
+// evaluation.
+#[test]
+fn blaze_only_a_dep_dropped_before_a_value_is_registered_fails_with_the_throwing_receiver() {
+    let calls = Arc::new(DroppableCalls::default());
+    let graph_of_parent: Arc<std::sync::OnceLock<GraphSlot>> = Default::default();
+    let (ev, graph) = droppable_evaluator(
+        false,
+        false,
+        None,
+        &calls,
+        parent_dropping_dep(&graph_of_parent),
+    );
+    assert!(graph_of_parent.set(graph).is_ok());
+    let crash = catch_unwind(AssertUnwindSafe(|| {
+        ev.evaluate(&[droppable("parent")], &ctx(true, 2))
+    }))
+    .expect_err("crash");
+    let text = crash_text(&*crash);
+    assert!(
+        text.contains("Unexpected inconsistency")
+            && text.contains("ALREADY_DECLARED_CHILD_MISSING"),
+        "{text}"
+    );
+    assert_eq!(calls.of("dep"), 0);
+}
+
+// After null (here Blaze's blocking request, which registers the deps read so far before it
+// waits for one that is not done): a dropped new dep is created anew without a note
+// (AbstractParallelEvaluator.java:745-746) and enqueued without a note (`enqueueChild`, :763);
+// the parent runs again.
+#[test]
+fn blaze_only_a_dep_dropped_before_a_blocking_request_is_created_again_without_a_note() {
+    let calls = Arc::new(DroppableCalls::default());
+    let receiver = Arc::new(RecordingInconsistencies::default());
+    let graph_of_parent: Arc<std::sync::OnceLock<GraphSlot>> = Default::default();
+    let parent = {
+        let graph_of_parent = graph_of_parent.clone();
+        move |run: usize, env: &mut Environment<'_>| {
+            let dep = env.get_value(DroppableKey("dep"))?;
+            if run == 0 {
+                drop_node(graph_of_parent.get().expect("set"), "dep");
+            }
+            // Not done: the request registers "dep" first, then waits.
+            let other = env.get_value(DroppableKey("other"))?;
+            let (Some(dep), Some(other)) = (dep, other) else {
+                return Ok(None);
+            };
+            Ok(Some(format!("parent of {dep} and {other}")))
+        }
+    };
+    let (ev, graph) = droppable_evaluator(false, false, Some(receiver.clone()), &calls, parent);
+    assert!(graph_of_parent.set(graph).is_ok());
+    let r = ev
+        .evaluate(&[droppable("parent")], &ctx(true, 2))
+        .expect("not interrupted");
+    assert!(!r.has_error(), "{r:?}");
+    assert_eq!(
+        *r.get(&DroppableKey("parent")).unwrap(),
+        "parent of computed dep and computed other"
+    );
+    assert_eq!(calls.of("parent"), 2);
+    assert_eq!(calls.of("dep"), 1);
+    assert_eq!(calls.of("other"), 1);
+    assert!(receiver.0.lock().is_empty(), "{:?}", receiver.0.lock());
+    assert!(ev.committed_entry(&droppable("dep")).is_some());
+}
+
+/// An incremental evaluator whose "parent" reads "flag" (injected) and then "dep" (computed),
+/// with `in_second_build` run in its second build after reading both. Builds once, then changes
+/// "flag": the parent is dirty, and "dep", checked after "flag", is a dep of the last evaluation
+/// the dirty check did not reach.
+fn dirty_parent_evaluator(
+    calls: &Arc<DroppableCalls>,
+    in_second_build: impl Fn(&GraphSlot, &mut Environment<'_>) -> Result<(), ComputeError>
+    + Send
+    + Sync
+    + 'static,
+) -> Evaluator {
+    let graph_of_parent: Arc<std::sync::OnceLock<GraphSlot>> = Default::default();
+    let parent = {
+        let graph_of_parent = graph_of_parent.clone();
+        move |_run: usize, env: &mut Environment<'_>| {
+            let flag = env.get_value(DroppableKey("flag"))?;
+            let dep = env.get_value(DroppableKey("computed"))?;
+            if flag.as_deref().map(String::as_str) == Some("second") {
+                in_second_build(graph_of_parent.get().expect("set"), env)?;
+            }
+            let (Some(flag), Some(dep)) = (flag, dep) else {
+                return Ok(None);
+            };
+            Ok(Some(format!("parent of {flag} and {dep}")))
+        }
+    };
+    let (ev, graph) = droppable_evaluator(true, false, None, calls, parent);
+    assert!(graph_of_parent.set(graph).is_ok());
+    ev.inject(DroppableKey("flag"), "first".to_string());
+    let r = ev
+        .evaluate(&[droppable("parent")], &ctx(true, 2))
+        .expect("not interrupted");
+    assert_eq!(
+        *r.get(&DroppableKey("parent")).unwrap(),
+        "parent of first and computed computed"
+    );
+    ev.inject(DroppableKey("flag"), "second".to_string());
+    ev
+}
+
+// After a value: a dep the dirty parent registered in its last evaluation and did not re-check
+// (Java's `previouslyRegisteredNewDeps`, AbstractParallelEvaluator.java:1015-1020) must be in the
+// graph: `checkNotNull` fails (:1022-1027).
+#[test]
+fn blaze_only_a_dirty_parents_previously_registered_dep_dropped_before_a_value_fails() {
+    let calls = Arc::new(DroppableCalls::default());
+    let ev = dirty_parent_evaluator(&calls, |graph, _env| {
+        drop_node(graph, "computed");
+        Ok(())
+    });
+    let crash = catch_unwind(AssertUnwindSafe(|| {
+        ev.evaluate(&[droppable("parent")], &ctx(true, 2))
+    }))
+    .expect_err("crash");
+    let text = crash_text(&*crash);
+    assert!(
+        text.contains(
+            "NullPointerException: Missing already declared dep DroppableKey(\"computed\") \
+             (parent=DroppableKey(\"parent\"))"
+        ),
+        "{text}"
+    );
+}
+
+// After null (the blocking request of a dep that is not done): a dep of the last evaluation
+// (Java's `newDepsThatWereInTheLastEvaluation`, :735-741) must be in the graph:
+// `handleKnownChildrenForDirtyNode` fails (:394-400).
+#[test]
+fn blaze_only_a_dirty_parents_dep_of_the_last_evaluation_dropped_before_a_blocking_request_fails() {
+    let calls = Arc::new(DroppableCalls::default());
+    let ev = dirty_parent_evaluator(&calls, |graph, env| {
+        drop_node(graph, "computed");
+        env.get_value(DroppableKey("new in the second build"))?;
+        Ok(())
+    });
+    let crash = catch_unwind(AssertUnwindSafe(|| {
+        ev.evaluate(&[droppable("parent")], &ctx(true, 2))
+    }))
+    .expect_err("crash");
+    let text = crash_text(&*crash);
+    assert!(
+        text.contains("NullPointerException: Dirty parent had missing child"),
+        "{text}"
+    );
 }

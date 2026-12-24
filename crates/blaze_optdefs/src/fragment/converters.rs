@@ -508,6 +508,7 @@ impl Converter for CustomFlagConverter {
 
 blaze_options::option_enum! {
     #[starlark_value]
+    #[java_class = "com.google.devtools.build.lib.analysis.config.CoreOptionConverters$StrictDepsMode"]
     // Java: com/google/devtools/build/lib/analysis/config/CoreOptionConverters.java:311 CoreOptionConverters.StrictDepsMode
     /// Values for the --strict_*_deps option
     pub enum CoreOptionConvertersStrictDepsMode {

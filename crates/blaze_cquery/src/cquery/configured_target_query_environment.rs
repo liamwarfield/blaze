@@ -429,7 +429,7 @@ impl TargetAccessor<CqueryNode> for ConfiguredTargetQueryEnvironment {
         target_utils::is_test_suite_rule(&self.get_accessor_target(target))
     }
 
-    // Java: com/google/devtools/build/lib/query2/cquery/ConfiguredTargetAccessor.java:160 ConfiguredTargetAccessor.getPrerequisites
+    // Java: com/google/devtools/build/lib/query2/cquery/ConfiguredTargetAccessor.java:165 ConfiguredTargetAccessor.getPrerequisites
     fn get_prerequisites(
         &self,
         caller: &QueryExpression,

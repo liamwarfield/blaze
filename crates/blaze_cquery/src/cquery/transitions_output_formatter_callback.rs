@@ -28,7 +28,7 @@ use blaze_sky_analysis::cquery_transition_resolver::{
     CqueryTransitionResolverKey, CqueryTransitionResolverValue,
 };
 use blaze_sky_analysis::producers::configured_aspect_producer::configured_target_key_from_configured_target;
-use blaze_sky_top::skyframe_executor::{DEFAULT_THREAD_COUNT, SkyframeExecutor};
+use blaze_sky_top::skyframe_executor::{SkyframeExecutor, default_thread_count};
 use blaze_skyframe::SkyKey;
 use indexmap::IndexMap;
 
@@ -125,7 +125,7 @@ impl<'a> TransitionsOutputFormatterCallback<'a> {
         let result = self.skyframe_executor.evaluate(
             &[],
             /* keep_going= */ false,
-            DEFAULT_THREAD_COUNT,
+            default_thread_count(),
             self.base.event_handler.clone(),
         );
         // Java computes the transitions without Skyframe: the resolver's nodes are not in the
@@ -205,7 +205,7 @@ impl<'a> TransitionsOutputFormatterCallback<'a> {
         let evaluated = self.skyframe_executor.evaluate(
             &[SkyKey::new(key.clone())],
             /* keep_going= */ false,
-            DEFAULT_THREAD_COUNT,
+            default_thread_count(),
             self.base.event_handler.clone(),
         );
         let computed_keys = evaluator.take_recorded_computed_keys();

@@ -1154,8 +1154,8 @@ fn register_starlark_action<'v>(
 /// earlier entry, then the repeated key with its new value; a value prints as
 /// `Substitution.toString`), which `expand_template` reports as its error.
 ///
-/// PORT: the value of a computed substitution (`add_joined`) is computed when the action runs;
-/// printing one in this message would compute it here, which is not ported.
+/// The value of a computed substitution (`add_joined`) is computed here for the message (its
+/// `map_each` runs), as `Substitution.toString` does.
 // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkActionFactory.java:1240 StarlarkActionFactory.expandTemplate
 // Java: com/google/common/collect/RegularImmutableMap.java:239 RegularImmutableMap.checkNoConflictInKeyBucket
 // Java: com/google/common/collect/ImmutableMap.java:380 ImmutableMap.conflictException
@@ -2659,7 +2659,8 @@ fn transform_build_info_file<'v>(
 /// `substitutions` are read; an error of theirs is reported when they are read, as in Java. The
 /// view is not the object that is registered (Java's is), which only identity could show.
 /// A pending `map_directory` template is listed by its outputs (its value has no fields, only its
-/// `prettyPrint()`). `transform_*_file` (allowlisted private API) is not ported here.
+/// `prettyPrint()`). A pending `transform_*_file` action (allowlisted private API) is listed with
+/// a frozen None in place of its translation function (see its arm).
 // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:668 StarlarkRuleContext.createdActions
 pub(crate) fn actions_for_created_actions<'v>(
     handle: &RuleContextHandle,

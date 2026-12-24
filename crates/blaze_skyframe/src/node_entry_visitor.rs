@@ -239,6 +239,9 @@ mod tests {
         fn block_new_actions(&self) -> bool {
             unreachable!()
         }
+        fn has_catastrophe(&self) -> bool {
+            unreachable!()
+        }
         fn as_multi_thread_pools(
             &self,
         ) -> Option<&dyn blaze_util::concurrent::multi_thread_pools_quiescing_executor::MultiThreadPoolsQuiescingExecutor>

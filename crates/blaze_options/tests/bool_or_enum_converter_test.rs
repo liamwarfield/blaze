@@ -5,6 +5,7 @@ use blaze_options::{
 };
 
 option_enum! {
+    #[java_class = "com.google.devtools.common.options.BoolOrEnumConverterTest$CompilationMode"]
     enum CompilationMode { DBG, OPT }
 }
 

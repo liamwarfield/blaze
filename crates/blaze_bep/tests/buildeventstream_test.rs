@@ -10,13 +10,11 @@ mod local_files_artifact_uploader_test {
     use blaze_bep::buildeventstream::{
         BuildEventArtifactUploader, LocalFile, LocalFileType, LocalFilesArtifactUploader,
     };
-    use blaze_vfs::{DigestHashFunction, FileSystemRef, Path, UnixFileSystem};
+    use blaze_vfs::{DigestHashFunction, FileSystemRef, InMemoryFileSystem, Path};
 
-    // PORT: Java uses an `InMemoryFileSystem`, which is not ported. No test touches the file
-    // system (the local uploader only looks at the `LocalFileType`), so a Unix file system path
-    // that is never created stands in for it.
+    // The fixture file system, as LocalFilesArtifactUploaderTest.java:33 builds it.
     fn file_system() -> FileSystemRef {
-        Arc::new(UnixFileSystem::new(DigestHashFunction::Sha256))
+        Arc::new(InMemoryFileSystem::new(DigestHashFunction::Sha256))
     }
 
     fn upload_one(path: &Path, type_: LocalFileType) -> Option<String> {

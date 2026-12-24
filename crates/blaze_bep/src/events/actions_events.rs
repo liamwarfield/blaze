@@ -101,6 +101,7 @@ pub struct ExecutedActionOwner {
 /// about the action: the Action itself, and the output file names its stdout and stderr are
 /// recorded in.
 // Java: com/google/devtools/build/lib/actions/ActionExecutedEvent.java:44 ActionExecutedEvent
+// PORT: skipped (rust-idiom): the derived Debug stands for the toStringHelper text, which no code of the pin turns into output: ActionExecutedEvent.toString
 #[derive(Clone, Debug)]
 pub struct ActionExecutedEvent {
     action_id: PathFragment,

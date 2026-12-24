@@ -238,6 +238,7 @@ impl AspectDetails {
 }
 
 /// Java `AspectsList`.
+// PORT: skipped (rust-idiom): the derived PartialEq compares aspects, the one field Java compares (AspectsList.java:171); Java's AspectDetails has no equals, so Java compares the elements by identity and the derived PartialEq compares them by content: AspectsList.equals
 // Java: com/google/devtools/build/lib/packages/AspectsList.java:38 AspectsList
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct AspectsList {

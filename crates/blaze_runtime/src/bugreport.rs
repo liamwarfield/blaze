@@ -899,6 +899,16 @@ pub(crate) fn enter_command_try() {
     IN_COMMAND_TRY.with(|c| c.set(true));
 }
 
+/// Marks that the command left the `try` of `execExclusively` for its `finally` block
+/// (BlazeCommandDispatcher.java:869-899): a crash there, such as one in the `afterCommand` of an
+/// early return (:884-889), is not handled by the `catch (Throwable e)`
+/// ([`catch_command_crash`]); it leaves `exec` and reaches the command thread's
+/// uncaught-exception handler, which halts the server.
+// Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:869 BlazeCommandDispatcher.execExclusively
+pub(crate) fn leave_command_try() {
+    IN_COMMAND_TRY.with(|c| c.set(false));
+}
+
 /// [`catch_crash`] for the dispatcher's command: only a panic raised inside `execExclusively`'s
 /// `try` ([`enter_command_try`]) is handled there. One raised before it (the profiler's or the
 /// Starlark CPU profile's start, the options' handling) leaves `exec` as Java's exception does

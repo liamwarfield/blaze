@@ -802,6 +802,7 @@ impl FileSystem for UnixFileSystem {
     ) -> io::Result<Option<std::sync::Arc<dyn crate::StatMetadata>>> {
         Ok(None)
     }
+    // PORT: skipped (rust-idiom): the trait's stat_nullable calls this stat (one VFS_STAT task) and maps every error to None, as StatErrorHandling.NEVER_THROW does: UnixFileSystem.statNullable
     fn stat(&self, path: &PathFragment, follow_symlinks: bool) -> io::Result<FileStatus> {
         let name = path.get_path_string();
         let start_time = Profiler::nano_time_maybe();

@@ -3,13 +3,13 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use parking_lot::Mutex;
 
 use super::abstract_queue_visitor::{
-    AbstractQueueVisitor, ExceptionHandlingMode, ExecutorOwnership,
+    AbstractQueueVisitor, ExceptionHandlingMode, ExecutorOwnership, with_refusal_hook,
 };
 use super::blocking_queue::LinkedBlockingQueue;
 use super::count_down_latch::CountDownLatch;
@@ -338,6 +338,10 @@ impl Executor for SometimesThrowingExecutor {
 impl ExecutorService for SometimesThrowingExecutor {
     fn shutdown(&self) {
         self.inner.shutdown();
+    }
+
+    fn shutdown_now(&self) -> Vec<Runnable> {
+        self.inner.shutdown_now()
     }
 
     fn is_shutdown(&self) -> bool {
@@ -801,4 +805,170 @@ fn await_add_and_enqueue_runnable(
             visitor.execute(to_enqueue);
         }
     })
+}
+
+/// An executor that runs a task on the calling thread (a caller-runs policy), or refuses it as a
+/// failed thread start does while `refuse` is set.
+struct InlineOrRefusing {
+    refuse: AtomicBool,
+}
+
+impl Executor for InlineOrRefusing {
+    fn execute(&self, command: Runnable) {
+        if self.refuse.load(Ordering::SeqCst) {
+            std::panic::panic_any(JavaError::new("Could not create thread (fakeout)"));
+        }
+        command();
+    }
+}
+
+impl ExecutorService for InlineOrRefusing {
+    fn shutdown(&self) {}
+
+    /// It runs every task it accepts at once, so none is ever queued.
+    fn shutdown_now(&self) -> Vec<Runnable> {
+        Vec::new()
+    }
+
+    fn is_shutdown(&self) -> bool {
+        false
+    }
+
+    fn is_terminated(&self) -> bool {
+        false
+    }
+
+    fn await_termination(&self, _timeout: Option<Duration>) -> Result<bool, InterruptedException> {
+        Ok(true)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// A refusal hook that counts its calls and notes whether the visitor had recorded the
+/// catastrophe when it was called.
+fn counting_hook(
+    visitor: &AbstractQueueVisitor,
+    calls: &Arc<AtomicUsize>,
+    saw_catastrophe: &Arc<AtomicBool>,
+) -> super::abstract_queue_visitor::RefusalHook {
+    let (visitor, calls, saw_catastrophe) = (
+        visitor.clone(),
+        Arc::clone(calls),
+        Arc::clone(saw_catastrophe),
+    );
+    Box::new(move || {
+        saw_catastrophe.store(visitor.has_catastrophe(), Ordering::SeqCst);
+        calls.fetch_add(1, Ordering::SeqCst);
+    })
+}
+
+// PORT test (no Java counterpart): the refusal hook of a hand-off (`with_refusal_hook`) is called
+// once when the executor refuses the runnable, after the visitor recorded the catastrophe
+// (AbstractQueueVisitor.java:332-337, :390), and not when the hand-off succeeds; a hook no
+// hand-off took is gone once `with_refusal_hook` returns.
+#[test]
+fn blaze_only_a_refusal_hook_is_called_for_a_refused_hand_off_only() {
+    let inline = Arc::new(InlineOrRefusing {
+        refuse: AtomicBool::new(false),
+    });
+    let executor: Arc<dyn ExecutorService> = inline.clone();
+    let visitor = concrete_queue_visitor_on(executor.clone(), ExceptionHandlingMode::KeepGoing);
+    let (calls, saw_catastrophe) = (
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicBool::new(false)),
+    );
+
+    let ran = Arc::new(AtomicBool::new(false));
+    let ran_in_task = Arc::clone(&ran);
+    with_refusal_hook(counting_hook(&visitor, &calls, &saw_catastrophe), || {
+        visitor.execute_with_executor_service(
+            Box::new(move || ran_in_task.store(true, Ordering::SeqCst)),
+            &executor,
+        )
+    });
+    assert!(ran.load(Ordering::SeqCst), "the hand-off succeeded");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "no call for a hand-off that succeeded"
+    );
+
+    // A refused hand-off with no hook set: the hook of the call above is gone.
+    inline.refuse.store(true, Ordering::SeqCst);
+    visitor.execute_with_executor_service(Box::new(|| {}), &executor);
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "the earlier hook is not called"
+    );
+
+    // A refused hand-off with its hook: called once, after the catastrophe was recorded.
+    let visitor = concrete_queue_visitor_on(executor.clone(), ExceptionHandlingMode::KeepGoing);
+    with_refusal_hook(counting_hook(&visitor, &calls, &saw_catastrophe), || {
+        visitor.execute_with_executor_service(Box::new(|| {}), &executor)
+    });
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(
+        saw_catastrophe.load(Ordering::SeqCst),
+        "the catastrophe came first"
+    );
+    let thrown = catching(|| visitor.await_quiescence(false)).expect_err("the catastrophe");
+    assert_eq!(
+        thrown
+            .downcast_ref::<JavaError>()
+            .and_then(|e| e.message.as_deref()),
+        Some("Could not create thread (fakeout)")
+    );
+}
+
+// PORT test (no Java counterpart): the hand-off takes its hook on entry, so a hand-off that its
+// runnable makes while it runs on the calling thread (a caller-runs policy) does not see the outer
+// hook: the nested refusal calls only the nested hook, and the outer hand-off, which succeeded,
+// none.
+#[test]
+fn blaze_only_a_hand_off_nested_in_the_runnable_does_not_see_the_outer_refusal_hook() {
+    let inline = Arc::new(InlineOrRefusing {
+        refuse: AtomicBool::new(false),
+    });
+    let executor: Arc<dyn ExecutorService> = inline.clone();
+    let visitor = concrete_queue_visitor_on(executor.clone(), ExceptionHandlingMode::KeepGoing);
+    let (outer_calls, outer_saw) = (
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (nested_calls, nested_saw) = (
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicBool::new(false)),
+    );
+
+    // The outer runnable runs inline, sets the executor to refuse, and hands on twice: once
+    // with no hook of its own, once with one.
+    let outer = {
+        let (visitor, executor, inline) = (visitor.clone(), executor.clone(), inline.clone());
+        let nested_hook = counting_hook(&visitor, &nested_calls, &nested_saw);
+        Box::new(move || {
+            inline.refuse.store(true, Ordering::SeqCst);
+            visitor.execute_with_executor_service(Box::new(|| {}), &executor);
+            with_refusal_hook(nested_hook, || {
+                visitor.execute_with_executor_service(Box::new(|| {}), &executor)
+            });
+        })
+    };
+    with_refusal_hook(counting_hook(&visitor, &outer_calls, &outer_saw), || {
+        visitor.execute_with_executor_service(outer, &executor)
+    });
+    assert_eq!(
+        outer_calls.load(Ordering::SeqCst),
+        0,
+        "the outer hook is not called"
+    );
+    assert_eq!(
+        nested_calls.load(Ordering::SeqCst),
+        1,
+        "the nested hook is called once"
+    );
+    assert!(nested_saw.load(Ordering::SeqCst));
 }

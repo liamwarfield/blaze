@@ -61,7 +61,7 @@ impl<T: Hash + Eq + Clone> ResolvedTargets<T> {
         &self.filtered_targets
     }
 
-    // PORT: concurrentBuilder() (concurrent sets) is not ported; use `builder()`.
+    // PORT: `concurrentBuilder()` has no caller at the pin (docs/not-ported.md); use `builder()`.
     // Java: com/google/devtools/build/lib/cmdline/ResolvedTargets.java:95 ResolvedTargets.builder
     pub fn builder() -> ResolvedTargetsBuilder<T> {
         ResolvedTargetsBuilder {

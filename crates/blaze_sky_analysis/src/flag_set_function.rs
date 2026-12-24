@@ -40,10 +40,36 @@ pub struct ConfigDefinition {
 
 // Java: com/google/devtools/build/lib/runtime/ConfigFlagDefinitions.java:33 ConfigFlagDefinitions
 /// The `--config` definitions valid for this command (config name -> definitions, in rc order).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default)]
 pub struct ConfigFlagDefinitions {
     /// `ImmutableListMultimap<String, ConfigDefinition>`.
     definitions: Vec<(String, ConfigDefinition)>,
+}
+
+impl PartialEq for ConfigFlagDefinitions {
+    /// `other.definitions.equals(definitions)`: two `ImmutableListMultimap`s are equal when their
+    /// `asMap()` views are, that is the same config names, each with the same definitions in the
+    /// same order; the order of the names and how their entries interleave do not count.
+    // Java: com/google/devtools/build/lib/runtime/ConfigFlagDefinitions.java:137 ConfigFlagDefinitions.equals
+    fn eq(&self, other: &Self) -> bool {
+        let mine = self.as_map();
+        let theirs = other.as_map();
+        mine.len() == theirs.len()
+            && mine
+                .iter()
+                .all(|(name, definitions)| theirs.get(name) == Some(definitions))
+    }
+}
+
+impl Eq for ConfigFlagDefinitions {}
+
+impl Hash for ConfigFlagDefinitions {
+    /// Java's `hashCode()` ([`ConfigFlagDefinitions::java_hash_code`]), which does not depend on
+    /// the order of the names either, so equal values hash alike.
+    // Java: com/google/devtools/build/lib/runtime/ConfigFlagDefinitions.java:145 ConfigFlagDefinitions.hashCode
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_i32(self.java_hash_code());
+    }
 }
 
 /// `ConfigFlagDefinitions.ConfigValue`.
@@ -81,6 +107,15 @@ impl ConfigFlagDefinitions {
     // Java: com/google/devtools/build/lib/runtime/ConfigFlagDefinitions.java:46 ConfigFlagDefinitions.<init>
     pub fn new(definitions: Vec<(String, ConfigDefinition)>) -> Self {
         ConfigFlagDefinitions { definitions }
+    }
+
+    /// `definitions.asMap()`: each config name once, with its definitions in rc order.
+    fn as_map(&self) -> IndexMap<&str, Vec<&ConfigDefinition>> {
+        let mut grouped: IndexMap<&str, Vec<&ConfigDefinition>> = IndexMap::new();
+        for (name, definition) in &self.definitions {
+            grouped.entry(name).or_default().push(definition);
+        }
+        grouped
     }
 
     fn get_definitions(&self, name: &str) -> Vec<&ConfigDefinition> {
@@ -385,6 +420,73 @@ mod flag_set_key_tests {
             "configFlagDefinitions=com.google.devtools.build.lib.runtime.ConfigFlagDefinitions@{:x}, ",
             hash as u32
         )));
+    }
+
+    fn definition(flag: &str) -> ConfigDefinition {
+        ConfigDefinition {
+            flags: vec![flag.to_owned()],
+            rc_source: "/ws/.bazelrc".to_owned(),
+        }
+    }
+
+    fn std_hash(definitions: &ConfigFlagDefinitions) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        definitions.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// Two rc files that differ only in where `build:b` sits relative to `test:a` give, for a
+    /// `test` command, the entries `a, b, a` and `a, a, b`. Java's multimaps are equal (the same
+    /// definitions per name, in the same order), so the two commands share one FLAG_SET key.
+    // Java: com/google/devtools/build/lib/runtime/ConfigFlagDefinitions.java:137 ConfigFlagDefinitions.equals
+    #[test]
+    fn blaze_only_config_flag_definitions_ignore_how_config_names_interleave() {
+        let first = ConfigFlagDefinitions::new(vec![
+            ("a".to_owned(), definition("--x")),
+            ("b".to_owned(), definition("--y")),
+            ("a".to_owned(), definition("--z")),
+        ]);
+        let second = ConfigFlagDefinitions::new(vec![
+            ("a".to_owned(), definition("--x")),
+            ("a".to_owned(), definition("--z")),
+            ("b".to_owned(), definition("--y")),
+        ]);
+        let names_swapped = ConfigFlagDefinitions::new(vec![
+            ("b".to_owned(), definition("--y")),
+            ("a".to_owned(), definition("--x")),
+            ("a".to_owned(), definition("--z")),
+        ]);
+        assert_eq!(first, second);
+        assert_eq!(first, names_swapped);
+        assert_eq!(std_hash(&first), std_hash(&second));
+        assert_eq!(std_hash(&first), std_hash(&names_swapped));
+        assert_eq!(first.java_hash_code(), second.java_hash_code());
+        assert!(key(first) == key(second));
+    }
+
+    /// The definitions of one name keep their order: `a = [--x, --z]` and `a = [--z, --x]`
+    /// differ, as do values with a definition more or less.
+    // Java: com/google/devtools/build/lib/runtime/ConfigFlagDefinitions.java:137 ConfigFlagDefinitions.equals
+    #[test]
+    fn blaze_only_config_flag_definitions_keep_the_order_within_one_name() {
+        let first = ConfigFlagDefinitions::new(vec![
+            ("a".to_owned(), definition("--x")),
+            ("a".to_owned(), definition("--z")),
+        ]);
+        let reversed = ConfigFlagDefinitions::new(vec![
+            ("a".to_owned(), definition("--z")),
+            ("a".to_owned(), definition("--x")),
+        ]);
+        let shorter = ConfigFlagDefinitions::new(vec![("a".to_owned(), definition("--x"))]);
+        let other_name = ConfigFlagDefinitions::new(vec![
+            ("a".to_owned(), definition("--x")),
+            ("c".to_owned(), definition("--z")),
+        ]);
+        assert_ne!(first, reversed);
+        assert_ne!(first, shorter);
+        assert_ne!(shorter, first);
+        assert_ne!(first, other_name);
     }
 }
 

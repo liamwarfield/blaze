@@ -22,7 +22,8 @@ use crate::label_renderer::LabelRenderer;
 /// - `function`: the function object (a `def` or `lambda`)
 /// - `label_renderer`: a string renderer for `Label` values in argument defaults and for the
 ///   `OriginKey`'s file
-// Java: com/google/devtools/build/lib/starlarkdocextract/StarlarkFunctionInfoExtractor.java:59 StarlarkFunctionInfoExtractor.fromNameAndFunction
+// Java: com/google/devtools/build/lib/starlarkdocextract/StarlarkFunctionInfoExtractor.java:66 StarlarkFunctionInfoExtractor.fromNameAndFunction
+// Java: com/google/devtools/build/lib/starlarkdocextract/StarlarkFunctionInfoExtractor.java:72 StarlarkFunctionInfoExtractor.extract
 pub fn from_name_and_function(
     function_name: &str,
     function: Value<'_>,
@@ -92,7 +93,7 @@ fn function_location(function: Value<'_>) -> String {
     }
 }
 
-// Java: com/google/devtools/build/lib/starlarkdocextract/StarlarkFunctionInfoExtractor.java:104 StarlarkFunctionInfoExtractor.makeDocstringExtractionException
+// Java: com/google/devtools/build/lib/starlarkdocextract/StarlarkFunctionInfoExtractor.java:111 StarlarkFunctionInfoExtractor.makeDocstringExtractionException
 fn make_docstring_extraction_exception(
     function_name: &str,
     defined_location: &str,
@@ -113,7 +114,7 @@ fn make_docstring_extraction_exception(
     ExtractionException::new(message)
 }
 
-// Java: com/google/devtools/build/lib/starlarkdocextract/StarlarkFunctionInfoExtractor.java:122 StarlarkFunctionInfoExtractor.forParam
+// Java: com/google/devtools/build/lib/starlarkdocextract/StarlarkFunctionInfoExtractor.java:130 StarlarkFunctionInfoExtractor.forParam
 fn for_param(
     name: &str,
     doc_string: Option<&str>,
@@ -140,7 +141,7 @@ fn for_param(
 }
 
 /// Constructor to be used for *args or **kwargs.
-// Java: com/google/devtools/build/lib/starlarkdocextract/StarlarkFunctionInfoExtractor.java:147 StarlarkFunctionInfoExtractor.forSpecialParam
+// Java: com/google/devtools/build/lib/starlarkdocextract/StarlarkFunctionInfoExtractor.java:149 StarlarkFunctionInfoExtractor.forSpecialParam
 fn for_special_param(
     name: &str,
     doc_string: Option<&str>,

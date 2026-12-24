@@ -205,12 +205,12 @@ impl<'a> ProtoOutputFormatterCallback<'a> {
         };
         match self.output_type {
             OutputType::BINARY => {
-                out.borrow_mut().write_all(&message.to_byte_array())?;
+                out.lock().write_all(&message.to_byte_array())?;
             }
             OutputType::DELIMITED_BINARY => {
                 let mut bytes = Vec::new();
                 message.write_delimited_to(&mut bytes);
-                out.borrow_mut().write_all(&bytes)?;
+                out.lock().write_all(&bytes)?;
             }
             OutputType::TEXT => {
                 // TextFormat.printer().print(message, printStream): escapes every non-ASCII
@@ -541,7 +541,7 @@ impl OutputFormatterCallback<CqueryNode> for ProtoOutputFormatterCallback<'_> {
         }
 
         if let Some(out) = &self.base.out {
-            out.borrow_mut().flush()?;
+            out.lock().flush()?;
         }
         if let Some(print_stream) = &self.base.print_stream {
             print_stream.flush()?;

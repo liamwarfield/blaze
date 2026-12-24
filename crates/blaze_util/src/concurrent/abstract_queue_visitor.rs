@@ -1,6 +1,7 @@
 //! `AbstractQueueVisitor`: a [`QuiescingExecutor`] that wraps an [`ExecutorService`].
 // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:45 AbstractQueueVisitor
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -22,6 +23,45 @@ use super::thread_pool_executor::{NameFormatThreadFactory, ThreadPoolExecutor};
 use super::throwable::Throwable;
 use crate::check_state;
 use crate::thread_interrupt::{self, InterruptedException, ThreadInterrupt};
+
+/// What a hand-off's caller does when the executor refuses the runnable it hands on (see
+/// [`with_refusal_hook`]).
+pub type RefusalHook = Box<dyn FnOnce() + Send>;
+
+thread_local! {
+    /// The hook of the hand-off this thread is about to make ([`with_refusal_hook`]).
+    static REFUSAL_HOOK: RefCell<Option<RefusalHook>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` with `hook` as the refusal hook of the next hand-off this thread makes: the first
+/// [`AbstractQueueVisitor::execute_with_executor_service`] inside `f` takes the hook on entry
+/// (so a hand-off nested in it, as under a caller-runs policy, does not see it) and calls it only
+/// when the executor refused the runnable (the branch of `recordError`, after it). A stallable
+/// runnable that the multi-executor visitor holds until the go-ahead keeps the hook with it for
+/// its launch. A hook that no hand-off took is dropped when `f` returns.
+///
+/// PORT: no Java counterpart (blocking engine, deleted in stage 7). Java's visitor takes a
+/// refused runnable off its own count only (AbstractQueueVisitor.java:393); Blaze's Skyframe
+/// engine also counts its tasks, and the hook is how it learns that one of them will never run.
+pub fn with_refusal_hook<R>(hook: RefusalHook, f: impl FnOnce() -> R) -> R {
+    /// Puts the slot back as it was, also when `f` unwinds; a hook left unused is dropped.
+    struct Restore(Option<RefusalHook>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            let _unused =
+                REFUSAL_HOOK.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), previous));
+        }
+    }
+    let previous = REFUSAL_HOOK.with(|slot| slot.borrow_mut().replace(hook));
+    let _restore = Restore(previous);
+    f()
+}
+
+/// Takes this thread's refusal hook, if [`with_refusal_hook`] set one that no hand-off took.
+pub(crate) fn take_refusal_hook() -> Option<RefusalHook> {
+    REFUSAL_HOOK.with(|slot| slot.borrow_mut().take())
+}
 
 /// The Java class name, for the logger.
 const CLASS_NAME: &str = "com.google.devtools.build.lib.concurrent.AbstractQueueVisitor";
@@ -397,6 +437,9 @@ impl AbstractQueueVisitor {
         runnable: Runnable,
         executor_service: &Arc<dyn ExecutorService>,
     ) {
+        // PORT: the refusal hook of this hand-off (see `with_refusal_hook`), taken on entry so
+        // that a hand-off nested in this one does not see it.
+        let refusal_hook = take_refusal_hook();
         let ran = Arc::new(AtomicBool::new(false));
         let wrapped_runnable = WrappedRunnable {
             visitor: self.clone(),
@@ -423,6 +466,10 @@ impl AbstractQueueVisitor {
             // execute() itself failed, vs. a caller-runs policy on pool exhaustion, where the
             // runnable threw.
             self.record_error(Throwable::from_panic(payload));
+            // PORT: the caller learns that its runnable will not run (see `with_refusal_hook`).
+            if let Some(hook) = refusal_hook {
+                hook();
+            }
         }
     }
 
@@ -729,6 +776,12 @@ impl QuiescingExecutor for AbstractQueueVisitor {
     // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:489 AbstractQueueVisitor.blockNewActions
     fn block_new_actions(&self) -> bool {
         self.core.hooks.block_new_actions(self)
+    }
+
+    // PORT: readable through the trait (see the trait): `catastrophe != null`, the field of
+    // AbstractQueueVisitor.java:71, read at :264, :289 and :611.
+    fn has_catastrophe(&self) -> bool {
+        self.catastrophe().is_some()
     }
 
     // PORT: no Java counterpart (blocking engine, deleted in stage 7; see the trait).

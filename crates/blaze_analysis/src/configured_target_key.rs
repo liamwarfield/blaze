@@ -26,7 +26,7 @@ pub const CONFIGURED_TARGET: SkyFunctionName =
 // PORT: skipped, interning (keys are values; the evaluator compares them by value): ConfiguredTargetKey.getSkyKeyInterner
 // PORT: skipped, subclass representation (fields of this struct): ConfiguredTargetKey.ConfiguredTargetKeyWithFinalConfiguration.<init>, ConfiguredTargetKey.ToolchainDependencyConfiguredTargetKey.<init>
 // PORT: skipped, subclass representation: ConfiguredTargetKey.ToolchainDependencyConfiguredTargetKeyWithFinalConfiguration.<init>
-// PORT: skipped, serialization (remote analysis caching is not ported): ConfiguredTargetKey.valueSharingCodec, ConfiguredTargetKey.Builder.call
+// PORT: skipped, serialization (remote analysis caching, out of scope: docs/not-ported.md, row "remote analysis caching", 2026-12-04): ConfiguredTargetKey.valueSharingCodec, ConfiguredTargetKey.Builder.call
 // PORT: skipped, serialization: ConfiguredTargetKey.ConfiguredTargetKeyValueSharingCodec.autoRegister, ConfiguredTargetKey.ConfiguredTargetKeyValueSharingCodec.getEncodedClass
 // PORT: skipped, serialization: ConfiguredTargetKey.ConfiguredTargetKeyValueSharingCodec.serialize, ConfiguredTargetKey.ConfiguredTargetKeyValueSharingCodec.deserializeDeferred
 // PORT: skipped, serialization: ConfiguredTargetKey.ConfiguredTargetKeyCodec.getEncodedClass, ConfiguredTargetKey.ConfiguredTargetKeyCodec.serialize, ConfiguredTargetKey.ConfiguredTargetKeyCodec.deserializeDeferred

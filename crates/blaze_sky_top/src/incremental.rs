@@ -264,6 +264,10 @@ pub struct SkyframeIncrementalState {
     syscall_cache: Mutex<Arc<dyn blaze_vfs::syscall_cache::SyscallCache>>,
     /// Java `SkyframeExecutor.skyfocusState` and what goes with it (see `crate::skyfocus`).
     skyfocus: Mutex<crate::skyfocus::SkyfocusServerState>,
+    /// The `AbruptExitException` that `handleDiffs` threw out of the sync of this command (a stat
+    /// of a file a diff names failed), taken by the executor's creation
+    /// ([`SkyframeIncrementalState::take_handle_diffs_abrupt_exit`]).
+    handle_diffs_abrupt_exit: Mutex<Option<blaze_util::DetailedExitCode>>,
     /// The `actionCountByMnemonic` of the server's `SkyframeBuildView`: cumulative over the
     /// server's commands (`ActionLookupValueProgressReceiver.reset` does not clear it, and the
     /// build view outlives `clean`).
@@ -468,6 +472,7 @@ impl SkyframeIncrementalState {
                 blaze_vfs::syscall_cache::DefaultSyscallCache::new(),
             )),
             skyfocus: Mutex::new(crate::skyfocus::SkyfocusServerState::default()),
+            handle_diffs_abrupt_exit: Mutex::new(None),
             action_count_by_mnemonic: Arc::default(),
             action_lookup_progress_state: Arc::default(),
             incremental_build_monitor:
@@ -548,6 +553,12 @@ impl SkyframeIncrementalState {
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1636 SkyframeExecutor.setSkyfocusState
     pub fn skyfocus(&self) -> parking_lot::MutexGuard<'_, crate::skyfocus::SkyfocusServerState> {
         self.skyfocus.lock()
+    }
+
+    /// Takes the `AbruptExitException` that `handleDiffs` threw out of this command's sync, if
+    /// any (see `handle_diffs`).
+    pub fn take_handle_diffs_abrupt_exit(&self) -> Option<blaze_util::DetailedExitCode> {
+        self.handle_diffs_abrupt_exit.lock().take()
     }
 
     /// The server's evaluator now: the kept graph, or the one an executor of this command holds
@@ -1686,7 +1697,7 @@ impl SkyframeIncrementalState {
         MODIFIED_FILES.store(0, std::sync::atomic::Ordering::SeqCst);
         let ctx = EvaluationContext {
             keep_going: false,
-            parallelism: crate::skyframe_executor::DEFAULT_THREAD_COUNT,
+            parallelism: crate::skyframe_executor::default_thread_count(),
             event_handler: inputs.reporter.clone(),
             ..EvaluationContext::default()
         };
@@ -1732,11 +1743,15 @@ impl SkyframeIncrementalState {
                 ) {
                     Ok(diff) => diff,
                     Err(e) => {
-                        // PORT: Java throws the AbruptExitException (DIFF_STAT_FAILED) out of the
-                        // sync and the command fails; Blaze's sync has no failure path, so the
-                        // graph is discarded (fail safe) and the message goes to the log.
-                        debug(&format!("{}: graph discarded", e.abrupt_exit_message()));
-                        return None;
+                        // getDiff's AbruptExitException (the one of
+                        // FileSystemValueCheckerInferringAncestors.java:216-233) leaves the sync
+                        // before this path entry's diff is applied or marked processed; the
+                        // executor's creation takes it (as the Skyfocus refusal of
+                        // handle_changed_files) and fails the command.
+                        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3935 SkyframeExecutor.handleDiffsWithCompleteDiffInformation
+                        *state.handle_diffs_abrupt_exit.lock() =
+                            Some(blaze_util::DetailedExitCode::of(e.failure_detail()));
+                        return Some(evaluator);
                     }
                 };
                 // handleChangedFiles(ImmutableList.of(pathEntry), diff, 0)
@@ -2059,7 +2074,7 @@ impl SkyframeIncrementalState {
             );
             let ctx = EvaluationContext {
                 keep_going: false,
-                parallelism: crate::skyframe_executor::DEFAULT_THREAD_COUNT,
+                parallelism: crate::skyframe_executor::default_thread_count(),
                 event_handler: inputs.reporter.clone(),
                 ..EvaluationContext::default()
             };

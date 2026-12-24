@@ -7,7 +7,8 @@
 //! The GlobTestBase cases are in `glob_test_base_cases.rs`, included once per subclass: module
 //! `glob_test_base_globs` (GlobsFunctionTest) and `glob_test_base_glob` (GlobFunctionTest with
 //! `recursionInSingleFunction = true`, the GLOB function Bazel creates; the
-//! `GlobFunctionWithMultipleRecursiveFunctions` variant is not ported, see globs.rs).
+//! `GlobFunctionWithMultipleRecursiveFunctions` variant is skipped as dead at the pin:
+//! SkyframeExecutor.java:1005 creates GLOB with `recursionInSingleFunction = true`; globs.rs:1025).
 //!
 //! PORT: Java's `CustomInMemoryFs` (an in-memory file system whose `statIfFound` can be stubbed)
 //! is the scratch directory on the real file system wrapped in a `FaultInjectingFileSystem` whose

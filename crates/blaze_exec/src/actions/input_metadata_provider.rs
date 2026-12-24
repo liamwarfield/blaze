@@ -90,7 +90,7 @@ pub fn expand_artifacts(
 /// `toString()` is the `Debug` form.
 // Java: com/google/devtools/build/lib/skyframe/TreeArtifactValue.java TreeArtifactValue
 // Java: com/google/devtools/build/lib/skyframe/TreeArtifactValue.java:414 TreeArtifactValue.toString
-// PORT: skipped, no caller at the pin (TreeArtifactValueCodec, serialization, is not ported): TreeArtifactValue.empty TreeArtifactValue.getChildPaths TreeArtifactValue.childDataBuilder TreeArtifactValue.newMultiBuilder
+// PORT: skipped, no caller at the pin (the one caller of `empty` is TreeArtifactValueCodec, Skyframe serialization, out of scope: docs/not-ported.md, 2026-12-04, remote analysis caching): TreeArtifactValue.empty TreeArtifactValue.getChildPaths TreeArtifactValue.childDataBuilder TreeArtifactValue.newMultiBuilder
 // PORT: skipped, no caller at the pin: TreeArtifactValue.MultiBuilder.<init> TreeArtifactValue.MultiBuilder.addTree TreeArtifactValue.MultiBuilder.putChild TreeArtifactValue.MultiBuilder.setArchivedRepresentation TreeArtifactValue.MultiBuilder.forEach
 #[derive(Debug, Clone, Default)]
 pub struct TreeArtifactValue {
@@ -400,9 +400,10 @@ pub trait RunfilesTree: Send + Sync + fmt::Debug {
 
 /// Port of `RunfilesArtifactValue`: the artifacts behind a runfiles tree artifact.
 ///
-/// PORT: the parallel lists of filesets and their `FilesetOutputTree`s are absent
-/// (`FilesetOutputTree.addTo` is not ported); the code that builds the value fails with
-/// `unported!` for a fileset in a runfiles tree.
+/// PORT: the parallel lists of filesets and their `FilesetOutputTree`s are absent: no rule class at
+/// the pin creates a fileset artifact (docs/not-ported.md, `dead at the pin`,
+/// `RuleClass.Builder.setOutputFileKind`), and the code that builds the value checks that no input
+/// is one (`analysis/actions/runfiles_tree_action.rs`, `createRunfilesArtifactValue`).
 // Java: com/google/devtools/build/lib/actions/RunfilesArtifactValue.java:37 RunfilesArtifactValue
 #[derive(Debug, Clone)]
 pub struct RunfilesArtifactValue {
@@ -419,8 +420,8 @@ pub struct RunfilesArtifactValue {
 impl RunfilesArtifactValue {
     /// The file and tree artifacts of this runfiles tree.
     ///
-    /// PORT: Java also concatenates the filesets; this value holds none (a fileset input is
-    /// `unported!` where the input map is built).
+    /// PORT: Java also concatenates the filesets; this value holds none (see the PORT note of
+    /// the type).
     // Java: com/google/devtools/build/lib/actions/RunfilesArtifactValue.java:141 RunfilesArtifactValue.getAllArtifacts
     pub fn get_all_artifacts(&self) -> impl Iterator<Item = &ActionInputRef> {
         self.files.iter().chain(self.trees.iter())

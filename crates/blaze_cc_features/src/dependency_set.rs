@@ -80,6 +80,7 @@ impl DependencySet {
     // Java: com/google/devtools/build/lib/util/DependencySet.java:101 DependencySet.addDependency
     fn add_dependency(&mut self, dep: &str) {
         // PORT: translatePath is the identity off Windows.
+        // PORT: skipped (platform): Windows only (DependencySet.java:108-111 returns the path unchanged off Windows), and Blaze is built for Linux: DependencySet.WindowsPath.translateWindowsPath, DependencySet.WindowsPath.getUnixRoot, DependencySet.WindowsPath.determineUnixRoot, DependencySet.WindowsPath.removeWorkspace
         let dep_path = self.root.get_relative_str(dep);
         self.dependencies.push(dep_path);
     }

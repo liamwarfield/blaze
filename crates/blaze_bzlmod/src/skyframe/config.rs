@@ -284,6 +284,67 @@ fn get_absolute_path(path: &str, workspace_root: &Path, working_directory: &Path
     path
 }
 
+/// The registries of `--registries` (Bazel's default ones when it is empty) and the mirrors of
+/// each from `--module_mirrors`; a mirror for a registry that is not among them is refused
+/// (UNKNOWN_REGISTRY). The runtime's module calls this in its `beforeCommand` (blaze_runtime
+/// `bazel_modules.rs`), [`BzlmodConfig::from_repository_options`] for the values.
+// Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:618 BazelRepositoryModule.beforeCommand
+#[allow(clippy::type_complexity)]
+pub fn registries_and_module_mirrors(
+    repo_options: &ro::RepositoryOptions,
+) -> Result<(IndexSet<String>, IndexMap<String, IndexSet<String>>), BzlmodConfigError> {
+    let registries: IndexSet<String> = if !repo_options.registries.is_empty() {
+        normalize_base_urls(&repo_options.registries)
+    } else {
+        blaze_bzlmod_model::DEFAULT_REGISTRIES
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    };
+    let module_mirrors: IndexMap<String, IndexSet<String>> =
+        if !repo_options.module_mirrors.is_empty() {
+            // Last wins semantics allow previous settings to be overridden.
+            let mut registry_to_mirrors: IndexMap<String, IndexSet<String>> = IndexMap::new();
+            for (registry, mirrors) in &repo_options.module_mirrors {
+                registry_to_mirrors
+                    .insert(normalize_base_url(registry), normalize_base_urls(mirrors));
+            }
+            // The key "" returned by the option conversion defines mirrors for all registries
+            // that don't have their own explicitly defined.
+            let unknown_registries: Vec<&str> = registry_to_mirrors
+                .keys()
+                .filter(|k| !k.is_empty() && !registries.contains(*k))
+                .map(|k| k.as_str())
+                .collect();
+            if !unknown_registries.is_empty() {
+                return Err(BzlmodConfigError {
+                    message: format!(
+                        "--module_mirrors references registries not listed in --registries: {}",
+                        unknown_registries.join(", ")
+                    ),
+                    code: "UNKNOWN_REGISTRY",
+                });
+            }
+            let default_mirrors = registry_to_mirrors.get("").cloned().unwrap_or_default();
+            registries
+                .iter()
+                .map(|registry| {
+                    (
+                        registry.clone(),
+                        registry_to_mirrors
+                            .get(registry)
+                            .cloned()
+                            .unwrap_or_else(|| default_mirrors.clone()),
+                    )
+                })
+                .collect()
+        } else {
+            // DEFAULT_MODULE_MIRRORS
+            IndexMap::new()
+        };
+    Ok((registries, module_mirrors))
+}
+
 impl BzlmodConfig {
     /// The parts of `BazelRepositoryModule.beforeCommand` and `getPrecomputedValues` that
     /// produce the values the bzlmod functions read.
@@ -337,58 +398,10 @@ impl BzlmodConfig {
             .vendor_directory
             .as_ref()
             .map(|v| workspace_root.join(super::platform_path(v.get().get_path_string())));
-        // PORT: the external/vendor symlinks beforeCommand creates belong to repository fetching
-        // and vendoring (not ported).
+        // The external and vendor symlinks of beforeCommand are made by the runtime's module
+        // (blaze_runtime bazel_modules.rs, BazelRepositoryModule::before_command).
 
-        let registries: IndexSet<String> = if !repo_options.registries.is_empty() {
-            normalize_base_urls(&repo_options.registries)
-        } else {
-            blaze_bzlmod_model::DEFAULT_REGISTRIES
-                .iter()
-                .map(|s| s.to_string())
-                .collect()
-        };
-        let module_mirrors: IndexMap<String, IndexSet<String>> =
-            if !repo_options.module_mirrors.is_empty() {
-                // Last wins semantics allow previous settings to be overridden.
-                let mut registry_to_mirrors: IndexMap<String, IndexSet<String>> = IndexMap::new();
-                for (registry, mirrors) in &repo_options.module_mirrors {
-                    registry_to_mirrors
-                        .insert(normalize_base_url(registry), normalize_base_urls(mirrors));
-                }
-                // The key "" returned by the option conversion defines mirrors for all registries
-                // that don't have their own explicitly defined.
-                let unknown_registries: Vec<&str> = registry_to_mirrors
-                    .keys()
-                    .filter(|k| !k.is_empty() && !registries.contains(*k))
-                    .map(|k| k.as_str())
-                    .collect();
-                if !unknown_registries.is_empty() {
-                    return Err(BzlmodConfigError {
-                        message: format!(
-                            "--module_mirrors references registries not listed in --registries: {}",
-                            unknown_registries.join(", ")
-                        ),
-                        code: "UNKNOWN_REGISTRY",
-                    });
-                }
-                let default_mirrors = registry_to_mirrors.get("").cloned().unwrap_or_default();
-                registries
-                    .iter()
-                    .map(|registry| {
-                        (
-                            registry.clone(),
-                            registry_to_mirrors
-                                .get(registry)
-                                .cloned()
-                                .unwrap_or_else(|| default_mirrors.clone()),
-                        )
-                    })
-                    .collect()
-            } else {
-                // DEFAULT_MODULE_MIRRORS
-                IndexMap::new()
-            };
+        let (registries, module_mirrors) = registries_and_module_mirrors(repo_options)?;
 
         // PORT: skipped (rust-idiom): a server-lifetime settable holder; the repository functions are made per command and capture its value (BazelRepositoryModule.java:138/:140); IncludeScanningModule's two holders: see crates/blaze_rules/src/includescanning: MutableSupplier.<init>, MutableSupplier.get, MutableSupplier.set, MutableSupplier.toString
         // Java: com/google/devtools/build/lib/skyframe/MutableSupplier.java:24 MutableSupplier
@@ -416,8 +429,9 @@ impl BzlmodConfig {
             lockfile_mode: lockfile_mode(repo_options.lockfile_mode),
             allowed_yanked_versions: repo_options.allowed_yanked_versions.clone(),
             vendor_directory,
-            // PORT: Java keeps the previous command's value unless an hour has passed; one
-            // command per process always takes `clock.now()`.
+            // PORT: Java keeps the previous command's value unless an hour has passed; the
+            // executor replaces this one with that value when the server keeps a graph
+            // (blaze_sky_top incremental.rs, last_registry_invalidation).
             last_registry_invalidation: clock_now(),
             client_env: Arc::new(client_env),
             registry_fetcher,

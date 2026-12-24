@@ -78,6 +78,7 @@ impl FileStateType {
 /// the file contents. Currently it is a pair of a relevant timestamp and a "node id". On Linux
 /// the former is the ctime and the latter is the inode number. We might want to add the device
 /// number in the future.
+// PORT: skipped (rust-idiom): the derived PartialEq compares ctime, mtime and node_id as Java does: FileContentsProxy.equals
 // Java: com/google/devtools/build/lib/actions/FileContentsProxy.java:35 FileContentsProxy
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FileContentsProxy {

@@ -291,7 +291,14 @@ pub(crate) fn string_methods(builder: &mut MethodsBuilder) {
         this: StringValue<'v>,
         eval: &mut Evaluator<'v, '_, '_>, // BLAZE PATCH 0088
     ) -> anyhow::Result<Value<'v>> {
-        super::str_type::java_utf16_check(eval, this.as_str(), "StringModule.elems"); // BLAZE PATCH 0088
+        if super::str_type::java_utf16_mode(eval, this.as_str()) { // BLAZE PATCH 0108
+            let heap = eval.heap(); // BLAZE PATCH 0108
+            let units: Vec<Value<'v>> = super::str_type::java_utf16_elems(this.as_str()) // BLAZE PATCH 0108
+                .iter() // BLAZE PATCH 0108
+                .map(|s| heap.alloc_str(s).to_value()) // BLAZE PATCH 0108
+                .collect(); // BLAZE PATCH 0108
+            return Ok(crate::values::list::alloc_immutable_list(heap, &units)); // BLAZE PATCH 0108
+        } // BLAZE PATCH 0108
         let heap = eval.heap(); // BLAZE PATCH 0088
         let chars: Vec<Value<'v>> = this // BLAZE PATCH 0005
             .as_str()
@@ -315,15 +322,10 @@ pub(crate) fn string_methods(builder: &mut MethodsBuilder) {
     /// ```
     // BLAZE PATCH 0033: Java StringModule.java:526 capitalize:
     // `Character.toUpperCase(self.charAt(0)) + Ascii.toLowerCase(self.substring(1))`.
+    // BLAZE PATCH 0108: Java maps the first code unit (`self.charAt(0)`): a character outside the
+    // BMP starts with a surrogate and stays as it is, as `java_to_upper_case` leaves it.
     #[starlark(speculative_exec_safe)]
-    fn capitalize<'v>( // BLAZE PATCH 0088
-        this: &str,
-        eval: &mut Evaluator<'v, '_, '_>, // BLAZE PATCH 0088
-    ) -> anyhow::Result<String> {
-        // Java maps the first code unit (`self.charAt(0)`): a letter outside the BMP is left
-        // as it is there; other characters map alike.
-        let first = this.chars().next().filter(|c| c.is_alphabetic()).map_or(0, char::len_utf8); // BLAZE PATCH 0088
-        super::str_type::java_utf16_check(eval, &this[..first], "StringModule.capitalize"); // BLAZE PATCH 0088
+    fn capitalize(this: &str) -> anyhow::Result<String> {
         let mut chars = this.chars(); // BLAZE PATCH 0033
         let mut result = String::with_capacity(this.len()); // BLAZE PATCH 0033
         if let Some(first) = chars.next() { // BLAZE PATCH 0033
@@ -367,9 +369,9 @@ pub(crate) fn string_methods(builder: &mut MethodsBuilder) {
         #[starlark(require = pos, default = NoneOr::None)] end: NoneOr<i32>,
         eval: &mut Evaluator<'v, '_, '_>, // BLAZE PATCH 0088
     ) -> anyhow::Result<i32> {
-        if matches!(start, NoneOr::Other(_)) || matches!(end, NoneOr::Other(_)) { // BLAZE PATCH 0088
-            super::str_type::java_utf16_check(eval, this, "StringModule.count"); // BLAZE PATCH 0088
-        } // BLAZE PATCH 0088
+        if super::str_type::java_utf16_mode(eval, this) { // BLAZE PATCH 0108
+            return Ok(super::str_type::java_utf16_count(this, sub, start.into_option(), end.into_option())); // BLAZE PATCH 0108
+        } // BLAZE PATCH 0108
         let needle = sub; // BLAZE PATCH 0052: Java parameter name `sub`
         if let Some(StrIndices { haystack, .. }) =
             convert_str_indices(this, start.into_option(), end.into_option())
@@ -402,10 +404,14 @@ pub(crate) fn string_methods(builder: &mut MethodsBuilder) {
         #[starlark(require = pos, default = NoneOr::None)] end: NoneOr<i32>,
         eval: &mut Evaluator<'v, '_, '_>, // BLAZE PATCH 0088
     ) -> anyhow::Result<bool> {
-        if matches!(start, NoneOr::Other(_)) || matches!(end, NoneOr::Other(_)) { // BLAZE PATCH 0088
-            super::str_type::java_utf16_check(eval, this, "StringModule.endsWith"); // BLAZE PATCH 0088
-        } // BLAZE PATCH 0088
         let suffix = java_string_or_tuple("endswith", sub)?; // BLAZE PATCH 0052: Java parameter name `sub`
+        if super::str_type::java_utf16_mode(eval, this) { // BLAZE PATCH 0108
+            let test = super::str_type::java_utf16_affix(this, start.into_option(), end.into_option(), false); // BLAZE PATCH 0108
+            return Ok(match suffix { // BLAZE PATCH 0108
+                StringOrTuple::String(x) => test(x), // BLAZE PATCH 0108
+                StringOrTuple::Tuple(xs) => xs.items.iter().any(|&x| test(x)), // BLAZE PATCH 0108
+            }); // BLAZE PATCH 0108
+        } // BLAZE PATCH 0108
         let haystack = match convert_str_indices(this, start.into_option(), end.into_option()) {
             Some(StrIndices { haystack, .. }) => haystack,
             None => return Ok(false),
@@ -445,7 +451,9 @@ pub(crate) fn string_methods(builder: &mut MethodsBuilder) {
         #[starlark(require = pos, default = NoneOr::None)] end: NoneOr<i32>,
         eval: &mut Evaluator<'v, '_, '_>, // BLAZE PATCH 0088
     ) -> anyhow::Result<i32> {
-        super::str_type::java_utf16_check(eval, this, "StringModule.find"); // BLAZE PATCH 0088
+        if super::str_type::java_utf16_mode(eval, this) { // BLAZE PATCH 0108
+            return Ok(super::str_type::java_utf16_string_find(true, this, sub, start.into_option(), end.into_option())); // BLAZE PATCH 0108
+        } // BLAZE PATCH 0108
         let needle = sub; // BLAZE PATCH 0052: Java parameter name `sub`
         if let Some(StrIndices { start, haystack }) =
             convert_str_indices(this, start.into_option(), end.into_option())
@@ -550,7 +558,13 @@ pub(crate) fn string_methods(builder: &mut MethodsBuilder) {
         #[starlark(require = pos, default = NoneOr::None)] end: NoneOr<i32>,
         eval: &mut Evaluator<'v, '_, '_>, // BLAZE PATCH 0088
     ) -> anyhow::Result<i32> {
-        super::str_type::java_utf16_check(eval, this, "StringModule.index"); // BLAZE PATCH 0088
+        if super::str_type::java_utf16_mode(eval, this) { // BLAZE PATCH 0108
+            let i = super::str_type::java_utf16_string_find(true, this, sub, start.into_option(), end.into_option()); // BLAZE PATCH 0108
+            if i >= 0 { // BLAZE PATCH 0108
+                return Ok(i); // BLAZE PATCH 0108
+            } // BLAZE PATCH 0108
+            return Err(anyhow::anyhow!("substring not found")); // BLAZE PATCH 0108
+        } // BLAZE PATCH 0108
         let needle = sub; // BLAZE PATCH 0052: Java parameter name `sub`
         if let Some(StrIndices { start, haystack }) =
             convert_str_indices(this, start.into_option(), end.into_option())
@@ -854,9 +868,11 @@ pub(crate) fn string_methods(builder: &mut MethodsBuilder) {
         // UTF-16 units, so a character outside the BMP in both strings can match by one of its
         // surrogates.
         if let Some(c) = chars // BLAZE PATCH 0088
-            && c.as_bytes().iter().any(|b| *b >= 0xF0) // BLAZE PATCH 0088
+            && super::str_type::java_has_supplementary(c) // BLAZE PATCH 0108
+            && super::str_type::java_utf16_mode(eval, this.as_str()) // BLAZE PATCH 0108
         { // BLAZE PATCH 0088
-            super::str_type::java_utf16_check(eval, this.as_str(), "StringModule.lstrip"); // BLAZE PATCH 0088
+            let res = super::str_type::java_utf16_strip(this.as_str(), c, true, false, "StringModule.lstrip"); // BLAZE PATCH 0108
+            return Ok(eval.heap().alloc_str(&res)); // BLAZE PATCH 0108
         } // BLAZE PATCH 0088
         let res = this.trim_start_matches(java_strip_matcher(chars, eval)); // BLAZE PATCH 0034
         if res.len() == this.len() {
@@ -987,7 +1003,9 @@ pub(crate) fn string_methods(builder: &mut MethodsBuilder) {
         #[starlark(require = pos, default = NoneOr::None)] end: NoneOr<i32>,
         eval: &mut Evaluator<'v, '_, '_>, // BLAZE PATCH 0088
     ) -> anyhow::Result<i32> {
-        super::str_type::java_utf16_check(eval, this, "StringModule.rfind"); // BLAZE PATCH 0088
+        if super::str_type::java_utf16_mode(eval, this) { // BLAZE PATCH 0108
+            return Ok(super::str_type::java_utf16_string_find(false, this, sub, start.into_option(), end.into_option())); // BLAZE PATCH 0108
+        } // BLAZE PATCH 0108
         let needle = sub; // BLAZE PATCH 0052: Java parameter name `sub`
         if let Some(StrIndices { start, haystack }) =
             convert_str_indices(this, start.into_option(), end.into_option())
@@ -1025,7 +1043,13 @@ pub(crate) fn string_methods(builder: &mut MethodsBuilder) {
         #[starlark(require = pos, default = NoneOr::None)] end: NoneOr<i32>,
         eval: &mut Evaluator<'v, '_, '_>, // BLAZE PATCH 0088
     ) -> anyhow::Result<i32> {
-        super::str_type::java_utf16_check(eval, this, "StringModule.rindex"); // BLAZE PATCH 0088
+        if super::str_type::java_utf16_mode(eval, this) { // BLAZE PATCH 0108
+            let i = super::str_type::java_utf16_string_find(false, this, sub, start.into_option(), end.into_option()); // BLAZE PATCH 0108
+            if i >= 0 { // BLAZE PATCH 0108
+                return Ok(i); // BLAZE PATCH 0108
+            } // BLAZE PATCH 0108
+            return Err(anyhow::anyhow!("substring not found")); // BLAZE PATCH 0108
+        } // BLAZE PATCH 0108
         let needle = sub; // BLAZE PATCH 0052: Java parameter name `sub`
         if let Some(StrIndices { start, haystack }) =
             convert_str_indices(this, start.into_option(), end.into_option())
@@ -1144,9 +1168,11 @@ pub(crate) fn string_methods(builder: &mut MethodsBuilder) {
         // UTF-16 units, so a character outside the BMP in both strings can match by one of its
         // surrogates.
         if let Some(c) = chars // BLAZE PATCH 0088
-            && c.as_bytes().iter().any(|b| *b >= 0xF0) // BLAZE PATCH 0088
+            && super::str_type::java_has_supplementary(c) // BLAZE PATCH 0108
+            && super::str_type::java_utf16_mode(eval, this.as_str()) // BLAZE PATCH 0108
         { // BLAZE PATCH 0088
-            super::str_type::java_utf16_check(eval, this.as_str(), "StringModule.rstrip"); // BLAZE PATCH 0088
+            let res = super::str_type::java_utf16_strip(this.as_str(), c, false, true, "StringModule.rstrip"); // BLAZE PATCH 0108
+            return Ok(eval.heap().alloc_str(&res)); // BLAZE PATCH 0108
         } // BLAZE PATCH 0088
         let res = this.trim_end_matches(java_strip_matcher(chars, eval)); // BLAZE PATCH 0034
         if res.len() == this.len() {
@@ -1311,10 +1337,14 @@ pub(crate) fn string_methods(builder: &mut MethodsBuilder) {
         #[starlark(require = pos, default = NoneOr::None)] end: NoneOr<i32>,
         eval: &mut Evaluator<'v, '_, '_>, // BLAZE PATCH 0088
     ) -> anyhow::Result<bool> {
-        if matches!(start, NoneOr::Other(_)) || matches!(end, NoneOr::Other(_)) { // BLAZE PATCH 0088
-            super::str_type::java_utf16_check(eval, this, "StringModule.startsWith"); // BLAZE PATCH 0088
-        } // BLAZE PATCH 0088
         let prefix = java_string_or_tuple("startswith", sub)?; // BLAZE PATCH 0052: Java parameter name `sub`
+        if super::str_type::java_utf16_mode(eval, this) { // BLAZE PATCH 0108
+            let test = super::str_type::java_utf16_affix(this, start.into_option(), end.into_option(), true); // BLAZE PATCH 0108
+            return Ok(match prefix { // BLAZE PATCH 0108
+                StringOrTuple::String(x) => test(x), // BLAZE PATCH 0108
+                StringOrTuple::Tuple(xs) => xs.items.iter().any(|&x| test(x)), // BLAZE PATCH 0108
+            }); // BLAZE PATCH 0108
+        } // BLAZE PATCH 0108
         let haystack = match convert_str_indices(this, start.into_option(), end.into_option()) {
             Some(StrIndices { haystack, .. }) => haystack,
             None => return Ok(false),
@@ -1353,9 +1383,11 @@ pub(crate) fn string_methods(builder: &mut MethodsBuilder) {
         // UTF-16 units, so a character outside the BMP in both strings can match by one of its
         // surrogates.
         if let Some(c) = chars // BLAZE PATCH 0088
-            && c.as_bytes().iter().any(|b| *b >= 0xF0) // BLAZE PATCH 0088
+            && super::str_type::java_has_supplementary(c) // BLAZE PATCH 0108
+            && super::str_type::java_utf16_mode(eval, this.as_str()) // BLAZE PATCH 0108
         { // BLAZE PATCH 0088
-            super::str_type::java_utf16_check(eval, this.as_str(), "StringModule.strip"); // BLAZE PATCH 0088
+            let res = super::str_type::java_utf16_strip(this.as_str(), c, true, true, "StringModule.strip"); // BLAZE PATCH 0108
+            return Ok(eval.heap().alloc_str(&res)); // BLAZE PATCH 0108
         } // BLAZE PATCH 0088
         let res = this.trim_matches(java_strip_matcher(chars, eval)); // BLAZE PATCH 0034
         if res.len() == this.len() {
@@ -1382,18 +1414,9 @@ pub(crate) fn string_methods(builder: &mut MethodsBuilder) {
     /// ```
     // BLAZE PATCH 0033: Java StringModule.java:542 title, with `Character` per char.
     #[starlark(speculative_exec_safe)]
-    fn title<'v>( // BLAZE PATCH 0088
-        this: &str,
-        eval: &mut Evaluator<'v, '_, '_>, // BLAZE PATCH 0088
-    ) -> anyhow::Result<String> {
-        // Java tests and maps code units (`Character.isLetter(char)`): a letter outside the BMP
-        // is no letter there; other characters behave alike.
-        if !eval.utf8_byte_strings() { // BLAZE PATCH 0088
-            for c in this.chars().filter(|c| *c > '\u{FFFF}' && c.is_alphabetic()) { // BLAZE PATCH 0088
-                let mut buf = [0u8; 4]; // BLAZE PATCH 0088
-                super::str_type::java_utf16_check(eval, c.encode_utf8(&mut buf), "StringModule.title"); // BLAZE PATCH 0088
-            } // BLAZE PATCH 0088
-        } // BLAZE PATCH 0088
+    // BLAZE PATCH 0108: Java tests and maps code units (`Character.isLetter(char)`): a character
+    // outside the BMP is two surrogates, no letter, as `java_is_letter` says.
+    fn title(this: &str) -> anyhow::Result<String> {
         let mut previous_was_letter = false; // BLAZE PATCH 0033
         let mut result = String::with_capacity(this.len());
         for c in this.chars() {

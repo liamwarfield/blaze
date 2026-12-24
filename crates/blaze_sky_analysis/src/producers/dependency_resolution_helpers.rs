@@ -251,13 +251,26 @@ fn visit_rule(
     base_target_unloaded_toolchain_contexts: Option<&ToolchainCollection<UnloadedToolchainContext>>,
     outgoing_labels: &mut DependencyLabels,
 ) -> Result<(), Failure> {
+    // Java gives both checks the node as their message, so the message is
+    // TargetAndConfiguration.toString (label + " (" + configuration.shortId() + ")",
+    // TargetAndConfiguration.java:57), which itself throws a NullPointerException when the
+    // configuration is null; a failing checkNotNull therefore never shows the label.
+    // Java: com/google/devtools/build/lib/analysis/DependencyResolutionHelpers.java:304 DependencyResolutionHelpers.visitRule
     let rule = node
         .get_target()
         .as_rule()
-        .unwrap_or_else(|| panic!("IllegalArgumentException: {}", node.get_label()));
+        .unwrap_or_else(|| match node.get_configuration() {
+            Some(configuration) => panic!(
+                "IllegalArgumentException: {} ({})",
+                node.get_label(),
+                configuration.short_id()
+            ),
+            None => panic!("NullPointerException"),
+        });
+    // Java: com/google/devtools/build/lib/analysis/DependencyResolutionHelpers.java:305 DependencyResolutionHelpers.visitRule
     let rule_config = node
         .get_configuration()
-        .unwrap_or_else(|| panic!("NullPointerException: {}", node.get_label()));
+        .unwrap_or_else(|| panic!("NullPointerException"));
 
     if let Err(ex) = attribute_map.validate_attributes() {
         return Err(Failure {

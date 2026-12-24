@@ -634,28 +634,180 @@ pub(crate) fn java_string_cmp(a: &str, b: &str) -> std::cmp::Ordering { // BLAZE
     } // BLAZE PATCH 0084
 } // BLAZE PATCH 0084
 
-/// BLAZE PATCH 0088: with `--internal_starlark_utf_8_byte_strings=false` Java's strings are
-/// UTF-16: lengths, indices, slices and positions count UTF-16 code units, and a character
-/// outside the BMP is two of them. Blaze keeps one string form (code points), right for every
-/// BMP text; an operation whose result counts code units fails loudly on a string with a
-/// character outside the BMP in that mode (`java`: the Java method). With the flag true (the
-/// default) the cost is one test of the evaluator's flag.
-#[inline(always)] // BLAZE PATCH 0088
-pub(crate) fn java_utf16_check(eval: &crate::eval::Evaluator, s: &str, java: &str) { // BLAZE PATCH 0088
-    if !eval.utf8_byte_strings { // BLAZE PATCH 0088
-        java_utf16_check_slow(s, java); // BLAZE PATCH 0088
-    } // BLAZE PATCH 0088
-} // BLAZE PATCH 0088
+/// BLAZE PATCH 0108 (in place of patch 0088's loud check): with
+/// `--internal_starlark_utf_8_byte_strings=false` Java's strings are UTF-16: lengths, indices,
+/// slices and positions count UTF-16 code units, and a character outside the BMP is two of them.
+/// Blaze keeps one string form (code points), the same for every BMP text; an operation on a
+/// string that holds a character outside the BMP computes in code units in that mode. With the
+/// flag true (the default) the cost is one test of the evaluator's flag.
+#[inline(always)] // BLAZE PATCH 0108
+pub(crate) fn java_utf16_mode(eval: &crate::eval::Evaluator, s: &str) -> bool { // BLAZE PATCH 0108
+    !eval.utf8_byte_strings && java_has_supplementary(s) // BLAZE PATCH 0108
+} // BLAZE PATCH 0108
 
-#[cold] // BLAZE PATCH 0088
-#[inline(never)] // BLAZE PATCH 0088
-fn java_utf16_check_slow(s: &str, java: &str) { // BLAZE PATCH 0088
-    // A character outside the BMP is the only one encoded in four UTF-8 bytes (lead 0xF0..).
-    if s.as_bytes().iter().any(|b| *b >= 0xF0) { // BLAZE PATCH 0088
-        // Text of blaze_util's `unported!`.
-        panic!( // BLAZE PATCH 0088
-            "blaze: not ported yet: {java}: UTF-16 code units of a character outside the BMP \
-             with --internal_starlark_utf_8_byte_strings=false" // BLAZE PATCH 0088
-        ); // BLAZE PATCH 0088
-    } // BLAZE PATCH 0088
-} // BLAZE PATCH 0088
+/// BLAZE PATCH 0108: whether `s` holds a character outside the BMP, the only one encoded in four
+/// UTF-8 bytes (lead byte 0xF0 or above).
+pub(crate) fn java_has_supplementary(s: &str) -> bool { // BLAZE PATCH 0108
+    s.as_bytes().iter().any(|b| *b >= 0xF0) // BLAZE PATCH 0108
+} // BLAZE PATCH 0108
+
+/// BLAZE PATCH 0108: the UTF-16 code units of `s` (Java's `String`).
+pub(crate) fn java_utf16_units(s: &str) -> Vec<u16> { // BLAZE PATCH 0108
+    s.encode_utf16().collect() // BLAZE PATCH 0108
+} // BLAZE PATCH 0108
+
+/// BLAZE PATCH 0108: the string of the code units `units`, the result of the Java method `java`.
+pub(crate) fn java_utf16_string(units: &[u16], java: &str) -> String { // BLAZE PATCH 0108
+    match String::from_utf16(units) { // BLAZE PATCH 0108
+        Ok(s) => s, // BLAZE PATCH 0108
+        Err(_) => java_utf16_unpaired(java), // BLAZE PATCH 0108
+    } // BLAZE PATCH 0108
+} // BLAZE PATCH 0108
+
+// BLAZE PATCH 0108: PORT: not ported yet: a result that holds an unpaired surrogate. Java's
+// strings can hold one (`t[1]` of `"a" + U+1F639 + "b"` is its high surrogate alone); Blaze's
+// `str` cannot. Porting it needs a string form that keeps UTF-16 code units (WTF-8 or UTF-16 in
+// `StarlarkStr`), which would also cover everything done with such a value afterwards: its
+// `json.encode` (U+FFFD, Json.java:306), its printing (`?`), `+`, `==`, `hash`, `find`, `join`
+// and `repr`. In Bazel a character outside the BMP gets into a string only through `json.decode`
+// of `\u` escapes with the flag false: files are read one char per byte in both modes, and the
+// flag is read only at StringModule.java:332 and Json.java:353, :563, :571.
+#[cold] // BLAZE PATCH 0108
+#[inline(never)] // BLAZE PATCH 0108
+fn java_utf16_unpaired(java: &str) -> ! { // BLAZE PATCH 0108
+    // BLAZE PATCH 0108: the text of blaze_util's `unported!`.
+    panic!( // BLAZE PATCH 0108
+        "blaze: not ported yet: {java}: a result that holds an unpaired surrogate (UTF-16) with \
+         --internal_starlark_utf_8_byte_strings=false" // BLAZE PATCH 0108
+    ) // BLAZE PATCH 0108
+} // BLAZE PATCH 0108
+
+/// BLAZE PATCH 0108: Java `StringModule.substringIndices` (StringModule.java:111) for a string of
+/// `n` code units: each bound through `EvalUtils.toIndex` (EvalUtils.java:63), then an end before
+/// the start is the start.
+pub(crate) fn java_substring_indices(n: usize, start: Option<i32>, end: Option<i32>) -> (usize, usize) { // BLAZE PATCH 0108
+    let n = n as i64; // BLAZE PATCH 0108
+    let to_index = |i: i32| { // BLAZE PATCH 0108
+        let i = if i < 0 { i as i64 + n } else { i as i64 }; // BLAZE PATCH 0108
+        i.clamp(0, n) as usize // BLAZE PATCH 0108
+    }; // BLAZE PATCH 0108
+    let lo = start.map_or(0, to_index); // BLAZE PATCH 0108
+    let hi = end.map_or(n as usize, to_index).max(lo); // BLAZE PATCH 0108
+    (lo, hi) // BLAZE PATCH 0108
+} // BLAZE PATCH 0108
+
+/// BLAZE PATCH 0108: the first (`forward`) or the last position of `sub` in `units`, as Java's
+/// `String.indexOf(sub, from, to)` and `substring(from, to).lastIndexOf(sub)` relative to `from`
+/// (StringModule.java:568 stringFind); an empty `sub` is at the start or at the end.
+pub(crate) fn java_utf16_find(units: &[u16], sub: &[u16], forward: bool) -> Option<usize> { // BLAZE PATCH 0108
+    if sub.is_empty() { // BLAZE PATCH 0108
+        return Some(if forward { 0 } else { units.len() }); // BLAZE PATCH 0108
+    } // BLAZE PATCH 0108
+    if sub.len() > units.len() { // BLAZE PATCH 0108
+        return None; // BLAZE PATCH 0108
+    } // BLAZE PATCH 0108
+    let mut windows = units.windows(sub.len()); // BLAZE PATCH 0108
+    if forward { // BLAZE PATCH 0108
+        windows.position(|w| w == sub) // BLAZE PATCH 0108
+    } else { // BLAZE PATCH 0108
+        windows.rposition(|w| w == sub) // BLAZE PATCH 0108
+    } // BLAZE PATCH 0108
+} // BLAZE PATCH 0108
+
+/// BLAZE PATCH 0108: Java `StringModule.stringFind` (StringModule.java:568) in code units, for
+/// `find`, `rfind`, `index` and `rindex`.
+pub(crate) fn java_utf16_string_find( // BLAZE PATCH 0108
+    forward: bool, // BLAZE PATCH 0108
+    s: &str, // BLAZE PATCH 0108
+    sub: &str, // BLAZE PATCH 0108
+    start: Option<i32>, // BLAZE PATCH 0108
+    end: Option<i32>, // BLAZE PATCH 0108
+) -> i32 { // BLAZE PATCH 0108
+    let units = java_utf16_units(s); // BLAZE PATCH 0108
+    let (lo, hi) = java_substring_indices(units.len(), start, end); // BLAZE PATCH 0108
+    java_utf16_find(&units[lo..hi], &java_utf16_units(sub), forward).map_or(-1, |i| (lo + i) as i32) // BLAZE PATCH 0108
+} // BLAZE PATCH 0108
+
+/// BLAZE PATCH 0108: Java `StringModule.count` (StringModule.java:906) in code units: an empty
+/// `sub` counts `end - start + 1`, else the matches that do not overlap.
+pub(crate) fn java_utf16_count(s: &str, sub: &str, start: Option<i32>, end: Option<i32>) -> i32 { // BLAZE PATCH 0108
+    let units = java_utf16_units(s); // BLAZE PATCH 0108
+    let (lo, hi) = java_substring_indices(units.len(), start, end); // BLAZE PATCH 0108
+    if sub.is_empty() { // BLAZE PATCH 0108
+        return (hi - lo + 1) as i32; // BLAZE PATCH 0108
+    } // BLAZE PATCH 0108
+    let sub = java_utf16_units(sub); // BLAZE PATCH 0108
+    let (mut count, mut i) = (0, lo); // BLAZE PATCH 0108
+    while let Some(p) = java_utf16_find(&units[i..hi], &sub, true) { // BLAZE PATCH 0108
+        count += 1; // BLAZE PATCH 0108
+        i += p + sub.len(); // BLAZE PATCH 0108
+    } // BLAZE PATCH 0108
+    count // BLAZE PATCH 0108
+} // BLAZE PATCH 0108
+
+/// BLAZE PATCH 0108: Java `substringStartsWith` (StringModule.java:1071, `prefix`) and
+/// `substringEndsWith` (:988) in code units: whether `s[start:end]` starts (ends) with an argument.
+pub(crate) fn java_utf16_affix( // BLAZE PATCH 0108
+    s: &str, // BLAZE PATCH 0108
+    start: Option<i32>, // BLAZE PATCH 0108
+    end: Option<i32>, // BLAZE PATCH 0108
+    prefix: bool, // BLAZE PATCH 0108
+) -> impl Fn(&str) -> bool { // BLAZE PATCH 0108
+    let units = java_utf16_units(s); // BLAZE PATCH 0108
+    let (lo, hi) = java_substring_indices(units.len(), start, end); // BLAZE PATCH 0108
+    move |x: &str| { // BLAZE PATCH 0108
+        let x = java_utf16_units(x); // BLAZE PATCH 0108
+        let hay = &units[lo..hi]; // BLAZE PATCH 0108
+        if prefix { hay.starts_with(&x) } else { hay.ends_with(&x) } // BLAZE PATCH 0108
+    } // BLAZE PATCH 0108
+} // BLAZE PATCH 0108
+
+/// BLAZE PATCH 0108: Java `String.length()` for `len` (MethodLibrary.java:418): code units.
+pub(crate) fn java_utf16_len(s: &str) -> i32 { // BLAZE PATCH 0108
+    s.encode_utf16().count() as i32 // BLAZE PATCH 0108
+} // BLAZE PATCH 0108
+
+/// BLAZE PATCH 0108: Java `EvalUtils.index` of a string (EvalUtils.java:494-497) in code units:
+/// the index through `getSequenceIndex` (EvalUtils.java:45), the unit at it.
+pub(crate) fn java_utf16_index<'v>(s: &str, index: Value<'v>, heap: Heap<'v>) -> crate::Result<Value<'v>> { // BLAZE PATCH 0108
+    let units = java_utf16_units(s); // BLAZE PATCH 0108
+    let i = crate::values::index::java_to_int(index, "string index")?; // BLAZE PATCH 0108
+    let i = crate::values::index::java_sequence_index(i, units.len() as i32)? as usize; // BLAZE PATCH 0108
+    Ok(heap.alloc_str(&java_utf16_string(&units[i..=i], "EvalUtils.index")).to_value()) // BLAZE PATCH 0108
+} // BLAZE PATCH 0108
+
+/// BLAZE PATCH 0108: Java `StringModule.slice` (StringModule.java:69, by `Starlark.slice`) in code
+/// units.
+pub(crate) fn java_utf16_slice<'v>( // BLAZE PATCH 0108
+    s: &str, // BLAZE PATCH 0108
+    start: Option<Value<'v>>, // BLAZE PATCH 0108
+    stop: Option<Value<'v>>, // BLAZE PATCH 0108
+    stride: Option<Value<'v>>, // BLAZE PATCH 0108
+    heap: Heap<'v>, // BLAZE PATCH 0108
+) -> crate::Result<Value<'v>> { // BLAZE PATCH 0108
+    let units = apply_slice(&java_utf16_units(s), start, stop, stride)?; // BLAZE PATCH 0108
+    Ok(heap.alloc_str(&java_utf16_string(&units, "StringModule.slice")).to_value()) // BLAZE PATCH 0108
+} // BLAZE PATCH 0108
+
+/// BLAZE PATCH 0108: Java `StringModule.elems` (StringModule.java:932): one string per code unit.
+pub(crate) fn java_utf16_elems(s: &str) -> Vec<String> { // BLAZE PATCH 0108
+    java_utf16_units(s) // BLAZE PATCH 0108
+        .iter() // BLAZE PATCH 0108
+        .map(|u| java_utf16_string(std::slice::from_ref(u), "StringModule.elems")) // BLAZE PATCH 0108
+        .collect() // BLAZE PATCH 0108
+} // BLAZE PATCH 0108
+
+/// BLAZE PATCH 0108: Java `stringLStrip` (`left`) and `stringRStrip` (`right`)
+/// (StringModule.java:213, :222) with `CharMatcher.anyOf(chars)` (:331), which tests code units.
+pub(crate) fn java_utf16_strip(s: &str, chars: &str, left: bool, right: bool, java: &str) -> String { // BLAZE PATCH 0108
+    let units = java_utf16_units(s); // BLAZE PATCH 0108
+    let set = java_utf16_units(chars); // BLAZE PATCH 0108
+    let (mut lo, mut hi) = (0, units.len()); // BLAZE PATCH 0108
+    while right && hi > 0 && set.contains(&units[hi - 1]) { // BLAZE PATCH 0108
+        hi -= 1; // BLAZE PATCH 0108
+    } // BLAZE PATCH 0108
+    while left && lo < hi && set.contains(&units[lo]) { // BLAZE PATCH 0108
+        lo += 1; // BLAZE PATCH 0108
+    } // BLAZE PATCH 0108
+    java_utf16_string(&units[lo..hi], java) // BLAZE PATCH 0108
+} // BLAZE PATCH 0108

@@ -23,7 +23,7 @@ const MAX_COMPRESSED_CHUNK_SIZE: usize = 16777216 - 1;
 fn decompression_exception(message: impl Into<String>) -> io::Error {
     io::Error::other(JavaException {
         class_name: "io.netty.handler.codec.compression.DecompressionException",
-        message: message.into(),
+        message: Some(message.into()),
     })
 }
 
@@ -247,7 +247,7 @@ fn snappy_decode(mut input: &[u8]) -> io::Result<Vec<u8>> {
     let too_large = || {
         io::Error::other(JavaException {
             class_name: "java.lang.IndexOutOfBoundsException",
-            message: "the decoded chunk exceeds 65536 bytes".to_string(),
+            message: Some("the decoded chunk exceeds 65536 bytes".to_string()),
         })
     };
     while let Some((&tag, rest)) = input.split_first() {

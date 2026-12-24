@@ -113,6 +113,7 @@ impl BlazeCommandDispatcher {
     ///
     /// `Err` is Java's `InterruptedException`: the command was interrupted while it waited for
     /// the command lock ([`LockingMode::WAIT`]).
+    // Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:162 BlazeCommandDispatcher.exec
     // Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:192 BlazeCommandDispatcher.exec
     pub fn exec(
         &self,
@@ -810,7 +811,10 @@ impl BlazeCommandDispatcher {
                 reporter.clone(),
                 ui_filter.clone(),
             ));
-            crate::commands::query::prepare_package_loading();
+            crate::commands::query::prepare_package_loading(
+                env.get_package_locator(),
+                env.get_ui_event_handler(),
+            );
             let skyframe_executor =
                 match crate::commands::query::create_skyframe_executor_reporting_to(
                     &env,
@@ -1132,6 +1136,8 @@ impl BlazeCommandDispatcher {
         result: BlazeCommandResult,
         out_err: &OutErr,
     ) -> BlazeCommandResult {
+        // The finally block is outside the try: a crash in afterCommand halts the server.
+        crate::bugreport::leave_command_try();
         let new_result = self.after_command(env, result.clone(), out_err, true);
         // `!newResult.equals(result)`: BlazeCommandResult does not override equals, and
         // afterCommand always returns a new result (BlazeCommandResult.withResponseExtensions),

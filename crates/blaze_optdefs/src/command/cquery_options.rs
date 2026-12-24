@@ -516,6 +516,7 @@ mod generated_tests {
 
 // Java: com/google/devtools/build/lib/query2/cquery/CqueryOptions.java:35 CqueryOptions.Transitions
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.query2.cquery.CqueryOptions$Transitions"]
     /// How much information to output about transitions.
     // FULL includes everything in LITE plus transition's effect on options; LITE includes which
     // attribute the transition is applied on and class name of transition; NONE is the default.

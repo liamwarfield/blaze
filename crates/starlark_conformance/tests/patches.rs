@@ -4740,13 +4740,17 @@ fn eval_mode(src: &'static str, utf8_byte_strings: bool) -> Result<String, Strin
         .unwrap()
 }
 
-/// Patch 0088: with `--internal_starlark_utf_8_byte_strings=false` (Java's UTF-16 strings) an
-/// operation whose result counts UTF-16 code units fails loudly on a string with a character
-/// outside the BMP; BMP text, and operations that do not count units, behave as in Java.
-/// Expected values: Bazel's interpreter in that mode (java/StarlarkProbe.java `unicode`,
-/// `~/.cache/blaze/work/debugger-fix/utf16/cases`).
+/// Patch 0108 (in place of 0088's loud check): with `--internal_starlark_utf_8_byte_strings=false`
+/// (Java's UTF-16 strings) operations on a string holding a character outside the BMP count UTF-16
+/// code units; a result that holds an unpaired surrogate fails loudly at one site. Expected values:
+/// the oracle with the flag false (`~/.cache/blaze/work/debugger-fix/x3-probe/out/oracle-x3.txt`,
+/// sha256 5da09adde6005ba6c54f9bbc72e3c9e6ab46915df30133f50a1f99796d6ff217; the probe's
+/// `ws/rows.bzl`): the strings are made by `json.decode` (Bazel reads files one char per byte) and
+/// each value is fingerprinted as `[len, hash]` (Java's `String.hashCode`). The first block (BMP
+/// text and operations that never counted units) is 0088's, from Bazel's interpreter in that mode
+/// (java/StarlarkProbe.java `unicode`, `~/.cache/blaze/work/debugger-fix/utf16/cases`).
 #[test]
-fn patch_0088_utf16_units_outside_the_bmp() {
+fn patch_0108_utf16_code_units_outside_the_bmp() {
     let allowed = r#"s = "aé€x"
 t = "a😹b"
 r = [len(s), s[2], s[1:3], s.elems(), s.find("x"), s.rfind("é"), s.index("€"), s.rindex("a"),
@@ -4759,40 +4763,195 @@ r = [len(s), s[2], s[1:3], s.elems(), s.find("x"), s.rfind("é"), s.index("€")
         eval_mode(allowed, false),
         Ok(r#"[4, "€", "é€", ["a", "é", "€", "x"], 3, 1, 2, 0, 1, True, True, "Éa", "Éa B", 1, True, True, "A😹", "\"a😹b\"", 57851461, "😹a", "A😹 B", ["a", "b"], "a-b", True, ["a", "a😹b"]]"#.to_owned())
     );
-    let rows: [(&str, &str); 16] = [
-        ("len(t)", "MethodLibrary.len"),
-        ("t[1]", "StringModule.index"),
-        ("t[0:2]", "StringModule.slice"),
-        ("t.elems()", "StringModule.elems"),
-        ("t.find(\"b\")", "StringModule.find"),
-        ("t.rfind(\"a\")", "StringModule.rfind"),
-        ("t.index(\"b\")", "StringModule.index"),
-        ("t.rindex(\"b\")", "StringModule.rindex"),
-        ("t.count(\"b\", 1)", "StringModule.count"),
-        ("t.startswith(\"b\", 2)", "StringModule.startsWith"),
-        ("t.endswith(\"a\", 0, 1)", "StringModule.endsWith"),
-        ("\"\u{10428}a\".capitalize()", "StringModule.capitalize"),
-        ("\"a\u{10400}\".title()", "StringModule.title"),
+    const PRELUDE: &str = r#"def J(s):
+    return json.decode('"' + s + '"')
+
+d = J("\\ud83d\\ude39")   # U+1F639
+d8 = J("\\ud83d\\ude38")  # U+1F638, same high surrogate
+e = J("\\ud83e\\udcb9")   # U+1F8B9, other high surrogate
+dl = J("\\ud801\\udc28")  # U+10428, a lower-case letter
+du = J("\\ud801\\udc00")  # U+10400, its upper case
+f = J("\\ud83e\\ude39")   # U+1FA39, the same low surrogate as d
+g = J("\\ud83d\\udc00")   # U+1F400, the same high surrogate as d
+t = "a" + d + "b"
+
+def fp1(v):
+    if type(v) == "string":
+        return [len(v), hash(v)]
+    return v
+
+def fp(v):
+    if type(v) == "list":
+        return [fp1(x) for x in v]
+    return fp1(v)
+"#;
+    let src = |expr: &str| -> &'static str {
+        Box::leak(format!("{PRELUDE}\nr = fp({expr})\n").into_boxed_str())
+    };
+    let mut failures = Vec::new();
+    // (record row, expression, the record's value or error)
+    let values: [(&str, &str, Result<&str, &str>); 23] = [
         (
-            "len(json.decode('\"\\\\ud83d\\\\ude39\"'))",
-            "MethodLibrary.len",
-        ),
-        ("[f for f in [len]][0](t)", "MethodLibrary.len"),
-        // Review re-check 54, O88-1: `CharMatcher.anyOf(chars)` matches UTF-16 units.
-        ("t.strip(\"\u{1f638}\")", "StringModule.strip"),
-    ];
-    for (op, java) in rows {
-        let src: &'static str = Box::leak(format!("t = \"a😹b\"\nr = {op}\n").into_boxed_str());
-        let err = eval_mode(src, false).unwrap_err();
-        assert_eq!(
-            err,
-            format!(
-                "PANIC: blaze: not ported yet: {java}: UTF-16 code units of a character outside the BMP with --internal_starlark_utf_8_byte_strings=false"
+            "setup",
+            "[d, t, d8, e, dl, du]",
+            Ok(
+                "[[2, 1772956], [4, 57851461], [2, 1772955], [2, 1772603], [2, 1770567], [2, 1770527]]",
             ),
-            "{op}"
-        );
-        // The default mode reads the same bytes one char per byte: nothing fails.
-        assert!(eval_mode(src, true).is_ok(), "{op}");
+        ),
+        ("len", "len(t)", Ok("4")),
+        ("len.dyn", "[f for f in [len]][0](t)", Ok("4")),
+        (
+            "find",
+            "[t.find(\"b\"), t.find(\"b\", 2), t.find(\"b\", 3), t.find(d), t.find(d, 1, 2), t.find(d, 1, 3), t.find(d, 2), t.find(\"b\", -1), t.find(d8)]",
+            Ok("[3, 3, 3, 1, -1, 1, -1, 3, -1]"),
+        ),
+        (
+            "rfind",
+            "[t.rfind(\"a\"), t.rfind(\"b\", 0, 3), t.rfind(d), t.rfind(d, 0, 2), t.rfind(\"\", 2)]",
+            Ok("[0, -1, 1, -1, 4]"),
+        ),
+        (
+            "index",
+            "[t.index(\"b\"), t.index(d), t.index(\"b\", 3)]",
+            Ok("[3, 1, 3]"),
+        ),
+        (
+            "rindex",
+            "[t.rindex(\"b\"), t.rindex(\"a\"), t.rindex(d, 0, 3)]",
+            Ok("[3, 0, 1]"),
+        ),
+        (
+            "count",
+            "[t.count(\"b\", 1), t.count(\"b\", 3), t.count(\"b\", 4), t.count(\"\"), t.count(\"\", 2), t.count(d), t.count(d, 2), t.count(d, 1, 2)]",
+            Ok("[1, 1, 0, 5, 3, 1, 0, 0]"),
+        ),
+        (
+            "startswith",
+            "[t.startswith(\"b\", 2), t.startswith(\"b\", 3), t.startswith(d, 1), t.startswith(d, 2), t.startswith(\"a\", -4), t.startswith((\"x\", \"b\"), 3)]",
+            Ok("[False, True, True, False, True, True]"),
+        ),
+        (
+            "endswith",
+            "[t.endswith(\"a\", 0, 1), t.endswith(d, 0, 3), t.endswith(d, 0, 2), t.endswith(\"b\", 0, -1), t.endswith(\"b\")]",
+            Ok("[True, True, False, False, True]"),
+        ),
+        (
+            "capitalize",
+            "[(dl + \"a\").capitalize() == dl + \"a\", (dl + \"A\").capitalize() == dl + \"a\", (d + \"A\").capitalize() == d + \"a\", (\"a\" + d).capitalize() == \"A\" + d]",
+            Ok("[True, True, True, True]"),
+        ),
+        (
+            "title",
+            "[(\"a\" + du).title() == \"A\" + du, (dl + \"b c\").title() == dl + \"b C\", (t + \" c\").title() == \"A\" + d + \"B C\", (\"ab\" + du + \"cd\").title() == \"Ab\" + du + \"Cd\"]",
+            Ok("[True, False, True, True]"),
+        ),
+        (
+            "index.whole",
+            "[t[0], t[3], t[-1], t[-4]]",
+            Ok("[[1, 97], [1, 98], [1, 98], [1, 97]]"),
+        ),
+        // The record's slice.whole row without its last two values (they hold unpaired
+        // surrogates, below).
+        (
+            "slice.whole",
+            "[t[0:1], t[1:3] == d, t[3:4], t[0:4] == t, t[::3], t[-3:] == d + \"b\", t[1:] == d + \"b\", t[:1]]",
+            Ok("[[1, 97], True, [1, 98], True, [2, 3105], True, True, [1, 97]]"),
+        ),
+        (
+            "strip.whole",
+            "[t.strip(\"ab\") == d, (d + \"x\").strip(\"x\") == d, t.strip(d8) == t, t.lstrip(\"a\") == d + \"b\", t.rstrip(\"b\") == \"a\" + d, (d + d).strip(d) == \"\", (\"x\" + d).lstrip(\"x\") == d]",
+            Ok("[True, True, True, True, True, True, True]"),
+        ),
+        ("lone.rstrip", "d.rstrip(e)", Ok("[2, 1772956]")),
+        ("lone.lstrip", "d.lstrip(e)", Ok("[2, 1772956]")),
+        (
+            "case.values",
+            "[(dl + \"a\").capitalize(), (dl + \"A\").capitalize(), (d + \"A\").capitalize(), (\"a\" + d).capitalize(), (\"a\" + du).title(), (dl + \"b c\").title(), (t + \" c\").title(), (\"ab\" + du + \"cd\").title(), (du + \"AB\").title(), (dl + \"x\").title()]",
+            Ok(
+                "[[3, 54887674], [3, 54887674], [3, 54961733], [3, 1835421], [3, 1832992], [5, 1207418430], [6, -1155483352], [6, -642088799], [4, 1701478560], [3, 54887665]]",
+            ),
+        ),
+        (
+            "case.cands",
+            "[(dl + \"b c\").title() == dl + \"B C\", (du + \"AB\").title() == du + \"Ab\", (dl + \"x\").title() == dl + \"X\"]",
+            Ok("[True, True, True]"),
+        ),
+        (
+            "upper.lower",
+            "[t.upper() == \"A\" + d + \"B\", (dl + \"a\").upper(), (du + \"A\").lower()]",
+            Ok("[True, [3, 54887642], [3, 54886434]]"),
+        ),
+        // The record's err1, err3 and err2 cases (the same string, decoded in a BUILD file).
+        (
+            "err1",
+            "t[4]",
+            Err("index out of range (index is 4, but sequence has 4 elements)"),
+        ),
+        (
+            "err3",
+            "t[-5]",
+            Err("index out of range (index is -5, but sequence has 4 elements)"),
+        ),
+        ("err2", "t.index(\"x\", 1)", Err("substring not found")),
+    ];
+    for (row, expr, want) in values {
+        let got = eval_mode(src(expr), false);
+        let want = want.map(str::to_owned).map_err(str::to_owned);
+        if got != want {
+            failures.push(format!("{row}: got {got:?}, want {want:?}"));
+        }
+    }
+    // Rows whose result holds an unpaired surrogate (the record's lone.* rows): Java gives a
+    // value (lone.index1 [1, 55357], lone.index2 [1, 56889], lone.slice02 [2, 58364], lone.slice2
+    // [2, 1763657], lone.reverse [4, 59306011], lone.elems [[1, 97], [1, 55357], [1, 56889], [1,
+    // 98]], lone.strip [1, 56889], lone.rstrip2 [1, 55357], lone.lstrip2 [1, 56889], lone.strip3
+    // [[1, 55357], [1, 56889]]; json.encode of one gives U+FFFD, printing gives `?`); Blaze fails
+    // at the one site, naming the Java method that made the value.
+    let lone: [(&str, &str); 15] = [
+        ("t[1]", "EvalUtils.index"),
+        ("t[2]", "EvalUtils.index"),
+        ("t[0:2]", "StringModule.slice"),
+        ("t[2:]", "StringModule.slice"),
+        ("t[::-1]", "StringModule.slice"),
+        ("t[3:1:-1]", "StringModule.slice"),
+        ("t.elems()", "StringModule.elems"),
+        ("d.strip(d8)", "StringModule.strip"),
+        ("d.rstrip(f)", "StringModule.rstrip"),
+        ("d.lstrip(g)", "StringModule.lstrip"),
+        (
+            "[(d + \"x\").strip(\"x\" + f), (\"x\" + d).strip(g + \"x\")]",
+            "StringModule.strip",
+        ),
+        ("[t[1] + t[2] == d, t[0:2] + t[2:] == t]", "EvalUtils.index"),
+        (
+            "[json.encode(t[0:2]), json.encode(t[1])]",
+            "StringModule.slice",
+        ),
+        ("\"\".join(t.elems()) == t", "StringModule.elems"),
+        ("[repr(t[1]), str(t[1])]", "EvalUtils.index"),
+    ];
+    for (expr, java) in lone {
+        let got = eval_mode(src(expr), false);
+        let want = Err(format!(
+            "PANIC: blaze: not ported yet: {java}: a result that holds an unpaired surrogate (UTF-16) with --internal_starlark_utf_8_byte_strings=false"
+        ));
+        if got != want {
+            failures.push(format!("{expr}: got {got:?}, want {want:?}"));
+        }
+    }
+    // The default mode (flag true) is unchanged: `json.decode` gives the UTF-8 bytes one char
+    // per byte there, and nothing fails loudly.
+    for expr in values
+        .iter()
+        .filter(|(_, _, want)| want.is_ok())
+        .map(|(_, expr, _)| *expr)
+        .chain(lone.iter().map(|(expr, _)| *expr))
+    {
+        if let Err(e) = eval_mode(src(expr), true)
+            && e.starts_with("PANIC")
+        {
+            failures.push(format!("flag true: {expr}: {e}"));
+        }
     }
     // Review re-check 54, O88-2: nothing counts units at compile time (a `len` of a constant in
     // a function that never runs does not fail); `strip` with characters of the BMP only is
@@ -4804,6 +4963,24 @@ r = [len(s), s[2], s[1:3], s.elems(), s.find("x"), s.rfind("é"), s.index("€")
     assert_eq!(
         eval_mode("r = \"\u{1f639}x\".strip(\"x\")\n", false),
         Ok("\"\u{1f639}\"".to_owned())
+    );
+    // A literal holds such a character only where source text is read as UTF-8 (Bazel's
+    // ScriptTest): no compile-time `len`, index or slice; the record's `len(t)` and
+    // `t[1:3] == d`.
+    for (src, want) in [
+        ("r = len(\"a\u{1f639}b\")\n", "4"),
+        ("r = \"a\u{1f639}b\"[1:3]\n", "\"\u{1f639}\""),
+    ] {
+        let got = eval_mode(src, false);
+        if got != Ok(want.to_owned()) {
+            failures.push(format!("literal {src:?}: got {got:?}, want {want:?}"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} rows differ:\n{}",
+        failures.len(),
+        failures.join("\n")
     );
 }
 

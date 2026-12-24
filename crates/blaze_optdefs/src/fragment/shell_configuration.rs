@@ -1,4 +1,4 @@
-//! The options of `analysis/ShellConfiguration.java` (`ShellConfiguration.Options`). The fragment itself is not ported here.
+//! The options of `analysis/ShellConfiguration.java` (`ShellConfiguration.Options`). The fragment is in blaze_build_config `fragments/shell_configuration.rs`.
 
 use crate::misc::options_utils::PathFragmentConverter;
 use blaze_options::Foreign;

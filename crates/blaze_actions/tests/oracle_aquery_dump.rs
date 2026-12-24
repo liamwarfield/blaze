@@ -109,7 +109,14 @@ impl Action for RecordedAction {
             None
         }
     }
-    fn aquery_template_expansion(&self) -> Option<Result<(String, Vec<(String, String)>), String>> {
+    fn aquery_template_expansion(
+        &self,
+    ) -> Option<
+        Result<
+            (String, Vec<(String, String)>),
+            blaze_actions::actions::action::AqueryTemplateError,
+        >,
+    > {
         self.template.clone().map(Ok)
     }
     fn aquery_unresolved_symlink_target(&self) -> Option<String> {
@@ -245,9 +252,9 @@ fn recorded_action(rec: &Recording, a: &Value) -> RecordedAction {
 
 /// Dumps every recorded action through `ActionGraphDump` and the jsonproto handler.
 fn dump_jsonproto(rec: &Recording) -> Vec<u8> {
-    let mut handler = MonolithicOutputHandler::new(Vec::<u8>::new());
+    let handler = Arc::new(MonolithicOutputHandler::new(Vec::<u8>::new()));
     {
-        let mut dump = ActionGraphDump::new(true, true, false, None, true, true, &mut handler);
+        let dump = ActionGraphDump::new(true, true, false, None, true, true, handler.clone());
         for a in rec.actions() {
             let target_id = a["targetId"].as_u64().unwrap();
             let target = DumpedTarget {
@@ -259,7 +266,9 @@ fn dump_jsonproto(rec: &Recording) -> Vec<u8> {
         }
     }
     handler.close().unwrap();
-    handler.into_inner()
+    Arc::try_unwrap(handler)
+        .unwrap_or_else(|_| panic!("the dump is dropped"))
+        .into_inner()
 }
 
 fn assert_same_bytes(what: &str, actual: &[u8], expected: &[u8]) {

@@ -580,6 +580,7 @@ impl TargetDefinitionContext {
             config_setting_visibility_policy,
             package_settings.succinct_target_not_found_errors,
         );
+        // Java: com/google/devtools/build/lib/packages/PackagePiece.java:301 PackagePiece.ForBuildFile.Builder.<init>
         let mut builder = TargetDefinitionContext::new_internal(
             Arc::new(metadata),
             Arc::new(PackageDeclarations::new_builder()),
@@ -648,6 +649,11 @@ impl TargetDefinitionContext {
             evaluated_macro.get_name().to_owned(),
         );
         let declarations = Arc::new(declarations.copy_for_packageoid());
+        // Java: com/google/devtools/build/lib/packages/PackagePiece.java:515 PackagePiece.ForMacro.Builder.<init>
+        // PORT: the caller's cpuBoundSemaphore is not passed: Java reads it only while a BUILD file
+        // is evaluated (PackageFactory.java:500 in executeBuildFile, and runGlobOperation at
+        // StarlarkNativeModule.java:841, reached only from glob() and subpackages(), both
+        // BUILD-only through fromOrFailAllowBuildOnly at :101 and :815), never on a macro piece.
         let mut builder = TargetDefinitionContext::new_internal(
             metadata,
             declarations,

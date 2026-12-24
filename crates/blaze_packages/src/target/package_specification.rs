@@ -34,6 +34,7 @@ pub struct InvalidPackageSpecificationException(pub String);
 
 /// A set of packages named in a `package_group` or visibility (Java `PackageSpecification` and
 /// its subclasses).
+// PORT: skipped (rust-idiom): the derived PartialEq of the SinglePackage and AllPackagesBeneath variants compares the package identifier and the prefix as Java does: PackageSpecification.SinglePackage.equals, PackageSpecification.AllPackagesBeneath.equals
 // Java: com/google/devtools/build/lib/packages/PackageSpecification.java:48 PackageSpecification
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PackageSpecification {

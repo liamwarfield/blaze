@@ -403,6 +403,10 @@ pub fn update_with_execution(
     // AnalysisPhaseRunner.runAnalysisPhase: Stopwatch timer = Stopwatch.createStarted().
     // PORT: the analysis timer runs over BuildView.update (Java starts it just before).
     let timer = std::time::Instant::now();
+    // Java: com/google/devtools/build/lib/analysis/BuildView.java:248 BuildView.update
+    poll_interrupted_status()?;
+    // Java: com/google/devtools/build/lib/analysis/BuildView.java:250 BuildView.update
+    skyframe_executor.reset_progress_receiver();
     let label_to_target_map = construct_label_to_target_map(skyframe_executor, loading_result);
     // eventBus.post(new AnalysisPhaseStartedEvent(labelToTargetMap.values())): its subscriber is
     // the MetricsCollector (numAnalyses), on both paths.
@@ -416,8 +420,6 @@ pub fn update_with_execution(
     // Configuration creation.
     // TODO(gregce): Consider dropping this phase and passing on-the-fly target / exec configs as
     // needed. This requires cleaning up the invalidation in SkyframeBuildView.setConfigurations.
-    // Java: com/google/devtools/build/lib/analysis/BuildView.java:250 BuildView.update
-    skyframe_executor.reset_progress_receiver();
     // Java: com/google/devtools/build/lib/analysis/BuildView.java:272 BuildView.update
     let create_configurations = blaze_util::profiler::Profiler::instance().profile(
         blaze_util::profiler::ProfilerTask::INFO,
@@ -796,6 +798,16 @@ fn contains_configured_target(targets: &[ConfiguredTarget], target: &ConfiguredT
         .any(|t| t.get_lookup_key() == target.get_lookup_key())
 }
 
+/// `pollInterruptedStatus()`: a pending interrupt of the current thread is cleared and ends the
+/// update with `Interrupted`; otherwise nothing happens.
+// Java: com/google/devtools/build/lib/analysis/BuildView.java:935 BuildView.pollInterruptedStatus
+fn poll_interrupted_status() -> Result<(), BuildViewError> {
+    if blaze_shell::thread_interrupt::interrupted() {
+        return Err(BuildViewError::Interrupted);
+    }
+    Ok(())
+}
+
 // Java: com/google/devtools/build/lib/analysis/BuildView.java:517 BuildView.constructLabelToTargetMap
 pub fn construct_label_to_target_map(
     skyframe_executor: &SkyframeExecutor,
@@ -927,7 +939,7 @@ fn create_top_level_aspect_keys(
     // count from the executor; the ported one takes them.
     let main_repo_mapping = match skyframe_executor.get_main_repo_mapping(
         keep_going,
-        crate::skyframe_executor::DEFAULT_THREAD_COUNT,
+        crate::skyframe_executor::default_thread_count(),
         event_handler,
     ) {
         Ok(mapping) => mapping,

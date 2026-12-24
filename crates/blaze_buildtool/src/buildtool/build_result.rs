@@ -96,7 +96,8 @@ fn get_priority(code: Option<&dyn DetailedExitCodeView>) -> i32 {
 /// Contains information about the result of a build. While BuildRequest is immutable, this class
 /// is mutable.
 ///
-/// PORT: `AspectKey` is an [`ActionLookupKeyRef`] (`AspectKeyCreator.AspectKey` is not ported);
+/// PORT: `AspectKey` (blaze_analysis `aspect_key_creator.rs`, a crate this one does not depend
+/// on) is held as an [`ActionLookupKeyRef`];
 /// `Collection<ConfiguredTarget>` is a `Vec` of [`ConfiguredTargetRef`].
 // Java: com/google/devtools/build/lib/buildtool/BuildResult.java:51 BuildResult
 pub struct BuildResult {

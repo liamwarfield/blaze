@@ -1,7 +1,7 @@
 //! Port of `src/test/java/com/google/devtools/build/lib/vfs/RootTest.java`.
 //!
-//! Java uses `InMemoryFileSystem`, which is not ported; these tests do no IO, so `UnixFileSystem`
-//! instances stand in (each instance is a distinct file system identity).
+//! Each fixture file system is a fresh `InMemoryFileSystem` with the default clock and SHA-256, as
+//! Java builds it (RootTest.java:43, :48, :75).
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -9,11 +9,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use blaze_vfs::{
-    DigestHashFunction, FileSystemExt, FileSystemRef, PathFragment, Root, UnixFileSystem,
+    DigestHashFunction, FileSystemExt, FileSystemRef, InMemoryFileSystem, PathFragment, Root,
 };
 
+// A fresh file system, as RootTest.java:43, :48 and :75 build one.
 fn new_fs() -> FileSystemRef {
-    UnixFileSystem::create(DigestHashFunction::Sha256)
+    Arc::new(InMemoryFileSystem::new(DigestHashFunction::Sha256))
 }
 
 fn assert_panics<R>(f: impl FnOnce() -> R) {

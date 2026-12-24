@@ -457,7 +457,7 @@ fn unicode_character_name_test() {
         assert!(p(&regex).matcher(str).matches(), "{regex}");
     }
 
-    let mut generator = JavaRandom::new(0x5EED_0005);
+    let generator = JavaRandom::new(0x5EED_0005);
     // range
     for _ in 0..10 {
         let start = generator.next_int_bound(20);

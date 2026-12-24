@@ -396,8 +396,8 @@ fn get_dict(module: &FrozenModule, dict_name: &str) -> Result<StarlarkEnv, Strin
 /// exported by `exports.bzl`. The `@_builtins` pseudo-repository shares a repo mapping with the
 /// `@bazel_tools` repository.
 ///
-/// PORT: Java's inlining mode (used only with bzl inlining of PACKAGE) is not ported; Bazel's
-/// default Skyframe evaluation path is.
+/// PORT: skipped (dead-at-pin): Java's inlining mode (`computeInline`, called only with bzl
+/// inlining of PACKAGE, PackageFunction.java:495), as package_function.rs:596-597 say.
 // Java: com/google/devtools/build/lib/skyframe/StarlarkBuiltinsFunction.java:82 StarlarkBuiltinsFunction
 pub struct StarlarkBuiltinsFunction {
     bazel_starlark_environment: Arc<BazelStarlarkEnvironment>,

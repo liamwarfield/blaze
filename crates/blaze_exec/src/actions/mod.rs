@@ -40,6 +40,8 @@ pub mod action_input;
 pub mod action_output_directory_helper;
 pub mod action_progress_event;
 pub mod action_template;
+pub mod action_upload_finished_event;
+pub mod action_upload_started_event;
 pub mod cache;
 pub mod exec_exception;
 pub mod execution_requirements;

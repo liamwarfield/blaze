@@ -739,9 +739,14 @@ impl FieldDescriptor {
 
     /// `getExtensionScope()`: the message an extension is declared in (`None` at file level).
     // Java: com/google/protobuf/Descriptors.java FieldDescriptor.getExtensionScope
+    // Record: crates/blaze_protos/tests/data/protobuf_descriptor_errors/expected.txt
+    // (scripts/protobuf-descriptor-errors/record).
     pub fn get_extension_scope(&self) -> Option<&'static Descriptor> {
         if !self.extension {
-            panic!("UnsupportedOperationException: This field is not an extension.");
+            panic!(
+                "UnsupportedOperationException: This field is not an extension. ({})",
+                self.full_name
+            );
         }
         self.extension_scope
             .map(|i| &pool_at(self.pool).messages[i])
@@ -754,19 +759,29 @@ impl FieldDescriptor {
 
     /// `getMessageType()`.
     // Java: com/google/protobuf/Descriptors.java FieldDescriptor.getMessageType
+    // Record: crates/blaze_protos/tests/data/protobuf_descriptor_errors/expected.txt
+    // (scripts/protobuf-descriptor-errors/record).
     pub fn get_message_type(&self) -> &'static Descriptor {
         match self.message_type {
             Some(i) => &pool_at(self.pool).messages[i],
-            None => panic!("UnsupportedOperationException: This field is not of message type."),
+            None => panic!(
+                "UnsupportedOperationException: This field is not of message type. ({})",
+                self.full_name
+            ),
         }
     }
 
     /// `getEnumType()`.
     // Java: com/google/protobuf/Descriptors.java FieldDescriptor.getEnumType
+    // Record: crates/blaze_protos/tests/data/protobuf_descriptor_errors/expected.txt
+    // (scripts/protobuf-descriptor-errors/record).
     pub fn get_enum_type(&self) -> &'static EnumDescriptor {
         match self.enum_type {
             Some(i) => &pool_at(self.pool).enums[i],
-            None => panic!("UnsupportedOperationException: This field is not of enum type."),
+            None => panic!(
+                "UnsupportedOperationException: This field is not of enum type. ({})",
+                self.full_name
+            ),
         }
     }
 

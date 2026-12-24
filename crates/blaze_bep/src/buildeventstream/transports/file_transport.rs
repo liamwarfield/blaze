@@ -43,6 +43,9 @@ struct Shared<S: SerializeEvent> {
     options: Arc<BuildEventProtocolOptions>,
     uploader: Arc<dyn BuildEventArtifactUploader>,
     writer: Mutex<WriterState>,
+    /// `closeNow`'s `pendingWrites.clear()`: the writer thread drops the entries it takes after
+    /// this is set and ends at once.
+    pending_writes_cleared: AtomicBool,
     namer: Arc<dyn ArtifactGroupNamer>,
     serializer: S,
 }
@@ -106,6 +109,7 @@ impl<S: SerializeEvent + 'static> FileTransport<S> {
                 out: Some(output_stream),
                 failure: None,
             }),
+            pending_writes_cleared: AtomicBool::new(false),
             namer,
             serializer,
         });
@@ -237,6 +241,10 @@ impl<S: SerializeEvent + 'static> FileTransport<S> {
     fn run(shared: &Shared<S>, pending_writes: &mpsc::Receiver<PendingWrite>) {
         // A disconnected queue (the transport was dropped) closes as CLOSE_EVENT_FUTURE does.
         while let Ok(Some((event, converter))) = pending_writes.recv() {
+            if shared.pending_writes_cleared.load(Ordering::SeqCst) {
+                // closeNow cleared the queue and put the close entry.
+                break;
+            }
             if shared.writer.lock().out.is_none() {
                 // exitFailure cleared the queue and ended the loop; later events are dropped.
                 continue;
@@ -244,6 +252,30 @@ impl<S: SerializeEvent + 'static> FileTransport<S> {
             Self::write_event(shared, event.as_ref(), converter.get());
         }
         Self::close_output(shared);
+    }
+
+    /// Ends the writer thread without writing the events still queued, unless the close future is
+    /// done.
+    ///
+    /// PORT: its one caller here is the cancel listener of `close`, which runs once the future is
+    /// cancelled, so the guard returns (a cancelled future is done, in Guava as here; the
+    /// listener at the pin sees `isCancelled()` and `isDone()` both true, shown with the pin's
+    /// Guava by `scripts/closefuture-probe`, output in
+    /// ~/.cache/blaze/work/sweep-2/probe-closenow/output.txt): the queued events are still
+    /// written. The other caller, the interrupted `put` in `close`, cannot happen (see
+    /// `send_build_event`).
+    // Java: com/google/devtools/build/lib/buildeventstream/transports/FileTransport.java:213 SequentialWriter.closeNow
+    fn close_now(
+        shared: &Shared<S>,
+        pending_writes: &mpsc::Sender<PendingWrite>,
+        close_future: &CloseFuture,
+    ) {
+        if close_future.is_done() {
+            return;
+        }
+        // pendingWrites.clear(); pendingWrites.put(CLOSE_EVENT_FUTURE)
+        shared.pending_writes_cleared.store(true, Ordering::SeqCst);
+        let _ = pending_writes.send(None);
     }
 
     /// What the close future completes with: the failure `exitFailure` recorded, if any.
@@ -378,12 +410,22 @@ impl<S: SerializeEvent + 'static> BuildEventTransport for FileTransport<S> {
         let sequential_writer = self.sequential_writer.lock();
         match sequential_writer.as_ref() {
             Some(sequential_writer) => {
-                if !already_closed {
+                let close_future = &sequential_writer.close_future;
+                if !already_closed && !close_future.is_done() {
+                    // Close abruptly if the closing future is cancelled. Setting or cancelling
+                    // the future drops the listener and what it holds.
+                    // Java: com/google/devtools/build/lib/buildeventstream/transports/FileTransport.java:233 SequentialWriter.close
+                    let shared = self.shared.clone();
+                    let pending_writes = sequential_writer.pending_writes.clone();
+                    let listener_future = close_future.clone();
+                    close_future.add_cancel_listener(Box::new(move || {
+                        Self::close_now(&shared, &pending_writes, &listener_future);
+                    }));
                     // pendingWrites.put(CLOSE_EVENT_FUTURE); the writer thread completes the
                     // close future once the events before it are written.
                     let _ = sequential_writer.pending_writes.send(None);
                 }
-                sequential_writer.close_future.clone()
+                close_future.clone()
             }
             None => {
                 // PORT: without a writer thread (see the type's comment) the events are already

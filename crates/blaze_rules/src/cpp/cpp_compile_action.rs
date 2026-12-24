@@ -2673,9 +2673,7 @@ impl CppCompileAction {
             return Ok(());
         };
         if !cpp_file_types::COVERAGE_NOTES.matches_item(gcno_file) {
-            // PORT: BugReport.sendNonFatalBugReport is not ported; the non-fatal report is
-            // printed to stderr.
-            system_err_println(&format!(
+            blaze_util::bug_report::send_non_fatal_bug_report(&format!(
                 "java.lang.IllegalStateException: In coverage mode but gcno artifact is not \
                  correct type: {}, {}",
                 gcno_file,

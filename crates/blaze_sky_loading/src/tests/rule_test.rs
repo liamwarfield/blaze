@@ -343,6 +343,5 @@ fn test_public_and_private_visibility() {
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/packages/RuleTest.java:292 RuleTest.testReduceForSerialization
-// Not ported: Target.reduceForSerialization (ReducedTargetData) is not ported in blaze_packages;
-// row `serialization` of
-// docs/not-ported.md (no stub, 19:11 rule).
+// PORT: skipped (serialization): Target.reduceForSerialization (ReducedTargetData) serves
+// Skyframe serialization only; row `serialization` of docs/not-ported.md (no stub, 19:11 rule).

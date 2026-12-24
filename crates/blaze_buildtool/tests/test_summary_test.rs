@@ -14,7 +14,10 @@ use blaze_buildtool::runtime::test_summary_printer;
 use blaze_protos::blaze::test_case::Status;
 use blaze_protos::blaze::{BlazeTestStatus, FailedTestCasesStatus, TestCase};
 use blaze_sky_exec::analysis_seam::ConfiguredTargetView;
-use blaze_vfs::{DigestHashFunction, Path, UnixFileSystem};
+use blaze_util::logging_util::{self, RemoteLogRecord, RemoteLogger};
+use blaze_util::server_logger::Level;
+use blaze_vfs::testing::{FaultInjectingFileSystem, Hooks};
+use blaze_vfs::{DigestHashFunction, FileSystemRef, Path, PathFragment, UnixFileSystem};
 use common::{RecordingPrinter, configuration, contains, find, target};
 
 const PATH: &str = "package";
@@ -385,6 +388,80 @@ fn test_coverage_data_references() {
     printer.verify_print(find(".*?INFO.*?PASSED"));
     printer.verify_print(find("  /cov2.dat"));
     printer.verify_print(find("  /cov4.dat"));
+}
+
+/// A coverage file that exists but whose size cannot be read is not printed; the error goes to
+/// the remote logger at WARNING with the size read's exception as its cause
+/// (TestSummaryPrinter.java:212-214). Blaze-only and not oracle-checked: no oracle route makes
+/// `exists()` true and the size read fail. The cause's class name is the vfs mapping's (tested
+/// with it); this test checks the record and that the cause is the size read's.
+#[test]
+fn blaze_only_coverage_file_size_error_goes_to_the_remote_logger() {
+    struct Recording(std::sync::Mutex<Vec<(Level, String, Option<String>)>>);
+    impl RemoteLogger for Recording {
+        fn log(&self, record: &RemoteLogRecord<'_>) {
+            self.0.lock().unwrap().push((
+                record.level,
+                record.message.to_owned(),
+                record.thrown.map(str::to_owned),
+            ));
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base_str = tmp
+        .path()
+        .canonicalize()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let present = format!("{base_str}/present.dat");
+    let missing = format!("{base_str}/missing.dat");
+    std::fs::write(&present, "something").unwrap();
+    let delegate: FileSystemRef = UnixFileSystem::create(DigestHashFunction::Sha256);
+    let stat_delegate = delegate.clone();
+    let (hooked, stand_in) = (missing.clone(), present.clone());
+    // `exists()` answers from the hooked stat, so the missing file looks present; its size read is
+    // not hooked and fails.
+    let fs: FileSystemRef = FaultInjectingFileSystem::new(
+        delegate,
+        Hooks {
+            stat: Some(Box::new(move |path, follow| {
+                (path == hooked)
+                    .then(|| stat_delegate.stat(&PathFragment::create(&stand_in), follow))
+            })),
+            ..Default::default()
+        },
+    );
+    let summary = get_template_builder()
+        .add_coverage_files(&[Path::create_from_str(&missing, &fs)])
+        .build();
+    let logger = Arc::new(Recording(Default::default()));
+    logging_util::install_remote_logger_for_testing(Some(logger.clone()));
+    let printer = RecordingPrinter::new();
+    let prefix_len = base_str.len();
+    let formatter = move |p: &Path| -> String { p.get_path_string()[prefix_len..].to_string() };
+    test_summary_printer::print(&summary, printer.as_ref(), &formatter, true, false);
+    logging_util::install_remote_logger_for_testing(None);
+
+    let records = logger.0.lock().unwrap().clone();
+    assert_eq!(records.len(), 1, "{records:?}");
+    let (level, message, thrown) = &records[0];
+    assert_eq!(*level, Level::Warning);
+    assert_eq!(message, "Error while reading coverage data file size");
+    let thrown = thrown
+        .as_deref()
+        .expect("the size read's exception as the cause");
+    assert!(
+        thrown.contains(&missing) && thrown.ends_with("(No such file or directory)"),
+        "{thrown}"
+    );
+    printer.verify_print(find(".*?INFO.*?PASSED"));
+    assert!(
+        !printer.prints().iter().any(|p| p.contains("/missing.dat")),
+        "{:?}",
+        printer.prints()
+    );
 }
 
 #[test]

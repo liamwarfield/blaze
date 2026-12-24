@@ -19,6 +19,7 @@ pub mod actions;
 pub mod analysis;
 pub mod dynamic;
 pub mod exec;
+pub mod remote;
 pub mod rules;
 pub mod runtime;
 pub mod sandbox;

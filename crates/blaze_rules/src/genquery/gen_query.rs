@@ -2,11 +2,10 @@
 //! `QueryResultAction` and the Skyframe-backed target pattern preloader.
 
 use std::any::Any;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::{self, Write};
-use std::rc::Rc;
 use std::sync::Arc;
 
 use blaze_actions::Artifact;
@@ -459,7 +458,7 @@ fn do_query(
         };
 
     let compressed_output_requested = bool_attr(rule_context, "compressed_output");
-    let output_stream = Rc::new(RefCell::new(GenQueryOutputStream::new(
+    let output_stream = Arc::new(parking_lot::Mutex::new(GenQueryOutputStream::new(
         compressed_output_requested,
     )));
     let result: Vec<Target> = targets.get_result();
@@ -491,7 +490,7 @@ fn do_query(
         // catch (IOException e) { throw new RuntimeException(e); }
         Err(blaze_query_engine::OutputFormatterError::Io(e)) => panic!("RuntimeException: {e}"),
     }
-    let mut stream = output_stream.borrow_mut();
+    let mut stream = output_stream.lock();
     stream
         .close()
         .unwrap_or_else(|e| panic!("RuntimeException: {e}"));

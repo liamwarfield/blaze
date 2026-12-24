@@ -17,7 +17,7 @@ use blaze_sky_top::skyframe_executor::DEFAULT_THREAD_COUNT;
 
 use crate::command::{BlazeCommand, BlazeCommandResult, CommandAnnotation};
 use crate::command_environment::CommandEnvironment;
-use crate::commands::query::{AfterCommand, create_skyframe_executor, reporter};
+use crate::commands::query::{AfterCommand, create_skyframe_executor_for_own_sync, reporter};
 use crate::exit_code::DetailedExitCode;
 use crate::options_result::OptionsParsingResult;
 use crate::starlark_options_parser::{
@@ -110,11 +110,14 @@ impl BlazeCommand for CanonicalizeCommand {
 
         // set up the command environment for starlark options parsing
         // PORT: env.syncPackageLoading(options) is the creation of the command's Skyframe
-        // executor (crate::commands::query::create_skyframe_executor), which reports its own
-        // errors.
+        // executor (crate::commands::query::create_skyframe_executor_for_own_sync), which reports
+        // its own errors (the sync's as "Unknown error: " followed by the message).
         // Java: com/google/devtools/build/lib/runtime/commands/CanonicalizeCommand.java:173 CanonicalizeCommand.exec
-        crate::commands::query::prepare_package_loading();
-        let skyframe_executor = match create_skyframe_executor(env, None) {
+        crate::commands::query::prepare_package_loading(
+            env.get_package_locator(),
+            env.get_ui_event_handler(),
+        );
+        let skyframe_executor = match create_skyframe_executor_for_own_sync(env) {
             Ok(e) => e,
             Err(result) => return result,
         };

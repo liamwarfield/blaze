@@ -109,7 +109,7 @@ fn toolchain_attribute() -> &'static Attribute {
     })
 }
 
-// PORT: skipped, Blaze's native rules call no Starlark-defined builtins: RuleContext.getStarlarkDefinedBuiltin, RuleContext.callStarlarkOrThrowRuleError
+// PORT: skipped, dead at the pin (no caller under src/main or src/tools; test callers only: BuiltinsInjectionTest's sandwich rules; docs/not-ported.md, 2026-12-23 06:52): RuleContext.getStarlarkDefinedBuiltin, RuleContext.callStarlarkOrThrowRuleError
 // PORT: skipped, the Starlark thread and context are the evaluator's (thread_payload): RuleContext.getStarlarkThread, RuleContext.getStarlarkRuleContext
 /// The totality of data available during the analysis of a rule.
 ///

@@ -2,6 +2,8 @@
 //!
 //! Not ported: `RootCodec` / `RootCodecDependencies` (serialization).
 
+// PORT: skipped (serialization): Skyframe serialization belongs to remote analysis caching, out of scope (docs/not-ported.md, 2026-12-04): Root.RootCodec.serialize, Root.RootCodec.deserializeAsync
+
 use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};

@@ -56,9 +56,9 @@ pub enum ConfiguredTargetLookupError {
     NoSuchThing(NoSuchThingException),
     /// An `ActionConflictException`.
     ///
-    /// PORT: the exception has no Rust type of its own; `ConfiguredTargetFunction` throws it as
-    /// `ConfiguredTargetFunctionException::ActionConflict(message)`, and that shared error is
-    /// kept here as the cause.
+    /// The shared error is the `ConfiguredTargetFunctionException::ActionConflict` that
+    /// `ConfiguredTargetFunction` throws (it holds the `ActionConflictException`); it is kept
+    /// here as the cause of the `ToolchainException` the helper throws.
     ActionConflict(SkyError),
 }
 

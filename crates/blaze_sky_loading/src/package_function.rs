@@ -621,6 +621,7 @@ pub struct PackageFunctionConfig {
 /// Ways that PACKAGE can perform globbing (Java `PackageFunction.GlobbingStrategy`).
 // Java: com/google/devtools/build/lib/skyframe/PackageFunction.java:276 PackageFunction.GlobbingStrategy
 // PORT: skipped (dead-at-pin): MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): PackageFunction.GlobbingStrategy.MULTIPLE_GLOB_HYBRID
+// PORT: skipped (dead-at-pin): built only for MULTIPLE_GLOB_HYBRID: PackageFunctionWithMultipleGlobDeps.<init>, PackageFunctionWithMultipleGlobDeps.SkyframeHybridGlobber.HybridToken.<init>
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum GlobbingStrategy {
     /// Globs are resolved through one GLOBS dependency holding all globs of the BUILD file
@@ -630,6 +631,7 @@ pub enum GlobbingStrategy {
     SingleGlobsHybrid,
     /// Globs are resolved by the non-Skyframe globber, with no Skyframe dependencies
     /// (`PackageFunctionWithoutGlobDeps`); only when state is not kept for incrementality.
+    // PORT: skipped (rust-idiom): the subclass is this strategy of the one PackageFunction: PackageFunctionWithoutGlobDeps.<init>
     NonSkyframe,
 }
 

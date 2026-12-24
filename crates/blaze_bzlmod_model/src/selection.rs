@@ -169,7 +169,7 @@ impl Selection {
     }
 
     /// Runs module selection (aka version resolution).
-    // Java: com/google/devtools/build/lib/bazel/bzlmod/Selection.java:245 Selection.run
+    // Java: com/google/devtools/build/lib/bazel/bzlmod/Selection.java:267 Selection.run
     pub fn run(
         dep_graph: &IndexMap<ModuleKey, InterimModule>,
         overrides: &IndexMap<String, ModuleOverride>,
@@ -216,6 +216,7 @@ impl Selection {
         // Enumerate the cartesian product of the possible resolution results ("resolution
         // strategies"), in Lists.cartesianProduct order (last position varies fastest). Report the
         // failure from the first strategy if none yields a valid graph.
+        // PORT: skipped (rust-idiom): the strategies are enumerated in place below, each a closure over the current indices: Selection.enumerateStrategies
         let positions: HashMap<&DepSpec, usize> = possible_resolution_results
             .keys()
             .enumerate()

@@ -350,7 +350,10 @@ pub fn register_bazel_build_api_globals(builder: &mut GlobalsBuilder) {
                 "invalid configuration fragment name '{fragment}'"
             )));
         }
-        let tools_repository = context.tools_repository.clone();
+        let tools_repository = context
+            .tools_repository
+            .clone()
+            .unwrap_or_else(|| crate::native_rules::rule_class_provider::null_tools_repository());
         drop(context);
         StarlarkLateBoundDefault::for_configuration_field(fragment, name, &tools_repository)
             .map_err(errorf)

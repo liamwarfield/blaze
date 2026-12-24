@@ -44,6 +44,7 @@ use crate::grpc::connection_pool::{
 };
 use tonic_prost::ProstCodec;
 
+use crate::authandtls::google_credentials::GoogleAuthException;
 use crate::common::NetworkTime;
 use crate::common::errors::status_to_io_error;
 use crate::reapi::{RequestMetadata, ServerCapabilities};
@@ -142,6 +143,14 @@ pub trait ClientInterceptor: Send + Sync {
         method: &Method,
         headers: &mut MetadataMap,
     ) -> Option<Box<dyn CallListener>>;
+
+    /// The part of `interceptCall(method, callOptions, next)` that sees the call's options
+    /// before the call is made, and may change them for the rest of the chain (the
+    /// `GrpcCacheClient` test removes the call credentials here). The call credentials are
+    /// applied after every interceptor (`apply_call_credentials`).
+    /// Most interceptors only add headers; the default leaves the options as they are.
+    // Java: io/grpc/ClientInterceptors.java:156 ClientInterceptors.InterceptorChannel.newCall (grpc-java 1.71.0)
+    fn intercept_call_options(&self, _method: &Method, _options: &mut CallOptions) {}
 }
 
 /// `MetadataUtils.newAttachHeadersInterceptor(metadata)` for ASCII headers.
@@ -719,49 +728,59 @@ impl ReferenceCountedChannel {
         }
     }
 
-    /// Builds the headers of a call and runs the channel-level interceptors.
-    async fn start_call(
+    /// The call options as the interceptors leave them (`interceptCall(method, callOptions,
+    /// next)` of each, outermost first, the same order as [`ClientInterceptor::intercept_call`]).
+    // Java: io/grpc/ClientInterceptors.java:156 ClientInterceptors.InterceptorChannel.newCall (grpc-java 1.71.0)
+    fn intercept_call_options(&self, method: &Method, mut options: CallOptions) -> CallOptions {
+        let interceptors: Vec<Arc<dyn ClientInterceptor>> = options
+            .stub_interceptors
+            .iter()
+            .chain(self.inner.interceptors.iter())
+            .cloned()
+            .collect();
+        for interceptor in interceptors {
+            interceptor.intercept_call_options(method, &mut options);
+        }
+        options
+    }
+
+    /// Applies the call credentials to a call whose headers the interceptors have written: the
+    /// credential headers come after theirs (the transport merges them into the call's headers
+    /// when it makes the stream). A failure fails the stream; the caller closes the call with
+    /// the status, so that the interceptors' listeners see the close, as Java's do.
+    ///
+    /// The grpc-java lines cited here and at `intercept_call_options` are those of 1.71.0, the
+    /// version of the classes in the oracle's install base (`A-server.jar`, whose
+    /// `GrpcUtil.IMPLEMENTATION_VERSION` is "1.71.0"), read from the line table of each class
+    /// in A-server.jar.
+    // Java: io/grpc/internal/ClientCallImpl.java:250 ClientCallImpl.startInternal (grpc-java 1.71.0)
+    // Java: io/grpc/internal/CallCredentialsApplyingTransportFactory.java:173 CallCredentialsApplyingTransportFactory.CallCredentialsApplyingTransport.newStream (grpc-java 1.71.0)
+    // Java: io/grpc/internal/MetadataApplierImpl.java:70 MetadataApplierImpl.apply (grpc-java 1.71.0)
+    // Java: io/grpc/internal/MetadataApplierImpl.java:86 MetadataApplierImpl.fail (grpc-java 1.71.0)
+    // Java: io/grpc/internal/FailingClientStream.java:61 FailingClientStream.start (grpc-java 1.71.0)
+    // Java: io/grpc/auth/GoogleAuthLibraryCallCredentials.java:100 GoogleAuthLibraryCallCredentials.applyRequestMetadata (grpc-java 1.71.0)
+    async fn apply_call_credentials(
         &self,
         method: &Method,
         options: &CallOptions,
-    ) -> Result<(MetadataMap, Listeners), tonic::Status> {
-        if self.is_shutdown() {
-            return Err(tonic::Status::unavailable("Channel shutdown invoked"));
-        }
-        // The connection the call runs on (`withChannelFuture` / `withChannelBlocking`); the
-        // call itself, and so every interceptor, never starts when it cannot be obtained.
-        // Java: com/google/devtools/build/lib/remote/ReferenceCountedChannel.java:101 ReferenceCountedChannel.withChannelFuture
-        // Java: com/google/devtools/build/lib/remote/ReferenceCountedChannel.java:108 ReferenceCountedChannel.withChannelBlocking
-        // PORT: skipped, an RxJava `Single` bridge; a blocking call is `get_from_future` on the async call, which passes its `io::Error` through: ReferenceCountedChannel.blockingGet
-        // PORT: skipped, the functional interface of the callbacks; closures here: ReferenceCountedChannel.IOFunction.apply
-        let connection = if *method == methods::GET_CAPABILITIES {
-            match &self.inner.connection_failure {
-                Some(failure) => Err(crate::common::errors::shared(failure)),
-                None => Ok(()),
-            }
-        } else {
-            self.connection().await
-        };
-        if let Err(e) = connection {
-            return Err(crate::common::errors::call_not_started(e));
-        }
-        let mut headers = MetadataMap::new();
-        // Java: TracingMetadataUtils.attachMetadataInterceptor
-        // Java: com/google/devtools/build/lib/remote/util/TracingMetadataUtils.java:110 TracingMetadataUtils.headersFromRequestMetadata
-        if let Some(request_metadata) = &options.request_metadata {
-            headers.insert_bin(
-                BinaryMetadataKey::from_static(METADATA_KEY),
-                BinaryMetadataValue::from_bytes(&request_metadata.to_byte_array()),
-            );
-        }
-        // Java: io.grpc.auth.GoogleAuthLibraryCallCredentials.applyRequestMetadata
+        headers: &mut MetadataMap,
+    ) -> Result<(), tonic::Status> {
         if let Some(credentials) = &options.call_credentials {
             let uri = service_uri(&self.inner.authority, method);
-            // Java: `applier.fail(Status.UNAUTHENTICATED.withDescription("Failed computing
-            // credential metadata").withCause(e))` (e is not a google-auth `Retryable`).
+            // A failure whose exception is a google-auth `Retryable` that says it may be
+            // retried (a `GoogleAuthException` of the token endpoint) fails the call as
+            // UNAVAILABLE, so that the remote retrier retries it; any other as UNAUTHENTICATED.
+            // The exception is the status's cause. `Retryable` has no other implementation in
+            // Bazel's classpath (`A-server.jar`).
+            // Java: io/grpc/auth/GoogleAuthLibraryCallCredentials.java:146 GoogleAuthLibraryCallCredentials$1.onFailure (grpc-java 1.71.0)
             let metadata = credentials.get_request_metadata(&uri).await.map_err(|e| {
-                let mut status =
-                    tonic::Status::unauthenticated("Failed computing credential metadata");
+                let retryable = crate::common::errors::downcast_ref::<GoogleAuthException>(&e)
+                    .is_some_and(GoogleAuthException::is_retryable);
+                let mut status = if retryable {
+                    tonic::Status::unavailable("Credentials failed to obtain metadata")
+                } else {
+                    tonic::Status::unauthenticated("Failed computing credential metadata")
+                };
                 status.set_source(Arc::new(e));
                 status
             })?;
@@ -799,6 +818,44 @@ impl ReferenceCountedChannel {
                     }
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Builds the headers of a call and runs the channel-level interceptors.
+    async fn start_call(
+        &self,
+        method: &Method,
+        options: &CallOptions,
+    ) -> Result<(MetadataMap, Listeners), tonic::Status> {
+        if self.is_shutdown() {
+            return Err(tonic::Status::unavailable("Channel shutdown invoked"));
+        }
+        // The connection the call runs on (`withChannelFuture` / `withChannelBlocking`); the
+        // call itself, and so every interceptor, never starts when it cannot be obtained.
+        // Java: com/google/devtools/build/lib/remote/ReferenceCountedChannel.java:101 ReferenceCountedChannel.withChannelFuture
+        // Java: com/google/devtools/build/lib/remote/ReferenceCountedChannel.java:108 ReferenceCountedChannel.withChannelBlocking
+        // PORT: skipped, an RxJava `Single` bridge; a blocking call is `get_from_future` on the async call, which passes its `io::Error` through: ReferenceCountedChannel.blockingGet
+        // PORT: skipped, the functional interface of the callbacks; closures here: ReferenceCountedChannel.IOFunction.apply
+        let connection = if *method == methods::GET_CAPABILITIES {
+            match &self.inner.connection_failure {
+                Some(failure) => Err(crate::common::errors::shared(failure)),
+                None => Ok(()),
+            }
+        } else {
+            self.connection().await
+        };
+        if let Err(e) = connection {
+            return Err(crate::common::errors::call_not_started(e));
+        }
+        let mut headers = MetadataMap::new();
+        // Java: TracingMetadataUtils.attachMetadataInterceptor
+        // Java: com/google/devtools/build/lib/remote/util/TracingMetadataUtils.java:110 TracingMetadataUtils.headersFromRequestMetadata
+        if let Some(request_metadata) = &options.request_metadata {
+            headers.insert_bin(
+                BinaryMetadataKey::from_static(METADATA_KEY),
+                BinaryMetadataValue::from_bytes(&request_metadata.to_byte_array()),
+            );
         }
         let mut listeners: Vec<Box<dyn CallListener>> = Vec::new();
         for interceptor in options
@@ -912,8 +969,16 @@ impl ReferenceCountedChannel {
         Req: prost::Message + Send + Sync + 'static,
         Resp: prost::Message + Default + Send + Sync + 'static,
     {
-        let (headers, mut listeners) = self.start_call(&method, &options).await?;
+        let options = self.intercept_call_options(&method, options);
+        let (mut headers, mut listeners) = self.start_call(&method, &options).await?;
         listeners.on_request(&request);
+        if let Err(status) = self
+            .apply_call_credentials(&method, &options, &mut headers)
+            .await
+        {
+            listeners.on_close(&status);
+            return Err(status);
+        }
         let deadline = self.deadline_for(&method, &options);
         let (request, _cancel) = Self::cancellable_request(request, headers, deadline);
         // The call waits for a place on a connection before it starts (outside its deadline).
@@ -958,8 +1023,16 @@ impl ReferenceCountedChannel {
         Req: prost::Message + Send + Sync + 'static,
         Resp: prost::Message + Default + Send + Sync + 'static,
     {
-        let (headers, mut listeners) = self.start_call(&method, &options).await?;
+        let options = self.intercept_call_options(&method, options);
+        let (mut headers, mut listeners) = self.start_call(&method, &options).await?;
         listeners.on_request(&request);
+        if let Err(status) = self
+            .apply_call_credentials(&method, &options, &mut headers)
+            .await
+        {
+            listeners.on_close(&status);
+            return Err(status);
+        }
         let deadline = self.deadline_for(&method, &options);
         let deadline_at = deadline.map(|d| tokio::time::Instant::now() + d);
         let (request, cancel) = Self::cancellable_request(request, headers, deadline);
@@ -1036,7 +1109,15 @@ impl ReferenceCountedChannel {
         Resp: prost::Message + Default + Send + Sync + 'static,
         S: Stream<Item = Req> + Send + 'static,
     {
-        let (headers, listeners) = self.start_call(&method, &options).await?;
+        let options = self.intercept_call_options(&method, options);
+        let (mut headers, mut listeners) = self.start_call(&method, &options).await?;
+        if let Err(status) = self
+            .apply_call_credentials(&method, &options, &mut headers)
+            .await
+        {
+            listeners.on_close(&status);
+            return Err(status);
+        }
         let listeners = Arc::new(Mutex::new(listeners));
         let deadline = self.deadline_for(&method, &options);
         let observed = {
@@ -1113,7 +1194,15 @@ impl ReferenceCountedChannel {
         Resp: prost::Message + Default + Send + Sync + 'static,
         S: Stream<Item = Req> + Send + 'static,
     {
-        let (headers, mut listeners) = self.start_call(&method, &options).await?;
+        let options = self.intercept_call_options(&method, options);
+        let (mut headers, mut listeners) = self.start_call(&method, &options).await?;
+        if let Err(status) = self
+            .apply_call_credentials(&method, &options, &mut headers)
+            .await
+        {
+            listeners.on_close(&status);
+            return Err(status);
+        }
         let deadline = self.deadline_for(&method, &options);
         let deadline_at = deadline.map(|d| tokio::time::Instant::now() + d);
         let (request, cancel) = Self::cancellable_request(requests, headers, deadline);
@@ -1315,7 +1404,7 @@ fn classify_transport_error(status: &tonic::Status, host: &str) -> Option<Transp
                     .cloned()
                     .unwrap_or_else(|| crate::common::errors::JavaException {
                         class_name: "io.netty.channel.AbstractChannel$AnnotatedConnectException",
-                        message: unix.to_string(),
+                        message: Some(unix.to_string()),
                     });
                 return Some(TransportThrowable::Connect(io::Error::new(
                     unix.kind(),
@@ -1776,7 +1865,7 @@ fn unix_connect_error(e: &io::Error, path: &std::path::Path) -> UnixConnectError
             e.kind(),
             crate::common::errors::JavaException {
                 class_name: "java.io.FileNotFoundException",
-                message: "null".to_string(),
+                message: None,
             },
         ));
     }
@@ -1785,7 +1874,10 @@ fn unix_connect_error(e: &io::Error, path: &std::path::Path) -> UnixConnectError
         e.kind(),
         crate::common::errors::JavaException {
             class_name: "io.netty.channel.AbstractChannel$AnnotatedConnectException",
-            message: format!("connect(..) failed: {strerror}: {}", path.display()),
+            message: Some(format!(
+                "connect(..) failed: {strerror}: {}",
+                path.display()
+            )),
         },
     ))
 }
@@ -1931,7 +2023,7 @@ fn annotated_connect_exception(
         os_error.kind(),
         crate::common::errors::JavaException {
             class_name: "io.netty.channel.AbstractChannel$AnnotatedConnectException",
-            message,
+            message: Some(message),
         },
     )
 }

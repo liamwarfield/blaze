@@ -247,11 +247,6 @@ impl BackgroundTaskExecutor {
         }
     }
 
-    /// `isShutdown()`.
-    fn is_shutdown(&self) -> bool {
-        self.state.lock().shutdown
-    }
-
     /// `execute(task::run)`. Gives the task back when the executor has been shut down (Java:
     /// throws `RejectedExecutionException`).
     // The rejected task is given back whole, as Java's caller keeps it.
@@ -269,14 +264,17 @@ impl BackgroundTaskExecutor {
         );
         let (interrupt_tx, interrupt_rx) = std::sync::mpsc::sync_channel(1);
         let thread = std::thread::Builder::new()
-            .name(name)
+            .name(name.clone())
             .spawn(move || {
-                // The task's `Thread`, for `shutdownNow`.
-                let _ =
-                    interrupt_tx.send(blaze_shell::thread_interrupt::ThreadInterrupt::current());
-                // `execute`: an exception of the task reaches the thread's default uncaught
-                // exception handler.
-                blaze_util::uncaught_exception::run_catching(|| task.run());
+                // The executor's threads are virtual threads.
+                blaze_util::profiler::virtual_thread::run_as_virtual_thread(&name, || {
+                    // The task's `Thread`, for `shutdownNow`.
+                    let _ = interrupt_tx
+                        .send(blaze_shell::thread_interrupt::ThreadInterrupt::current());
+                    // `execute`: an exception of the task reaches the thread's default uncaught
+                    // exception handler.
+                    blaze_util::uncaught_exception::run_catching(|| task.run());
+                })
             })
             // Java: an `OutOfMemoryError` ("unable to create native thread").
             .unwrap_or_else(|e| panic!("OutOfMemoryError: unable to create native thread: {e}"));
@@ -885,16 +883,12 @@ impl std::error::Error for RejectedExecutionException {}
 ///
 /// PORT: Java's task body is the whole of `doUploadOutputs`, which keeps using the spawn and its
 /// execution context on the background thread. The port cannot keep those borrows past the
-/// constructor, so the part of `doUploadOutputs` that needs them, `buildUploadManifest(action,
-/// spawnResult)` (the check that the mandatory outputs exist, reading and digesting the output
-/// files and directories, stdout and stderr, and the remote cache capabilities), runs in the
-/// constructor, on the calling thread; its error is kept and reported by the body, as Java's body
-/// reports it, so a task cancelled before it runs reports nothing. When the background executor
-/// is already shut down (`start()` will be rejected, so Java's body never runs) the manifest is
-/// not built. What runs in the background is `manifest.upload(...)` (the `FindMissingBlobs`
-/// query, the uploads of the blobs and of the action result) or the report of the manifest's
-/// error. It uses `context.detached()` and a copy of the spawn owner ([`SpawnOwner`]), for which
-/// it posts the `ActionUploadStartedEvent`s and `ActionUploadFinishedEvent`s that Java posts.
+/// constructor, so the constructor takes the values `buildUploadManifest` reads from them
+/// ([`UploadManifestInputs`]; no file is read and no remote call is made there), and the body
+/// runs `doUploadOutputs` on the background thread from those values: the "upload outputs"
+/// scope, `buildUploadManifest` and `manifest.upload(...)`. The upload uses `context.detached()`
+/// and a copy of the spawn owner ([`SpawnOwner`]), for which it posts the
+/// `ActionUploadStartedEvent`s and `ActionUploadFinishedEvent`s that Java posts.
 // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:1820 RemoteExecutionService.OutputUploadTask
 pub struct OutputUploadTask<'t> {
     service: &'t RemoteExecutionService,
@@ -902,6 +896,94 @@ pub struct OutputUploadTask<'t> {
     spawn_owner: Option<&'t dyn ActionExecutionMetadata>,
     rewound_action_synchronizer:
         Option<Arc<crate::remote_rewound_action_synchronizer::RemoteRewoundActionSynchronizer>>,
+}
+
+/// What `buildUploadManifest(action, spawnResult)` reads from the spawn, its execution context,
+/// the remote action and the spawn result, as owned values.
+///
+/// PORT: Java's background upload keeps the `RemoteAction` and the `SpawnResult` and calls
+/// `buildUploadManifest` on the background thread; the port takes these values on the calling
+/// thread and builds the manifest from them on the background thread (see [`OutputUploadTask`]).
+/// `file_out_err` is a clone that shares the spawn's output streams.
+struct UploadManifestInputs {
+    /// `spawn.getOutputFiles()`, each with `spawn.isMandatoryOutput(outputFile)`.
+    output_files: Vec<(ActionInputRef, bool)>,
+    remote_path_resolver: Arc<dyn RemotePathResolver>,
+    action_key: ActionKey,
+    action: Action,
+    command: Command,
+    file_out_err: blaze_exec::util::FileOutErr,
+    exit_code: i32,
+    start_time: Option<std::time::SystemTime>,
+    wall_time_in_ms: i32,
+}
+
+impl UploadManifestInputs {
+    fn of(action: &RemoteAction<'_>, spawn_result: &SpawnResult) -> UploadManifestInputs {
+        let spawn = action.get_spawn();
+        UploadManifestInputs {
+            output_files: spawn
+                .get_output_files()
+                .iter()
+                .map(|output_file| (output_file.clone(), spawn.is_mandatory_output(output_file)))
+                .collect(),
+            remote_path_resolver: action.get_remote_path_resolver().clone(),
+            action_key: action.get_action_key().clone(),
+            action: action.get_action().clone(),
+            command: action.get_command().clone(),
+            file_out_err: action
+                .get_spawn_execution_context()
+                .get_file_out_err()
+                .clone(),
+            exit_code: spawn_result.exit_code(),
+            start_time: spawn_result.get_start_time(),
+            wall_time_in_ms: spawn_result.get_wall_time_in_ms(),
+        }
+    }
+
+    /// The body of `buildUploadManifest(action, spawnResult)`.
+    // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:1727 RemoteExecutionService.buildUploadManifest
+    fn build(
+        &self,
+        exec_root: &Path,
+        combined_cache: &CombinedCache,
+        digest_util: DigestUtil,
+    ) -> Result<UploadManifest, SpawnCacheError> {
+        let _c = Profiler::instance().profile_info("build upload manifest");
+        let mut output_files: Vec<Path> = Vec::new();
+        // Check that all mandatory outputs are created.
+        for (output_file, mandatory) in &self.output_files {
+            let follow_symlinks = if output_file.is_symlink() {
+                Symlinks::Nofollow
+            } else {
+                Symlinks::Follow
+            };
+            let local_path = exec_root.get_relative(output_file.get_exec_path());
+            if *mandatory && !local_path.exists_with(follow_symlinks) {
+                return Err(io_exception(format!(
+                    "Expected output {} was not created locally.",
+                    pretty_print(&**output_file)
+                ))
+                .into());
+            }
+            output_files.push(local_path);
+        }
+
+        UploadManifest::create(
+            &combined_cache.get_remote_cache_capabilities()?,
+            digest_util,
+            self.remote_path_resolver.clone(),
+            self.action_key.clone(),
+            &self.action,
+            &self.command,
+            &output_files,
+            Some(&self.file_out_err),
+            self.exit_code,
+            self.start_time,
+            self.wall_time_in_ms,
+            /* preserveExecutableBit= */ false,
+        )
+    }
 }
 
 impl RemoteExecutionService {
@@ -915,11 +997,9 @@ impl RemoteExecutionService {
         on_upload_complete: Box<dyn FnOnce() + Send>,
     ) -> OutputUploadTask<'t> {
         let upload_error_reporter = self.upload_error_reporter();
-        let manifest = if self.background_task_executor.is_shutdown() {
-            None
-        } else {
-            Some(self.build_upload_manifest(action, spawn_result))
-        };
+        let inputs = UploadManifestInputs::of(action, spawn_result);
+        let exec_root = self.exec_root.clone();
+        let digest_util = self.digest_util.clone();
         let context = action.get_remote_action_execution_context().detached();
         let spawn_owner_copy = action
             .get_remote_action_execution_context()
@@ -930,13 +1010,13 @@ impl RemoteExecutionService {
             Box::new(move || {
                 // doUploadOutputs(action, spawnResult, force, /* onUploadComplete= */ () -> {}),
                 // catching ExecException with reportUploadError(e).
-                match manifest {
-                    // The executor was shut down: the body is never run.
-                    None => {}
-                    Some(Err(error)) => {
-                        report_background_upload_error(&upload_error_reporter, error)
-                    }
-                    Some(Ok(manifest)) => match manifest.upload_for_spawn_owner(
+                // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:1893 RemoteExecutionService.doUploadOutputs
+                let upload = || -> Result<(), SpawnCacheError> {
+                    let _c =
+                        Profiler::instance().profile(ProfilerTask::UPLOAD_TIME, "upload outputs");
+                    let manifest: UploadManifest =
+                        inputs.build(&exec_root, &combined_cache, digest_util)?;
+                    let _unused = manifest.upload_for_spawn_owner(
                         &context,
                         spawn_owner_copy
                             .as_ref()
@@ -944,10 +1024,11 @@ impl RemoteExecutionService {
                         &combined_cache,
                         &*upload_error_reporter.reporter,
                         force,
-                    ) {
-                        Ok(_unused) => {}
-                        Err(error) => report_background_upload_error(&upload_error_reporter, error),
-                    },
+                    )?;
+                    Ok(())
+                };
+                if let Err(error) = upload() {
+                    report_background_upload_error(&upload_error_reporter, error);
                 }
                 Ok(())
             }),
@@ -1052,7 +1133,11 @@ impl RemoteExecutionService {
     ///   `remote_execution_cache` (a `RemoteExecutionCache`); at most one of them is given.
     /// - `scrubber` is an argument (Java reads `remoteOptions.scrubber`; Blaze's `RemoteOptions`
     ///   has no parsed scrubber).
-    /// - `outputService` is not ported; `wasRewound` is set later (`set_was_rewound`).
+    /// - `outputService` is set after construction: a `BazelOutputService` by
+    ///   [`RemoteExecutionService::with_bazel_output_service`], and the
+    ///   `RemoteRewoundActionSynchronizer` of a `RemoteOutputService` by
+    ///   [`RemoteExecutionService::set_rewound_action_synchronizer`]. `wasRewound` is set later
+    ///   too (`set_was_rewound`).
     // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:218 RemoteExecutionService.<init>
     pub fn new(
         reporter: Arc<dyn ExtendedEventHandler>,
@@ -1788,43 +1873,10 @@ impl RemoteExecutionService {
         action: &RemoteAction<'_>,
         spawn_result: &SpawnResult,
     ) -> Result<UploadManifest, SpawnCacheError> {
-        let _c = Profiler::instance().profile_info("build upload manifest");
-        let mut output_files: Vec<Path> = Vec::new();
-        // Check that all mandatory outputs are created.
-        for output_file in action.get_spawn().get_output_files() {
-            let follow_symlinks = if output_file.is_symlink() {
-                Symlinks::Nofollow
-            } else {
-                Symlinks::Follow
-            };
-            let local_path = self.exec_root.get_relative(output_file.get_exec_path());
-            if action.get_spawn().is_mandatory_output(output_file)
-                && !local_path.exists_with(follow_symlinks)
-            {
-                return Err(io_exception(format!(
-                    "Expected output {} was not created locally.",
-                    pretty_print(&**output_file)
-                ))
-                .into());
-            }
-            output_files.push(local_path);
-        }
-
-        UploadManifest::create(
-            &self
-                .combined_cache_not_null()
-                .get_remote_cache_capabilities()?,
+        UploadManifestInputs::of(action, spawn_result).build(
+            &self.exec_root,
+            self.combined_cache_not_null(),
             self.digest_util.clone(),
-            action.get_remote_path_resolver().clone(),
-            action.get_action_key().clone(),
-            action.get_action(),
-            action.get_command(),
-            &output_files,
-            Some(action.get_spawn_execution_context().get_file_out_err()),
-            spawn_result.exit_code(),
-            spawn_result.get_start_time(),
-            spawn_result.get_wall_time_in_ms(),
-            /* preserveExecutableBit= */ false,
         )
     }
 

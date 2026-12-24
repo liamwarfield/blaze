@@ -6,9 +6,10 @@
 //! Most of the Java tests capture Starlark values through a test-only bzl toplevel
 //! (`test.save(name, value)`, a `TestStarlarkBuiltin` added to the rule class provider) and
 //! assert on them in Java; several also load `@rules_cc`. The harness cannot add a toplevel to
-//! Bazel's rule class provider and has no external repositories, so those tests are ignored
-//! below. The three ported tests assert on loading errors only: Java's
-//! `getConfiguredTarget("//test:BUILD")` returning null becomes "the package is in error".
+//! Bazel's rule class provider and has no external repositories, so those tests run in
+//! blaze_sky_top (see the list at the end of this file). The three ported tests assert on
+//! loading errors only: Java's `getConfiguredTarget("//test:BUILD")` returning null becomes
+//! "the package is in error".
 
 use crate::tests::package_loading_test_case::{PackageLoadingTestCase, assert_contains_event};
 use crate::tests::test_starlark_builtin::{Saved, SavedValue, s};
@@ -710,23 +711,11 @@ fn existing_rule_round_trip_through_rule() {
     assert_eq!(copy_attrs, src_attrs);
 }
 
-macro_rules! ignored {
-    ($($name:ident: $reason:literal,)*) => {
-        $(
-            #[test]
-            #[ignore = $reason]
-            fn $name() {}
-        )*
-    };
-}
-
-ignored! {
-    // Java: NativeExistingRulesTest.existingRule_handlesSelect runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
-    // Java: NativeExistingRulesTest.existingRule_returnsNone runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
-    // Java: NativeExistingRulesTest.existingRule_roundTripsSelect runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
-    // Java: NativeExistingRulesTest.existingRule_labelStringification runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
-    // Java: NativeExistingRulesTest.existingRule_asDictArgument runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
-    // Java: NativeExistingRulesTest.existingRule_asDictUpdateArgument runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
-    // Java: NativeExistingRulesTest.existingRule_unionableWithDict runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
-    // Java: NativeExistingRulesTest.existingRule_asKwargs runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
-}
+// Java: NativeExistingRulesTest.existingRule_handlesSelect runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
+// Java: NativeExistingRulesTest.existingRule_returnsNone runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
+// Java: NativeExistingRulesTest.existingRule_roundTripsSelect runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
+// Java: NativeExistingRulesTest.existingRule_labelStringification runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
+// Java: NativeExistingRulesTest.existingRule_asDictArgument runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
+// Java: NativeExistingRulesTest.existingRule_asDictUpdateArgument runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
+// Java: NativeExistingRulesTest.existingRule_unionableWithDict runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
+// Java: NativeExistingRulesTest.existingRule_asKwargs runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs

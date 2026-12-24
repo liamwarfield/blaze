@@ -1,10 +1,11 @@
 //! Port of `analysis/test/TestAttempt.java`: the build event raised whenever an individual test
 //! attempt is completed.
 //!
-//! PORT: the `BuildEvent` / `BuildEventWithOrderConstraint` interfaces belong to the build event
-//! stream, which is not ported yet; their methods are inherent methods here, building the same
-//! protos (`getEventId`, `postedAfter`, `getChildrenEvents`, `referencedLocalFiles`,
-//! `asTestResult`). The `PathConverter` of `BuildEventContext` is a closure.
+//! PORT: the `BuildEvent` / `BuildEventWithOrderConstraint` impls are in blaze_bep
+//! (`events/analysis_events.rs`), the crate above this one; the methods here are inherent methods
+//! building the same protos (`getEventId`, `postedAfter`, `getChildrenEvents`,
+//! `referencedLocalFiles`, `asTestResult`). The `PathConverter` of `BuildEventContext` is a
+//! closure.
 
 use std::sync::Arc;
 

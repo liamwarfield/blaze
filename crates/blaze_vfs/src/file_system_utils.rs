@@ -48,6 +48,7 @@ impl Charset {
     }
 }
 
+// PORT: skipped (dead-at-pin): only FileSystemUtilsTest calls it: FileSystemUtils.relativePath
 /// Removes the shortest suffix beginning with '.' from the base name of `filename`; a base name
 /// without '.' leaves it unchanged ("foo/bar.x" gives "foo/bar"). A base name made only of '.'
 /// loses one '.'.

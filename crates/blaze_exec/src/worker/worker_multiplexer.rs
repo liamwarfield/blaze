@@ -352,7 +352,16 @@ impl WorkerMultiplexer {
                 self.worker_key.get_mnemonic(),
                 self.worker_key.hash_code()
             );
-            // Created multiplexer process %s for worker %s (logged).
+            // Java: com/google/devtools/build/lib/worker/WorkerMultiplexer.java:261 WorkerMultiplexer.createProcess
+            blaze_util::server_logger::info(
+                "com.google.devtools.build.lib.worker.WorkerMultiplexer",
+                "createProcess",
+                &format!(
+                    "Created multiplexer process {} for worker {}",
+                    process.get_process_id(),
+                    id
+                ),
+            );
             // TODO(larsrc): Consider moving sender/receiver threads into separate classes.
             let sender = self.this.upgrade().expect("multiplexer alive");
             let sender_process = process.clone();
@@ -399,11 +408,11 @@ impl WorkerMultiplexer {
             self.destroy_process(&mut st);
         }
         if let Some(work_dir) = &st.work_dir {
-            // Failed to delete workDir (logged).
-            let _ = work_dir.delete_tree();
+            if let Err(e) = work_dir.delete_tree() {
+                log_failed_to_delete_work_dir(&e);
+            }
         } else if self.worker_key.is_sandboxed() {
-            // No workDir was deleted for this sandboxed multiplex worker because the workDir was
-            // never set or set to null (logged).
+            log_no_work_dir_deleted();
         }
         // The WorkerProcessStatus is only set as killed once all WorkerProxy instances are
         // destroyed.
@@ -427,8 +436,11 @@ impl WorkerMultiplexer {
         }
         // The rest of destroyMultiplexer().
         if let Some(work_dir) = work_dir {
-            // Failed to delete workDir (logged).
-            let _ = work_dir.delete_tree();
+            if let Err(e) = work_dir.delete_tree() {
+                log_failed_to_delete_work_dir(&e);
+            }
+        } else if self.worker_key.is_sandboxed() {
+            log_no_work_dir_deleted();
         }
         self.status.set_killed();
     }
@@ -870,4 +882,28 @@ impl WorkerMultiplexerManager {
             },
         );
     }
+}
+
+/// `destroyMultiplexer`'s warning when the work dir cannot be deleted, with the exception the
+/// native layer throws for the error as the cause.
+// Java: com/google/devtools/build/lib/worker/WorkerMultiplexer.java:304 WorkerMultiplexer.destroyMultiplexer
+fn log_failed_to_delete_work_dir(e: &io::Error) {
+    blaze_util::server_logger::warning(
+        "com.google.devtools.build.lib.worker.WorkerMultiplexer",
+        "destroyMultiplexer",
+        "Failed to delete workDir.",
+        Some(&blaze_vfs::java_exception_class::vfs_exception_to_string(e)),
+    );
+}
+
+/// `destroyMultiplexer`'s warning for a sandboxed multiplexer that never had a work dir.
+// Java: com/google/devtools/build/lib/worker/WorkerMultiplexer.java:307 WorkerMultiplexer.destroyMultiplexer
+fn log_no_work_dir_deleted() {
+    blaze_util::server_logger::warning(
+        "com.google.devtools.build.lib.worker.WorkerMultiplexer",
+        "destroyMultiplexer",
+        "No workDir was deleted for this sandboxed multiplex worker because the workDir was never \
+         set or set to null.",
+        None,
+    );
 }

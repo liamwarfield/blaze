@@ -1,5 +1,4 @@
-//! Port of com.google.devtools.build.lib.query2 (query, output formatters) and a temporary dev
-//! entry point (`src/bin/blaze-query-dev.rs`).
+//! Port of com.google.devtools.build.lib.query2 (query, output formatters).
 //!
 //! Modules follow the Java packages: `common` (query2/common), `query` (query2/query, with
 //! `query::output` and `query::aspectresolvers`), `commands` (runtime/commands, the `query`

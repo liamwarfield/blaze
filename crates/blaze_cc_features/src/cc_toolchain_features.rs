@@ -490,6 +490,7 @@ impl EnvSet {
 /// Contains flags for a specific feature.
 // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainFeatures.java:404 CcToolchainFeatures.Feature
 // PORT: the weak interner is a memory optimization and is skipped.
+// PORT: skipped (rust-idiom): the derived PartialEq compares name, flag_sets, env_sets, enabled, requires, implies and provides, Java's seven fields: CcToolchainFeatures.Feature.equals
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Feature {
     name: String,
@@ -619,7 +620,10 @@ pub enum PathOrigin {
 /// restrictions.
 // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainFeatures.java:523 CcToolchainFeatures.Tool
 // PORT: Java caches the CROSSTOOL_PACKAGE path string; it is recomputed here (pure).
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+// PORT: Tool defines neither equals nor hashCode, so Java compares a Tool by identity. A Tool is
+// made only inside a [`ToolRef`], one per Java `new Tool`, and has no `PartialEq` or `Hash` of
+// its own.
+#[derive(Debug)]
 pub struct Tool {
     tool_path_fragment: PathFragment,
     tool_path_origin: PathOrigin,
@@ -634,14 +638,14 @@ impl Tool {
         tool_path_origin: PathOrigin,
         execution_requirements: StringSet,
         with_feature_set_sets: WithFeatureSetSet,
-    ) -> Result<Tool, EvalException> {
+    ) -> Result<ToolRef, EvalException> {
         Tool::check_tool_path(&tool_path_fragment, tool_path_origin)?;
-        Ok(Tool {
+        Ok(ToolRef(Arc::new(Tool {
             tool_path_fragment,
             tool_path_origin,
             execution_requirements,
             with_feature_set_sets,
-        })
+        })))
     }
 
     // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainFeatures.java:566 CcToolchainFeatures.Tool.checkToolPath
@@ -699,6 +703,33 @@ impl Tool {
     }
 }
 
+/// A shared [`Tool`], compared and hashed by identity: Java's `Object.equals` and
+/// `Object.hashCode`, which Tool keeps (CcToolchainFeatures.java:523 defines neither). Clones
+/// share the Tool, as Java passes the same object on.
+#[derive(Clone, Debug)]
+pub struct ToolRef(Arc<Tool>);
+
+impl PartialEq for ToolRef {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for ToolRef {}
+
+impl Hash for ToolRef {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        std::ptr::hash(Arc::as_ptr(&self.0), state);
+    }
+}
+
+impl std::ops::Deref for ToolRef {
+    type Target = Tool;
+    fn deref(&self) -> &Tool {
+        &self.0
+    }
+}
+
 /// A container for information on a particular blaze action.
 ///
 /// An ActionConfig can select a tool for its blaze action based on the set of active features.
@@ -708,11 +739,12 @@ impl Tool {
 /// ActionConfigs can be activated by features. It is invalid for a toolchain to contain two
 /// action configs for the same blaze action.
 // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainFeatures.java:643 CcToolchainFeatures.ActionConfig
+// PORT: skipped (rust-idiom): the derived PartialEq compares config_name, action_name, tools, flag_sets, enabled and implies, Java's six fields, and the derived Hash hashes them (:751); the tools compare and hash by identity through ToolRef, as Java's Tool defines neither equals nor hashCode (CcToolchainFeatures.java:523); besides FeatureSelection's sets, where an action config is unique per toolchain (:1200, :1213), they are read only by the serialization interners: CcToolchainFeatures.ActionConfig.equals, CcToolchainFeatures.ActionConfig.hashCode
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ActionConfig {
     config_name: String,
     action_name: String,
-    tools: Vec<Tool>,
+    tools: Vec<ToolRef>,
     flag_sets: Vec<FlagSet>,
     enabled: bool,
     implies: Vec<String>,
@@ -732,7 +764,7 @@ impl ActionConfig {
     pub fn new(
         config_name: String,
         action_name: String,
-        tools: Vec<Tool>,
+        tools: Vec<ToolRef>,
         flag_sets: Vec<FlagSet>,
         enabled: bool,
         implies: Vec<String>,
@@ -765,7 +797,7 @@ impl ActionConfig {
         match self.tools.iter().find(|t| {
             is_with_features_satisfied(t.get_with_feature_set_sets().iter(), enabled_feature_names)
         }) {
-            Some(t) => Ok(t),
+            Some(t) => Ok(&**t),
             None => Err(format!(
                 "Matching tool for action {} not found for given feature configuration",
                 self.get_action_name()
@@ -807,7 +839,7 @@ impl ActionConfig {
     }
 
     // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainFeatures.java:754 CcToolchainFeatures.ActionConfig.getTools
-    pub fn get_tools(&self) -> &[Tool] {
+    pub fn get_tools(&self) -> &[ToolRef] {
         &self.tools
     }
 
@@ -1204,8 +1236,12 @@ pub struct CcToolchainFeatures {
 
     /// A cache of feature selection results, so we do not recalculate the feature selection for
     /// all actions.
-    // PORT: Caffeine's 10000-entry bound is not reproduced (the cache is unbounded); keys are
-    // compared as sets, as ImmutableSet.equals does.
+    // PORT: unbounded; Java's Caffeine cache has maximumSize(10000)
+    // (CcToolchainFeatures.java:1225). Not owed: a cached value is a pure function of its key, so
+    // eviction changes only memory and recomputation; callers see the configuration only through
+    // a new FeatureConfigurationForStarlark per call (identity equality), and nothing compares
+    // configurations outside the serialization interner. Keys are compared as sets, as
+    // ImmutableSet.equals does.
     configuration_cache: Mutex<HashMap<BTreeSet<String>, Arc<FeatureConfiguration>>>,
 
     cc_toolchain_path: PathFragment,

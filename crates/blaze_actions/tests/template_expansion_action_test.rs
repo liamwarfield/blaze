@@ -9,12 +9,17 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use blaze_actions::ArtifactOwner;
 use blaze_actions::actions::action_lookup::ActionLookupKey;
+use blaze_actions::actions::action_owner::BuildConfigurationEvent;
 use blaze_actions::actions::platform_info::empty_platform_info;
 use blaze_actions::analysis::actions::substitution::Substitution;
 use blaze_actions::analysis::actions::template::Template;
 use blaze_actions::analysis::actions::template_expansion_action::{
     TemplateExpansionAction, get_template_content,
 };
+use blaze_actions::skyframe::actiongraph::v2::action_graph_dump::{
+    ActionGraphDump, ActionGraphDumpError, DumpedTarget,
+};
+use blaze_actions::skyframe::actiongraph::v2::aquery_output_handler::MonolithicOutputHandler;
 use blaze_actions::{
     Action, ActionKeyContext, ActionLookupKeyRef, ActionOwner, Artifact, ArtifactRoot,
     PlatformInfoRef, RootType,
@@ -26,6 +31,7 @@ use blaze_util::string_encoding::{internal_to_unicode, unicode_to_internal};
 use blaze_vfs::Root;
 use blaze_vfs::{DigestHashFunction, Path, PathFragment, UnixFileSystem};
 use indexmap::IndexMap;
+use std::sync::Arc;
 
 mod oracle_common;
 
@@ -546,4 +552,59 @@ fn oracle_re2_template_expansion_keys() {
         checked += 1;
     }
     assert_eq!(checked, 4);
+}
+
+/// An unreadable template (a source file that is gone when aquery runs) through the dump. Java's
+/// `AqueryUtils.getTemplateContent` (AqueryUtils.java:111-118, called at ActionGraphDump.java:281)
+/// throws the IOException of the read, and it leaves `dumpConfiguredTarget` as it is; it is not a
+/// `TemplateExpansionException`, which wraps only a substitution's EvalException
+/// (ActionGraphDump.java:284-290). The error kind follows the Java (a missing file: not found);
+/// the message is not oracle-checked.
+#[test]
+fn blaze_only_aquery_dump_of_unreadable_template_fails_with_its_io_exception() {
+    let dir = temp_dir("unreadable");
+    let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
+    let workspace_path = Path::create(PathFragment::create(dir.0.to_str().unwrap()), &fs);
+    let workspace = ArtifactRoot::as_source_root(Root::from_path(workspace_path));
+    // tpl.txt is never written.
+    let template = Artifact::new_source_artifact(
+        workspace,
+        PathFragment::create("tpl.txt"),
+        ArtifactOwner::NullOwner,
+    );
+    // The dump needs the owner's configuration event (ActionGraphDump.java:247).
+    let owner = ActionOwner::create_dummy(
+        Some(Label::parse_canonical("//null/action:owner").unwrap()),
+        Location::new("dummy-file", 0, 0),
+        "dummy-kind",
+        "dummy-configuration-mnemonic",
+        "dummy-configuration",
+        Some(BuildConfigurationEvent {
+            event_id: "dummy-configuration".to_string(),
+            configuration: Default::default(),
+        }),
+        false,
+        Some(empty_platform_info()),
+        Vec::new(),
+        IndexMap::new(),
+    );
+    let action: Arc<dyn Action> = Arc::new(TemplateExpansionAction::for_template_artifact(
+        owner,
+        template,
+        get_bin_artifact_with_no_owner("out.txt"),
+        vec![Substitution::of("%K%", "v")],
+        false,
+    ));
+    let handler = Arc::new(MonolithicOutputHandler::new(Vec::<u8>::new()));
+    let dump = ActionGraphDump::new(true, true, false, None, true, true, handler);
+    let target = DumpedTarget {
+        label: "//null/action:owner".to_string(),
+        rule_class_string: Some("dummy-kind".to_string()),
+    };
+    match dump.dump_configured_target(&target, &[action]) {
+        Err(ActionGraphDumpError::Io(e)) => {
+            assert_eq!(e.kind(), std::io::ErrorKind::NotFound, "{e}")
+        }
+        other => panic!("want ActionGraphDumpError::Io, got {other:?}"),
+    }
 }

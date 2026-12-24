@@ -2,6 +2,7 @@
 //! `query2/aquery/AqueryUtils.java` it uses.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use blaze_collect::command_line_item::InterruptedException;
 use blaze_collect::{NestedSet, NestedSetBuilder};
@@ -48,7 +49,8 @@ pub enum ActionGraphDumpError {
     Interrupted,
     #[error("{0}")]
     Io(#[from] std::io::Error),
-    /// `TemplateExpansionException("Failed to expand template", e)`.
+    /// `TemplateExpansionException("Failed to expand template", e)` of a substitution's
+    /// `EvalException` (ActionGraphDump.java:284-290); a template that cannot be read is `Io`.
     #[error("Failed to expand template")]
     TemplateExpansion(String),
 }
@@ -141,7 +143,7 @@ pub struct DumpedTarget {
 /// Encapsulates necessary functionality to dump the current skyframe state of the action graph to
 /// proto format.
 // Java: com/google/devtools/build/lib/skyframe/actiongraph/v2/ActionGraphDump.java:63 ActionGraphDump
-pub struct ActionGraphDump<'h> {
+pub struct ActionGraphDump {
     action_key_context: ActionKeyContext,
     action_graph_targets: Vec<String>,
     known_artifacts: KnownArtifacts,
@@ -149,26 +151,34 @@ pub struct ActionGraphDump<'h> {
     known_nested_sets: KnownNestedSets,
     known_aspect_descriptors: KnownAspectDescriptors,
     known_targets: KnownTargets,
-    action_filters: Option<&'h dyn AqueryActionFilter>,
+    /// PORT: Java's field is a reference to the caller's filter; the dump is shared with aquery's
+    /// parallel tasks, which may outlive the call that made them (an interrupt), so it holds a
+    /// shared handle (ActionGraphDump.java:71).
+    action_filters: Option<Arc<dyn AqueryActionFilter + Send + Sync>>,
     include_action_cmd_line: bool,
     include_artifacts: bool,
     include_pruned_inputs: bool,
     include_param_files: bool,
     include_file_write_contents: bool,
-    aquery_output_handler: &'h mut dyn AqueryOutputHandler,
-    param_file_name_to_content_map: Option<HashMap<String, Vec<String>>>,
+    /// PORT: a shared handle, for the reason given at `action_filters` (ActionGraphDump.java:77).
+    aquery_output_handler: Arc<dyn AqueryOutputHandler + Send + Sync>,
+    /// PORT: Java's field is a plain `HashMap` that aquery's parallel tasks fill and read without
+    /// a lock (ActionGraphDump.java:335-336); the mutex makes each access whole, with the result
+    /// of a run without a race.
+    // Java: com/google/devtools/build/lib/skyframe/actiongraph/v2/ActionGraphDump.java:80 ActionGraphDump.paramFileNameToContentMap
+    param_file_name_to_content_map: Mutex<Option<HashMap<String, Vec<String>>>>,
 }
 
-impl<'h> ActionGraphDump<'h> {
+impl ActionGraphDump {
     // Java: com/google/devtools/build/lib/skyframe/actiongraph/v2/ActionGraphDump.java:82 ActionGraphDump.<init>
     pub fn new(
         include_action_cmd_line: bool,
         include_artifacts: bool,
         include_pruned_inputs: bool,
-        action_filters: Option<&'h dyn AqueryActionFilter>,
+        action_filters: Option<Arc<dyn AqueryActionFilter + Send + Sync>>,
         include_param_files: bool,
         include_file_write_contents: bool,
-        aquery_output_handler: &'h mut dyn AqueryOutputHandler,
+        aquery_output_handler: Arc<dyn AqueryOutputHandler + Send + Sync>,
     ) -> Self {
         ActionGraphDump::with_targets(
             vec!["...".to_string()],
@@ -188,10 +198,10 @@ impl<'h> ActionGraphDump<'h> {
         include_action_cmd_line: bool,
         include_artifacts: bool,
         include_pruned_inputs: bool,
-        action_filters: Option<&'h dyn AqueryActionFilter>,
+        action_filters: Option<Arc<dyn AqueryActionFilter + Send + Sync>>,
         include_param_files: bool,
         include_file_write_contents: bool,
-        aquery_output_handler: &'h mut dyn AqueryOutputHandler,
+        aquery_output_handler: Arc<dyn AqueryOutputHandler + Send + Sync>,
     ) -> Self {
         let mut targets = Vec::new();
         for t in action_graph_targets {
@@ -214,7 +224,7 @@ impl<'h> ActionGraphDump<'h> {
             include_param_files,
             include_file_write_contents,
             aquery_output_handler,
-            param_file_name_to_content_map: None,
+            param_file_name_to_content_map: Mutex::new(None),
         }
     }
 
@@ -233,7 +243,7 @@ impl<'h> ActionGraphDump<'h> {
 
     // Java: com/google/devtools/build/lib/skyframe/actiongraph/v2/ActionGraphDump.java:143 ActionGraphDump.dumpSingleAction
     fn dump_single_action(
-        &mut self,
+        &self,
         configured_target: &DumpedTarget,
         action: &dyn Action,
     ) -> Result<(), ActionGraphDumpError> {
@@ -245,20 +255,22 @@ impl<'h> ActionGraphDump<'h> {
                     .get_exec_path_string()
                     .to_string();
                 self.param_file_name_to_content_map
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
                     .get_or_insert_with(HashMap::new)
                     .insert(param_file_exec_path, param_file_args);
             }
         }
 
-        if let Some(filters) = self.action_filters {
-            if !matches_aquery_filters(action, filters, self.include_pruned_inputs) {
+        if let Some(filters) = &self.action_filters {
+            if !matches_aquery_filters(action, &**filters, self.include_pruned_inputs) {
                 return Ok(());
             }
         }
 
         // Dereferencing aliases: the caller passes the actual target
         // (`configuredTarget.getActual()`), which must be a RuleConfiguredTarget.
-        let out = &mut *self.aquery_output_handler;
+        let out: &dyn AqueryOutputHandler = &*self.aquery_output_handler;
         let mut action_builder = analysis::Action {
             mnemonic: action.get_mnemonic(),
             target_id: self.known_targets.data_to_id_and_stream_output_proto(
@@ -312,14 +324,16 @@ impl<'h> ActionGraphDump<'h> {
             let inputs = get_action_inputs(action, self.include_pruned_inputs);
             for input in inputs.to_list().iter() {
                 let input_file_exec_path = input.get_exec_path_string();
-                if let Some(args) = self
+                let args = self
                     .param_file_name_to_content_map
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
                     .as_ref()
-                    .and_then(|m| m.get(input_file_exec_path))
-                {
+                    .and_then(|m| m.get(input_file_exec_path).cloned());
+                if let Some(args) = args {
                     action_builder.param_files.push(analysis::ParamFile {
                         exec_path: input_file_exec_path.to_string(),
-                        arguments: args.clone(),
+                        arguments: args,
                     });
                 }
             }
@@ -364,7 +378,7 @@ impl<'h> ActionGraphDump<'h> {
             if !inputs.is_empty() {
                 let id = self.known_nested_sets.data_to_id_and_stream_output_proto(
                     &inputs,
-                    &mut self.known_artifacts,
+                    &self.known_artifacts,
                     out,
                 );
                 action_builder.input_dep_set_ids.push(id);
@@ -399,7 +413,7 @@ impl<'h> ActionGraphDump<'h> {
     /// Dumps the actions of an aspect applied to a configured target.
     // Java: com/google/devtools/build/lib/skyframe/actiongraph/v2/ActionGraphDump.java:298 ActionGraphDump.dumpAspect
     pub fn dump_aspect(
-        &mut self,
+        &self,
         aspect_actions: Option<&[std::sync::Arc<dyn Action>]>,
         configured_target: &DumpedTarget,
     ) -> Result<(), ActionGraphDumpError> {
@@ -418,7 +432,7 @@ impl<'h> ActionGraphDump<'h> {
     /// Dumps the actions of a rule configured target.
     // Java: com/google/devtools/build/lib/skyframe/actiongraph/v2/ActionGraphDump.java:319 ActionGraphDump.dumpConfiguredTarget
     pub fn dump_configured_target(
-        &mut self,
+        &self,
         configured_target: &DumpedTarget,
         actions: &[std::sync::Arc<dyn Action>],
     ) -> Result<(), ActionGraphDumpError> {
@@ -459,7 +473,13 @@ mod dump_hooks {
         match action.aquery_template_expansion() {
             None => Ok(None),
             Some(Ok(v)) => Ok(Some(v)),
-            Some(Err(e)) => Err(ActionGraphDumpError::TemplateExpansion(e)),
+            // Java: the IOException of getTemplateContent passes as it is (ActionGraphDump.java:281).
+            Some(Err(crate::actions::action::AqueryTemplateError::Io(e))) => {
+                Err(ActionGraphDumpError::Io(e))
+            }
+            Some(Err(crate::actions::action::AqueryTemplateError::Eval(e))) => {
+                Err(ActionGraphDumpError::TemplateExpansion(e))
+            }
         }
     }
 }

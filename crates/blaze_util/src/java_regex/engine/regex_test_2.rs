@@ -32,50 +32,7 @@ pub(super) fn cat(a: &[u16], b: &[u16]) -> Vec<u16> {
 
 /// `java.util.Random` with a fixed seed: the test's `RandomFactory.getRandom()` uses a random
 /// seed per run; a fixed one is one of those runs.
-// Java (JDK): java/util/Random.java Random
-pub(super) struct JavaRandom {
-    seed: i64,
-}
-
-impl JavaRandom {
-    const MULTIPLIER: i64 = 0x5DEECE66D;
-    const MASK: i64 = (1 << 48) - 1;
-
-    pub(super) fn new(seed: i64) -> JavaRandom {
-        JavaRandom {
-            seed: (seed ^ Self::MULTIPLIER) & Self::MASK,
-        }
-    }
-
-    fn next(&mut self, bits: u32) -> i32 {
-        self.seed = (self.seed.wrapping_mul(Self::MULTIPLIER).wrapping_add(0xB)) & Self::MASK;
-        (self.seed as u64 >> (48 - bits)) as i64 as i32
-    }
-
-    /// `nextInt()`.
-    pub(super) fn next_int(&mut self) -> i32 {
-        self.next(32)
-    }
-
-    /// `nextInt(bound)`.
-    pub(super) fn next_int_bound(&mut self, bound: i32) -> i32 {
-        let mut r = self.next(31);
-        let m = bound - 1;
-        if bound & m == 0 {
-            r = ((i64::from(bound) * i64::from(r)) >> 31) as i32;
-        } else {
-            let mut u = r;
-            loop {
-                r = u % bound;
-                if u.wrapping_sub(r).wrapping_add(m) >= 0 {
-                    break;
-                }
-                u = self.next(31);
-            }
-        }
-        r
-    }
-}
+pub(super) use crate::java_random::Random as JavaRandom;
 
 // Java (JDK): RegExTest.literalPatternTest
 #[test]
@@ -455,7 +412,7 @@ fn java_char_class_test() {
         ("{javaISOControl}", ch::is_iso_control),
         ("{javaMirrored}", ch::is_mirrored),
     ];
-    let mut generator = JavaRandom::new(0x5EED);
+    let generator = JavaRandom::new(0x5EED);
     for _ in 0..1000 {
         let c = generator.next_int() as u16;
         for (prop, f) in checks {

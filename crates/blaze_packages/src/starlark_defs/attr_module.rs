@@ -288,6 +288,7 @@ pub fn as_descriptor<'v>(v: Value<'v>) -> Option<DescriptorRef<'v>> {
 // -------------------------------------------------------------------------------------------
 // createAttribute
 
+// PORT: skipped (rust-idiom): the named arguments are a struct of options, and None is dropped when it is filled: StarlarkAttrModule.optionMap
 /// The named arguments of an `attr.*()` call (Java `optionMap`: absent or None values are
 /// omitted). `configurable` and `for_dependency_resolution` keep Java's `UNBOUND` as `None`.
 #[derive(Default)]

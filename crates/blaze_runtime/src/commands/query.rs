@@ -2,9 +2,7 @@
 //! `runtime/commands/QueryEnvironmentBasedCommand.java`, over the command's `SkyframeExecutor`
 //! (blaze_sky_top) and blaze_query's query implementation.
 
-use std::cell::RefCell;
 use std::io::Write;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use blaze_build_config::build_options::BuildOptions;
@@ -41,7 +39,7 @@ impl Write for ReporterStdout {
 
 /// The query output stream of a command.
 pub(crate) fn query_output_stream(env: &CommandEnvironment) -> OutputStream {
-    Rc::new(RefCell::new(ReporterStdout(
+    Arc::new(parking_lot::Mutex::new(ReporterStdout(
         env.get_reporter_out_err().get_output_stream().clone(),
     )))
 }
@@ -51,16 +49,45 @@ pub(crate) fn reporter(env: &CommandEnvironment) -> Arc<dyn ExtendedEventHandler
     env.get_reporter().clone()
 }
 
-/// The per-command resets of `SkyframeExecutor.preparePackageLoading` (which
-/// `CommandEnvironment.syncPackageLoading` runs once per command) whose state is process-wide in
-/// Blaze: the package progress receiver (`packageProgress.reset()`).
+/// The steps of `SkyframeExecutor.preparePackageLoading` (which
+/// `CommandEnvironment.syncPackageLoading` runs once per command) that do not belong to Blaze's
+/// executor: the post of the command's package locator (`setPackageLocator`), and the reset of
+/// the package progress receiver (`packageProgress.reset()`), whose state is process-wide in
+/// Blaze.
 ///
 /// PORT: the other resets of `preparePackageLoading` (`numPackagesSuccessfullyLoaded`,
 /// `emittedEventState`, `bzlCompileCache`, the cycles reporter) are fields of Blaze's executor,
-/// which is created per command. Call it where the command syncs package loading, before it
+/// which is created per command, and the rest of `setPackageLocator` is the executor's sync
+/// (blaze_sky_top `incremental.rs`). Call it where the command syncs package loading, before it
 /// creates its executor.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1742 SkyframeExecutor.preparePackageLoading
-pub(crate) fn prepare_package_loading() {
+pub(crate) fn prepare_package_loading(
+    package_locator: Option<&blaze_sky_loading::pkgcache::PathPackageLocator>,
+    ui_event_handler: Option<&Arc<blaze_events::ui::UiEventHandler>>,
+) {
+    // eventBus.post(pkgLocator), on the command's event bus (CommandEnvironment.java:300).
+    // PORT: its one subscriber at the pin is UiEventHandler.packageLocatorCreated
+    // (UiEventHandler.java:772), called directly, as the dispatcher does for
+    // MainRepoMappingComputationStartingEvent.
+    // PORT: the UI keeps the entries as path strings. Every entry of the command's locator
+    // has a path: PathPackageLocator.create makes each with Root.fromPath
+    // (PathPackageLocator.java:225; blaze_sky_loading pkgcache.rs). The virtual source root's
+    // locator is dead at the pin (command_environment.rs), and its root is a path root too.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1759 SkyframeExecutor.setPackageLocator
+    if let (Some(locator), Some(handler)) = (package_locator, ui_event_handler) {
+        handler.package_locator_created(
+            locator
+                .get_path_entries()
+                .iter()
+                .map(|root| {
+                    root.as_path()
+                        .expect("a package path entry made by Root.fromPath")
+                        .get_path_string()
+                        .to_owned()
+                })
+                .collect(),
+        );
+    }
     blaze_sky_loading::package_progress_receiver::PACKAGE_PROGRESS.reset();
 }
 
@@ -72,6 +99,32 @@ pub(crate) fn create_skyframe_executor(
     top_level_build_options: Option<BuildOptions>,
 ) -> Result<SkyframeExecutor, BlazeCommandResult> {
     create_skyframe_executor_with_options(env, env.get_options().clone(), top_level_build_options)
+}
+
+/// [`create_skyframe_executor`] for the commands that sync package loading themselves and report
+/// an `AbruptExitException` of that sync as "Unknown error: " followed by its message, with its
+/// detailed exit code (query, canonicalize-flags, mod). In Blaze the sync throws two such
+/// exceptions: Skyfocus's refusal of a change outside the active directories
+/// ([`SkyframeExecutorCreationError::Skyfocus`]) and a failed stat of a file a diff names
+/// ([`SkyframeExecutorCreationError::DiffStatFailed`]); the other creation errors are those of
+/// Java's `beforeCommand`, which the dispatcher reports as they are. For query and mod,
+/// `beforeCommand` refuses a focused graph first (CommandEnvironment.java:972), so Skyfocus's
+/// refusal reaches the prefix through canonicalize-flags only.
+// Java: com/google/devtools/build/lib/runtime/commands/QueryEnvironmentBasedCommand.java:123 QueryEnvironmentBasedCommand.execInternal
+// Java: com/google/devtools/build/lib/runtime/commands/CanonicalizeCommand.java:181 CanonicalizeCommand.exec
+// Java: com/google/devtools/build/lib/bazel/commands/ModCommand.java:330 ModCommand.execInternal
+pub(crate) fn create_skyframe_executor_for_own_sync(
+    env: &CommandEnvironment,
+) -> Result<SkyframeExecutor, BlazeCommandResult> {
+    create_skyframe_executor_internal(
+        env,
+        env.get_options().clone(),
+        None,
+        None,
+        reporter(env),
+        Default::default(),
+        "Unknown error: ",
+    )
 }
 
 /// `BlazeRuntime.afterCommand` for the command's executor, run when dropped (so on every exit
@@ -183,6 +236,7 @@ pub(crate) fn create_skyframe_executor_reporting_to(
         execution,
         event_handler,
         Default::default(),
+        "",
     )
 }
 
@@ -202,6 +256,7 @@ pub(crate) fn create_skyframe_executor_with_execution_and_repo_precomputed(
         execution,
         reporter(env),
         repo_precomputed,
+        "",
     )
 }
 
@@ -218,6 +273,7 @@ pub(crate) fn create_skyframe_executor_with_repo_precomputed(
         None,
         reporter(env),
         repo_precomputed,
+        "",
     )
 }
 
@@ -264,6 +320,7 @@ fn create_skyframe_executor_internal(
     execution: Option<blaze_sky_top::execution_phase::ExecutionSetup>,
     event_handler: Arc<dyn ExtendedEventHandler>,
     repo_precomputed: blaze_repo_rules::registration::RepoPrecomputedValues,
+    sync_abrupt_exit_prefix: &str,
 ) -> Result<SkyframeExecutor, BlazeCommandResult> {
     let keep_going = options
         .get_options::<KeepGoingOption>()
@@ -342,7 +399,16 @@ fn create_skyframe_executor_internal(
         }
     }
     created.map_err(|e| {
-        env.get_reporter().handle(&Event::error(e.to_string()));
+        // The AbruptExitExceptions of syncPackageLoading, prefixed by the commands that catch
+        // them themselves (see create_skyframe_executor_for_own_sync).
+        let reported = match &e {
+            SkyframeExecutorCreationError::Skyfocus(_)
+            | SkyframeExecutorCreationError::DiffStatFailed(_) => {
+                format!("{sync_abrupt_exit_prefix}{e}")
+            }
+            _ => e.to_string(),
+        };
+        env.get_reporter().handle(&Event::error(reported));
         let failure_detail = match &e {
             SkyframeExecutorCreationError::Bzlmod { message, code } => FailureDetail {
                 message: message.clone(),
@@ -376,6 +442,11 @@ fn create_skyframe_executor_internal(
             SkyframeExecutorCreationError::Execution(message) => {
                 execution_tool_failure_detail(message)
             }
+            // The AbruptExitException of FileSystemValueCheckerInferringAncestors.java:216-233.
+            SkyframeExecutorCreationError::DiffStatFailed(detailed) => detailed
+                .get_failure_detail()
+                .cloned()
+                .expect("the DetailedExitCode of an AbruptExitException has a FailureDetail"),
             // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4217 SkyframeExecutor.handleSkyfocusVerificationSet
             SkyframeExecutorCreationError::Skyfocus(message) => FailureDetail {
                 message: message.clone(),
@@ -448,8 +519,8 @@ impl QueryCommand {
     ) -> BlazeCommandResult {
         // env.syncPackageLoading(options)
         // Java: com/google/devtools/build/lib/runtime/commands/QueryEnvironmentBasedCommand.java:111 QueryEnvironmentBasedCommand.execInternal
-        prepare_package_loading();
-        let skyframe_executor = match create_skyframe_executor(env, None) {
+        prepare_package_loading(env.get_package_locator(), env.get_ui_event_handler());
+        let skyframe_executor = match create_skyframe_executor_for_own_sync(env) {
             Ok(e) => e,
             Err(result) => return result,
         };

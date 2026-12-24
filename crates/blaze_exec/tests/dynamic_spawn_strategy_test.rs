@@ -827,6 +827,48 @@ fn remote_branch_throws_interrupted_exception_after_cancellation() {
     assert!(!remote.succeeded());
 }
 
+/// The remote branch finishes first and stops the local one, whose strategy then panics while it
+/// stops. The local branch's `done` is still released (`callImpl`'s `finally`, LocalBranch.java:188),
+/// so the remote branch's `stopBranch` returns and the spawn ends with the remote results.
+/// Blaze-only: no Java test throws an unchecked exception from a cancelled branch.
+#[test]
+fn blaze_only_cancelled_branch_that_panics_still_releases_done() {
+    let f = set_up();
+    let local_started = Latch::new(1);
+    let ls = local_started.clone();
+    let local = f.strategy(
+        "MockLocalSpawnStrategy",
+        Arc::new(move |_, _, _| {
+            ls.count_down();
+            if sleep(WAIT_TIMEOUT_MILLISECONDS).is_err() {
+                panic!("java.lang.IllegalArgumentException: local strategy fails after its stop");
+            }
+            Ok(())
+        }),
+        nothing(),
+    );
+    let ls = local_started.clone();
+    let remote = f.strategy(
+        "MockRemoteSpawnStrategy",
+        Arc::new(move |_, _, _| ls.wait()),
+        nothing(),
+    );
+    let sc = Arc::new(f.create_spawn_strategy(&local, &remote, None));
+    let sc2 = sc.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let spawn = new_dynamic_spawn();
+        let ok = sc2.exec(&*spawn).is_ok();
+        let _ = tx.send(ok);
+    });
+    let ok = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the remote branch still waits for the local branch's done semaphore");
+    assert!(ok);
+    assert!(remote.succeeded());
+    assert!(!local.succeeded());
+}
+
 fn both_started_then(latch: &Arc<Latch>, then_sleep: bool) -> DoExec {
     let l = latch.clone();
     Arc::new(move |_, _, _| {

@@ -128,6 +128,7 @@ struct Checker<'a> {
 
 /// Returns the keys to invalidate and the values to inject for the `FILE_STATE` keys a diff
 /// reported modified, inferring what happened to their ancestors.
+// PORT: skipped (rust-idiom): the private constructor is the `Checker` struct literal below: FileSystemValueCheckerInferringAncestors.<init>
 // Java: com/google/devtools/build/lib/skyframe/FileSystemValueCheckerInferringAncestors.java:138 FileSystemValueCheckerInferringAncestors.getDiffWithInferredAncestors
 pub fn get_diff_with_inferred_ancestors(
     tsgm: Option<&TimestampGranularityMonitor>,

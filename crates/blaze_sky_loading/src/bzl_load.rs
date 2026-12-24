@@ -56,6 +56,7 @@ use crate::starlark_util;
 /// SkyKey for a Starlark load. The label is absolute and should not reference the special
 /// `external` package. `Debug` prints Java's `toString`, e.g.
 /// `KeyForBuild{label=//pkg:foo.bzl, isBuildPrelude=false}`.
+// PORT: skipped (rust-idiom): the derived PartialEq compares the label and is_build_prelude; the variant stands for the class check and for isBuiltins: BzlLoadValue.Key.equals
 // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:107 BzlLoadValue.Key
 #[derive(Clone, PartialEq, Eq)]
 pub enum BzlLoadKey {
@@ -897,8 +898,8 @@ fn exec_module_with_context(
 pub struct BzlLoadConfig {
     pub bazel_starlark_environment: Arc<BazelStarlarkEnvironment>,
     pub directories: LoadingDirectories,
-    /// Java `ruleClassProvider.getToolsRepository()`.
-    pub tools_repository: RepositoryName,
+    /// Java `ruleClassProvider.getToolsRepository()`; `None` is Java's null, passed on as it is.
+    pub tools_repository: Option<RepositoryName>,
     /// Java `ruleClassProvider.getConfigurationFragmentMap().keySet()`.
     pub fragment_names: Vec<String>,
     /// The file system's digest function (for the inlined BzlCompileFunction).

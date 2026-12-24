@@ -250,6 +250,7 @@ impl Converter for Md5Converter {
 
 // Java: com/google/devtools/build/lib/skyframe/serialization/analysis/RemoteAnalysisCachingOptions.java:91 RemoteAnalysisCachingOptions.RemoteAnalysisCacheMode
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCachingOptions$RemoteAnalysisCacheMode"]
     /// The transport direction for the remote analysis cache.
     pub enum RemoteAnalysisCacheMode { UPLOAD, DUMP_UPLOAD_MANIFEST_ONLY, DOWNLOAD, OFF }
 }

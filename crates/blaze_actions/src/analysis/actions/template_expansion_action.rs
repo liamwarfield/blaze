@@ -309,16 +309,21 @@ impl Action for TemplateExpansionAction {
     }
 
     // Java: com/google/devtools/build/lib/query2/aquery/AqueryUtils.java:111 AqueryUtils.getTemplateContent
-    fn aquery_template_expansion(&self) -> Option<Result<(String, Vec<(String, String)>), String>> {
+    fn aquery_template_expansion(
+        &self,
+    ) -> Option<Result<(String, Vec<(String, String)>), crate::actions::action::AqueryTemplateError>>
+    {
         let content = match get_template_content(self) {
             Ok(c) => c,
-            Err(e) => return Some(Err(e.to_string())),
+            // The IOException stays one (ActionGraphDump.java:281).
+            Err(e) => return Some(Err(crate::actions::action::AqueryTemplateError::Io(e))),
         };
         let mut substitutions = Vec::with_capacity(self.substitutions.len());
         for s in &self.substitutions {
             match s.get_value() {
                 Ok(v) => substitutions.push((s.get_key().to_string(), v)),
-                Err(e) => return Some(Err(e)),
+                // The EvalException (ActionGraphDump.java:284-290).
+                Err(e) => return Some(Err(crate::actions::action::AqueryTemplateError::Eval(e))),
             }
         }
         Some(Ok((content, substitutions)))

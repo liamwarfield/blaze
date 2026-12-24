@@ -1,5 +1,5 @@
 //! The options of `analysis/test/TestConfiguration.java` (`TestConfiguration.TestOptions` and
-//! `TestConfiguration.RunsPerTestConverter`). The fragment itself is not ported here.
+//! `TestConfiguration.RunsPerTestConverter`). The fragment is in blaze_build_config `fragments/test_configuration.rs`.
 
 use blaze_cmdline::Label;
 use blaze_options::Foreign;
@@ -347,6 +347,7 @@ impl FragmentOptions for TestConfigurationTestOptions {
 }
 
 blaze_options::option_enum! {
+    #[java_class = "com.google.devtools.build.lib.analysis.test.TestConfiguration$TestOptions$CancelConcurrentTests"]
     // Java: com/google/devtools/build/lib/analysis/test/TestConfiguration.java:297 TestConfiguration.TestOptions.CancelConcurrentTests
     /// When to cancel concurrently running tests.
     pub enum TestConfigurationTestOptionsCancelConcurrentTests { NEVER, ON_FAILED, ON_PASSED }

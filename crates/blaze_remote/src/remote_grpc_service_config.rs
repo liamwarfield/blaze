@@ -13,7 +13,8 @@ const SUPPORTED_TOP_LEVEL_FIELDS: &[&str] = &["methodConfig"];
 const SUPPORTED_METHOD_CONFIG_FIELDS: &[&str] = &["name", "timeout"];
 const SUPPORTED_NAME_FIELDS: &[&str] = &["service", "method"];
 
-/// `FetchGrpc.SERVICE_NAME` (the Remote Asset API; its stubs are not ported).
+/// `FetchGrpc.SERVICE_NAME`: the Fetch service of the Remote Asset API, which
+/// `GrpcRemoteDownloader` calls (`methods::FETCH_BLOB`) without a generated stub.
 const FETCH_SERVICE_NAME: &str = "build.bazel.remote.asset.v1.Fetch";
 
 /// Creates gRPC service config values for Bazel's remote APIs.

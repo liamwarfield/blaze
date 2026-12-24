@@ -1000,6 +1000,7 @@ mod generated_tests {
 
 // Java: com/google/devtools/build/lib/packages/semantics/BuildLanguageOptions.java:813 BuildLanguageOptions.Utf8EnforcementMode
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions$Utf8EnforcementMode"]
     /// How strictly Starlark files must be UTF-8 encoded.
     pub enum Utf8EnforcementMode { OFF, WARNING, ERROR }
 }

@@ -12,6 +12,12 @@
 //!   that name (`None`: the default instance, as Java's `getDefaultInstance()`).
 //! - `fn category_of_value(category: &str, code: i32) -> Option<Category>`: the same with the
 //!   code's number.
+//! - `fn category_and_code_names(c: &Category) -> (&'static str, Option<&'static str>)`: the
+//!   reverse of `category_of_name`: the category's proto message type and the name of its `Code`
+//!   value (`None` when the number is not a value of the enum).
+//! - `CATEGORY_CODE_NAMES: &[(&str, &str, i32)]` (tests only): every value of every category's
+//!   `Code` enum, as (message type, value name, number).
+//! - `CATEGORY_COUNT: usize` (tests only): the number of fields of the `category` oneof.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -34,6 +40,11 @@ fn upper_camel(snake: &str) -> String {
 fn message_body<'a>(src: &'a str, name: &str) -> Option<&'a str> {
     let header = format!("\nmessage {} {{", name);
     let start = src.find(&header)? + header.len();
+    braced_body(src, start)
+}
+
+/// Returns the text from `start` (just after an opening brace) to its matching closing brace.
+fn braced_body(src: &str, start: usize) -> Option<&str> {
     let mut depth = 1;
     for (i, ch) in src[start..].char_indices() {
         match ch {
@@ -176,6 +187,55 @@ fn main() {
         .unwrap();
     }
     out.push_str("        _ => None,\n    }\n}\n\n");
+    out.push_str(
+        "pub(crate) fn category_and_code_names(c: &blaze_protos::failure_details::failure_detail::Category) -> (&'static str, Option<&'static str>) {\n    use blaze_protos::failure_details as fd;\n    use blaze_protos::failure_details::failure_detail::Category;\n    match c {\n",
+    );
+    for (ty, field, _) in &categories {
+        writeln!(
+            out,
+            "        Category::{}(m) => (\"{ty}\", fd::{}::Code::try_from(m.code).ok().map(|c| c.as_str_name())),",
+            upper_camel(field),
+            lower_snake(ty),
+        )
+        .unwrap();
+    }
+    out.push_str("    }\n}\n\n");
+    out.push_str("#[cfg(test)]\npub(crate) const CATEGORY_CODE_NAMES: &[(&str, &str, i32)] = &[\n");
+    for (ty, _, _) in &categories {
+        let body = message_body(&src, ty).unwrap_or_else(|| panic!("no message {ty}"));
+        let open = body
+            .find("enum Code {")
+            .unwrap_or_else(|| panic!("{ty} has no enum Code"))
+            + "enum Code {".len();
+        let code_body =
+            braced_body(body, open).unwrap_or_else(|| panic!("{ty}: unclosed enum Code"));
+        let mut values = 0;
+        for stmt in code_body.split(';') {
+            let stmt = stmt.split_whitespace().collect::<Vec<_>>().join(" ");
+            if stmt.is_empty() || stmt.starts_with("reserved ") || stmt.starts_with("option ") {
+                continue;
+            }
+            // `NAME = N` or `NAME = N [(metadata) = { ... }]`.
+            let head = stmt.split('[').next().unwrap();
+            let (name, number) = head
+                .split_once('=')
+                .unwrap_or_else(|| panic!("{ty}: unexpected enum statement: {stmt}"));
+            let number: i32 = number
+                .trim()
+                .parse()
+                .unwrap_or_else(|e| panic!("{ty}: {e}: {stmt}"));
+            writeln!(out, "    (\"{ty}\", \"{}\", {number}),", name.trim()).unwrap();
+            values += 1;
+        }
+        assert!(values > 0, "{ty}: enum Code has no values");
+    }
+    out.push_str("];\n\n");
+    writeln!(
+        out,
+        "#[cfg(test)]\npub(crate) const CATEGORY_COUNT: usize = {};\n",
+        categories.len()
+    )
+    .unwrap();
     out.push_str(
         "pub(crate) fn metadata_exit_code(category_field_number: u32, code: i32) -> Option<u32> {\n    match (category_field_number, code) {\n",
     );

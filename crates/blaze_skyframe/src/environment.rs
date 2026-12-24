@@ -303,8 +303,8 @@ impl<'a> Environment<'a> {
     /// when it was read during a previous attempt to build this node and now; then the node is
     /// reset (`Err`).
     ///
-    /// PORT: a missing dep cannot happen (Java's `ALREADY_DECLARED_CHILD_MISSING` comes from
-    /// dropped nodes, not ported); it is reported to the receiver as Java does.
+    /// A previously requested dep missing from the graph (a node `--heuristically_drop_nodes`
+    /// dropped) is reported to the receiver as `ALREADY_DECLARED_CHILD_MISSING`, as Java does.
     // Java: com/google/devtools/build/skyframe/SkyFunctionEnvironment.java:234 SkyFunctionEnvironment.batchPrefetch
     fn batch_prefetch(&self) -> Result<(), UndonePreviouslyRequestedDeps> {
         if self.previously_requested_deps.is_empty() {
@@ -1142,6 +1142,7 @@ impl<'a> Environment<'a> {
             &requester,
             &mut self.st.pending,
             &mut self.st.pending_group_sizes,
+            crate::evaluator::DepRegistration::ReturnedNull,
         );
         {
             let mut state = self.node.lock();
@@ -1158,7 +1159,11 @@ impl<'a> Environment<'a> {
                 });
             }
         }
-        self.run.register_done_deps(&requester, &done_in_group);
+        self.run.register_done_deps(
+            &requester,
+            &done_in_group,
+            crate::evaluator::DepRegistration::ReturnedNull,
+        );
         // A blocking function's deferring lookup with a restartable dep among the undone ones is
         // the blocking request of state 1 (restart plan r9 section 6, state 8): none of the
         // call's undone deps is deferred; all are handed out in the call's order and waited for

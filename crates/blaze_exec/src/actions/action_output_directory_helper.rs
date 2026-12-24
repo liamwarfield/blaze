@@ -34,7 +34,8 @@ pub struct ActionOutputDirectoryHelper {
 /// map. An entry missing from it only makes a later call look at the directory again.
 ///
 /// PORT: of the spec only `maximumSize` bounds the map here; which entry goes when the map is
-/// full is Blaze's own (Caffeine's W-TinyLFU order is not ported), as is the moment (at once,
+/// full is Blaze's own (Caffeine's W-TinyLFU order is skipped: docs/not-ported.md, 2026-12-22,
+/// `knownDirectories`), as is the moment (at once,
 /// where Caffeine evicts in its maintenance). `expireAfterWrite`, `expireAfterAccess`, weak or
 /// soft keys and values and `recordStats` keep entries that Caffeine could drop; nothing reads
 /// the statistics. The keys that make Caffeine throw are ported in
@@ -534,7 +535,8 @@ mod tests {
             .collect()
     }
 
-    // PORT: no Java counterpart (Caffeine's eviction order is not ported); Blaze's bound drops
+    // PORT: no Java counterpart (Caffeine's eviction order is skipped: docs/not-ported.md,
+    // 2026-12-22, `knownDirectories`); Blaze's bound drops
     // the oldest entries first.
     #[test]
     fn known_directories_evict_the_oldest_entries_past_the_bound() {

@@ -30,6 +30,9 @@ pub mod blocking_stack;
 pub mod count_down_latch;
 pub mod error_classifier;
 pub mod executor;
+pub mod executor_util;
+#[cfg(test)]
+mod executor_util_test;
 pub mod fork_join_pool;
 #[cfg(test)]
 mod fork_join_pool_test;
@@ -46,6 +49,8 @@ pub mod named_fork_join_pool;
 pub mod quiescing_executor;
 pub mod quiescing_executors;
 pub mod thread_pool_executor;
+#[cfg(test)]
+mod thread_pool_executor_test;
 pub mod throwable;
 
 // PORT: skipped, unused at the pin (no other class refers to it): AbstractShardedVisitor.scheduleVisitationsAndAwaitQuiescence
@@ -61,13 +66,12 @@ pub mod throwable;
 // PORT: skipped, replaced by blaze_cmdline::interner and by-value equality: BlazeInterners.intern
 // PORT: skipped (rust-idiom): the task interface is a closure type (`Task<E>`, blaze_remote/src/cancellable_task.rs): CancellableTask.run
 // PORT: ported elsewhere, in blaze_remote/src/cancellable_task.rs: CancellableTask.runIfNotCancelled, CancellableTask.awaitCompletion, CancellableTask.awaitCompletionUninterruptibly, CancellableTask.cancelAndAwait, CancellableTask.checkCanAwait, CancellableTask.runCompletion
-// PORT: skipped (dead-at-pin): ConcurrentFifo's only user at the pin is RequestBatcher, itself dead at the pin (docs/not-ported.md, 2026-12-22): ConcurrentFifo.tryAppend, ConcurrentFifo.take, ConcurrentFifo.size, ConcurrentFifo.clear, ConcurrentFifo.toString, ConcurrentFifo.getQueueForTesting, ConcurrentFifo.getQueueOffset, ConcurrentFifo.decrementSkips, ConcurrentFifo.incrementSkips
+// PORT: skipped (dead-at-pin): ConcurrentFifo's only user at the pin is RequestBatcher, itself dead at the pin (docs/not-ported.md, 2026-12-22): ConcurrentFifo.tryAppend, ConcurrentFifo.take, ConcurrentFifo.size, ConcurrentFifo.clear, ConcurrentFifo.toString, ConcurrentFifo.getQueueForTesting, ConcurrentFifo.getQueueOffset, ConcurrentFifo.decrementSkips, ConcurrentFifo.incrementSkips, ConcurrentFifo.<init>
 // PORT: skipped, unused at the pin (no other class refers to it): ErrorHandler.handle
 // PORT: skipped, unused at the pin (no other class refers to it): EvictableSupplier.get
 // PORT: skipped, unused at the pin (no other class refers to it): EvictableSupplier.computeValue
 // PORT: skipped, unused at the pin (no other class refers to it): EvictableSupplier.evictForTesting
 // PORT: skipped, unused at the pin (no other class refers to it): EvictableSupplier.peekCachedValue
-// PORT: skipped, replaced by joining std threads: ExecutorUtil.uninterruptibleShutdownNow
 // PORT: ported elsewhere, in blaze_runtime/src/bazel_modules.rs: ExecutorUtil.interruptibleShutdown
 // PORT: skipped, replaced by joining std threads: ExecutorUtil.uninterruptibleShutdown
 // PORT: ported elsewhere, in blaze_runtime/src/bazel_modules.rs: ExecutorUtil.shutdownImpl
@@ -102,6 +106,7 @@ pub mod throwable;
 // PORT: skipped, replaced by blaze_cmdline::interner (nothing to shrink): PooledInterner.getMapReflectively
 // PORT: skipped, replaced by blaze_cmdline::interner (nothing to shrink): PooledInterner.getOrWeakIntern
 // PORT: skipped (serialization): every user of QuiescingFuture at the pin is under skyframe/serialization (remote analysis caching, out of scope): QuiescingFuture.increment, QuiescingFuture.decrement, QuiescingFuture.notifyException, QuiescingFuture.getValue, QuiescingFuture.doneWithError, QuiescingFuture.run
+// PORT: skipped, unused at the pin (no other class refers to it): RequestBatcher.<init>
 // PORT: skipped, unused at the pin (no other class refers to it): RequestBatcher.execute
 // PORT: skipped, unused at the pin (no other class refers to it): RequestBatcher.acceptResponse
 // PORT: skipped, unused at the pin (no other class refers to it): RequestBatcher.acceptFailure
@@ -126,6 +131,7 @@ pub mod throwable;
 // PORT: skipped, unused at the pin (no other class refers to it): StripedKeyedLocker.lockAndMakeAutoUnlocker
 // PORT: skipped, unused at the pin (no other class refers to it): StripedKeyedLocker.writeLock
 // PORT: ported elsewhere, in blaze_remote/src/util/task_deduplicator.rs: TaskDeduplicator.execute, TaskDeduplicator.ongoingExecutionForTesting, TaskDeduplicator.attributes, TaskDeduplicator.cancel, TaskDeduplicator.retain, TaskDeduplicator.activeUses, TaskDeduplicator.wrap, TaskDeduplicator.run
+// PORT: skipped, unused at the pin (no other class refers to it): TaskGroup.<init>
 // PORT: skipped, unused at the pin (no other class refers to it): TaskGroup.ensureOwner
 // PORT: skipped, unused at the pin (no other class refers to it): TaskGroup.ensureNotJoined
 // PORT: skipped, unused at the pin (no other class refers to it): TaskGroup.ensureJoinedIfOwner
@@ -153,4 +159,4 @@ pub mod throwable;
 // PORT: skipped, unused at the pin (no other class refers to it): TaskGroup.voidOrThrow
 // PORT: skipped, unused at the pin (no other class refers to it): TaskGroup.getError
 // PORT: ported elsewhere, in blaze_sky_top/src/skyframe_executor.rs: Uninterruptibles.callUninterruptibly
-// PORT: skipped (async execution): WorkStealingThreadPoolExecutor's only user is the --experimental_async_execution branch of QuiescingExecutorsImpl, and Blaze refuses that flag (docs/not-ported.md, 2026-12-12; blaze_runtime quiescing_executors_impl.rs): WorkStealingThreadPoolExecutor.add, WorkStealingThreadPoolExecutor.poll, WorkStealingThreadPoolExecutor.steal, WorkStealingThreadPoolExecutor.run, WorkStealingThreadPoolExecutor.addTask, WorkStealingThreadPoolExecutor.pollRemainingTasks, WorkStealingThreadPoolExecutor.registerWorker, WorkStealingThreadPoolExecutor.assignWorkerToNewThread, WorkStealingThreadPoolExecutor.deregisterWorker, WorkStealingThreadPoolExecutor.scan, WorkStealingThreadPoolExecutor.pollOrStealOrWaitTask, WorkStealingThreadPoolExecutor.signalOneWorker, WorkStealingThreadPoolExecutor.signalAllWorkers, WorkStealingThreadPoolExecutor.shutdown, WorkStealingThreadPoolExecutor.shutdownNow, WorkStealingThreadPoolExecutor.isShutdown, WorkStealingThreadPoolExecutor.isTerminated, WorkStealingThreadPoolExecutor.awaitTermination, WorkStealingThreadPoolExecutor.getRandomWorker, WorkStealingThreadPoolExecutor.execute
+// PORT: skipped (async execution): WorkStealingThreadPoolExecutor's only user is the --experimental_async_execution branch of QuiescingExecutorsImpl, and Blaze refuses that flag (docs/not-ported.md, 2026-12-12; blaze_runtime quiescing_executors_impl.rs): WorkStealingThreadPoolExecutor.add, WorkStealingThreadPoolExecutor.poll, WorkStealingThreadPoolExecutor.steal, WorkStealingThreadPoolExecutor.run, WorkStealingThreadPoolExecutor.addTask, WorkStealingThreadPoolExecutor.pollRemainingTasks, WorkStealingThreadPoolExecutor.registerWorker, WorkStealingThreadPoolExecutor.assignWorkerToNewThread, WorkStealingThreadPoolExecutor.deregisterWorker, WorkStealingThreadPoolExecutor.scan, WorkStealingThreadPoolExecutor.pollOrStealOrWaitTask, WorkStealingThreadPoolExecutor.signalOneWorker, WorkStealingThreadPoolExecutor.signalAllWorkers, WorkStealingThreadPoolExecutor.shutdown, WorkStealingThreadPoolExecutor.shutdownNow, WorkStealingThreadPoolExecutor.isShutdown, WorkStealingThreadPoolExecutor.isTerminated, WorkStealingThreadPoolExecutor.awaitTermination, WorkStealingThreadPoolExecutor.getRandomWorker, WorkStealingThreadPoolExecutor.execute, WorkStealingThreadPoolExecutor.<init>

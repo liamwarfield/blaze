@@ -218,6 +218,8 @@ pub trait FileSystem: std::any::Any + Send + Sync + fmt::Debug {
     // Java: com/google/devtools/build/lib/vfs/FileSystem.java:152 FileSystem.supportsSymbolicLinksNatively
     fn supports_symbolic_links_natively(&self, path: &PathFragment) -> bool;
 
+    // PORT: skipped (dead-at-pin): the file system type's only use is BlazeWorkspace.java:190, read into the output file system field of the build-starting event, which has no reader (see path_transforming_delegate_file_system.rs): FileSystem.getFileSystemType
+
     /// Whether the file system supports hard links natively.
     // Java: com/google/devtools/build/lib/vfs/FileSystem.java:167 FileSystem.supportsHardLinksNatively
     fn supports_hard_links_natively(&self, path: &PathFragment) -> bool;
@@ -434,8 +436,10 @@ pub trait FileSystem: std::any::Any + Send + Sync + fmt::Debug {
             .is_some_and(|s| s.is_directory())
     }
 
-    /// Creates a symbolic link at `link_path` pointing to `target_fragment`. (Java's
-    /// `SymlinkTargetType` hint only matters on Windows and is not ported.)
+    /// Creates a symbolic link at `link_path` pointing to `target_fragment`.
+    // PORT: skipped, Windows only: Java's `SymlinkTargetType` argument. The Linux file systems
+    // ignore it (UnixFileSystem.java:300, JavaIoFileSystem.java:277, InMemoryFileSystem.java:527)
+    // and the others only pass it on; WindowsFileSystem.java:72 is its one reader.
     // Java: com/google/devtools/build/lib/vfs/FileSystem.java:537 FileSystem.createSymbolicLink
     fn create_symbolic_link(
         &self,

@@ -194,26 +194,8 @@ fn test_inputs() {
 // Moved: `test_executable_output` runs in blaze_exec (it executes the action; blaze_exec is above this crate):
 // crates/blaze_exec/tests/analysis_actions_execute_test.rs `param_file_write_action_test::test_executable_output`.
 
-#[test]
-fn test_write_command_line_without_tree_artifact_expansion() {
-    // PORT: Java executes the action and reads the output file; execution is not ported (wave
-    // W6), so the test checks the bytes of the action's deterministic writer, which is what
-    // `execute` writes. `actionResult.spawnResults()` being empty is not checked.
-    let f = fixture();
-    let action = f.create_parameter_file_write_action(
-        NestedSetBuilder::empty_set(Order::STABLE_ORDER),
-        create_normal_command_line(),
-        false,
-    );
-    let provider = FakeActionInputFileCache {
-        tree: f.tree_artifact.clone(),
-        children: Vec::new(),
-    };
-    let ctx = TestContext::new(provider);
-    let writer = action.new_deterministic_writer(Some(&ctx)).unwrap();
-    let content = String::from_utf8(writer.get_bytes().unwrap()).unwrap();
-    assert_eq!(content.trim(), "--flag1\n--flag2\n--flag3\nvalue1\nvalue2");
-}
+// Moved: `test_write_command_line_without_tree_artifact_expansion` runs in blaze_exec (it executes the action; blaze_exec is above this crate):
+// crates/blaze_exec/tests/analysis_actions_execute_test.rs `param_file_write_action_test::test_write_command_line_without_tree_artifact_expansion`.
 
 /// Java: `ParamFileWriteActionTest.actionExecutionContext()`'s `FakeActionInputFileCache` with
 /// the tree's two children.

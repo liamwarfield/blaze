@@ -4,6 +4,7 @@ use super::prelude::*;
 
 // Java: com/google/devtools/build/lib/actions/ActionExecutionContext.java:209 ActionExecutionContext.ShowSubcommands
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.actions.ActionExecutionContext$ShowSubcommands"]
     /// Enum for --subcommands flag
     pub enum ShowSubcommands { TRUE, PRETTY_PRINT, FALSE }
 }

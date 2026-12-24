@@ -92,6 +92,7 @@ pub enum LocalFileCompression {
 /// A local file that is referenced by the build event. These can be uploaded to a separate
 /// backend storage.
 // Java: com/google/devtools/build/lib/buildeventstream/BuildEvent.java:47 BuildEvent.LocalFile
+// PORT: skipped (rust-idiom): the derived PartialEq compares path, type_, compression and artifact_metadata, the fields Java compares: BuildEvent.LocalFile.equals
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalFile {
     pub path: Path,

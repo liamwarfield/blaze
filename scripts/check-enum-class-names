@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Checks the Java class name written on each option_enum! declaration.
+
+Usage: scripts/check-enum-class-names [help] [suggest] [--tree DIR]
+
+Reads every `option_enum!` declaration in crates/blaze_options and crates/blaze_optdefs (src and
+tests). For each it finds the Java enum it ports: the `// Java:` marker next to the declaration
+(path and line, the last dotted part of the marked name being the enum's simple name), or, for a
+declaration without a marker, the `//! Port of src/test/java/...` header of its file and the Rust
+enum's name. It reads that Java file at the pin (~/.cache/blaze/src/bazel-9.3.2), finds the
+`enum <Name>` declaration (the one nearest the marker's line; when the marker names a class that
+is not an enum, that class, flagged in the output), and builds the binary name from the file's
+package and the classes that enclose the declaration (nested classes joined with `$`).
+
+Default (check): compares that name with the declaration's `#[java_class = "..."]` line; prints
+one line per declaration (ok or MISMATCH or MISSING) and exits 1 if any is not ok.
+`suggest`: prints the computed name of each declaration (for writing the lines).
+`--tree DIR`: read the two crates under DIR (a copy of the repository layout) instead of the
+repository.
+"""
+import os
+import re
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+PIN = Path.home() / ".cache/blaze/src/bazel-9.3.2"
+CRATES = ["crates/blaze_options", "crates/blaze_optdefs"]
+
+DECL = re.compile(r"(^|[^\w])option_enum!\s*\{")
+ENUM = re.compile(r"^\s*(pub(\([^)]*\))?\s+)?enum\s+(\w+)")
+JAVA_CLASS = re.compile(r'^\s*#\[java_class\s*=\s*"([^"]*)"\]')
+MARKER = re.compile(r"//\s*Java:\s*(\S+\.java)(?::(\d+))?\s+(\S+)")
+HEADER = re.compile(r"^//!\s*Port of (src/test/java/\S+\.java)")
+
+
+def strip_java(text):
+    """Blanks comments, string and char literals, keeping every newline."""
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if text.startswith("//", i):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            out.append(" " * (j - i))
+            i = j
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            out.append("".join(ch if ch == "\n" else " " for ch in text[i:j]))
+            i = j
+        elif text.startswith('"""', i):
+            j = text.find('"""', i + 3)
+            j = n if j < 0 else j + 3
+            out.append("".join(ch if ch == "\n" else " " for ch in text[i:j]))
+            i = j
+        elif c in "\"'":
+            j = i + 1
+            while j < n and text[j] != c:
+                j += 2 if text[j] == "\\" else 1
+            j = min(j + 1, n)
+            out.append(" " * (j - i))
+            i = j
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+TYPE_DECL = re.compile(r"\b(class|interface|enum|record)\s+([A-Za-z_]\w*)")
+
+
+def type_declarations(java_path):
+    """Returns (line, kind, simple name, binary name) for every named type declared in the file."""
+    text = strip_java(java_path.read_text())
+    pkg = re.search(r"^\s*package\s+([\w.]+)\s*;", text, re.M)
+    package = pkg.group(1) if pkg else ""
+    stack = []  # (name, brace depth inside its body)
+    depth = 0
+    pending = None  # (kind, name, line) waiting for its opening brace
+    pos = 0
+    results = []
+    tokens = re.finditer(r"[{}]|\b(?:class|interface|enum|record)\s+[A-Za-z_]\w*|;", text)
+    for m in tokens:
+        tok = m.group(0)
+        if tok == "{":
+            depth += 1
+            if pending is not None:
+                kind, name, line = pending
+                stack.append((name, depth))
+                chain = [s[0] for s in stack]
+                binary = (package + "." if package else "") + "$".join(chain)
+                results.append((line, kind, name, binary))
+                pending = None
+        elif tok == "}":
+            if stack and stack[-1][1] == depth:
+                stack.pop()
+            depth -= 1
+        elif tok == ";":
+            # `record Foo(...);` cannot happen; a pending type keyword before `;` was not a
+            # declaration (e.g. `Foo.class;`).
+            pending = None
+        else:
+            d = TYPE_DECL.match(tok)
+            before = text[max(0, m.start() - 1) : m.start()]
+            if before == ".":
+                continue  # `Foo.class`
+            line = text.count("\n", 0, m.start()) + 1
+            pending = (d.group(1), d.group(2), line)
+    return results
+
+
+def declarations(tree):
+    for crate in CRATES:
+        for path in sorted((tree / crate).rglob("*.rs")):
+            lines = path.read_text().split("\n")
+            header = None
+            for l in lines[:5]:
+                h = HEADER.match(l)
+                if h:
+                    header = h.group(1)
+            for i, l in enumerate(lines):
+                if not DECL.search(l) or l.strip().startswith("//") or "macro_rules" in l:
+                    continue
+                name = java_class = marker = None
+                for j in range(i, min(i + 60, len(lines))):
+                    jc = JAVA_CLASS.match(lines[j])
+                    if jc:
+                        java_class = jc.group(1)
+                    e = ENUM.match(lines[j])
+                    if e:
+                        name = e.group(3)
+                        break
+                    mk = MARKER.search(lines[j])
+                    if mk and marker is None:
+                        marker = mk
+                for j in range(i - 1, max(i - 10, -1), -1):
+                    if marker is not None:
+                        break
+                    s = lines[j].strip()
+                    if s == "" or s == "}":
+                        break
+                    mk = MARKER.search(lines[j])
+                    if mk:
+                        marker = mk
+                yield path.relative_to(tree), i + 1, name, java_class, marker, header
+
+
+def resolve(name, marker, header):
+    """Returns (binary name, java source:line) or (None, reason)."""
+    if marker is not None:
+        rel, line, marked = marker.group(1), marker.group(2), marker.group(3)
+        java = PIN / "src/main/java" / rel
+        if not java.exists():
+            java = PIN / "src/test/java" / rel
+        simple = marked.split(".")[-1]
+        want_line = int(line) if line else None
+    elif header is not None:
+        java = PIN / header
+        simple = name
+        want_line = None
+    else:
+        return None, "no // Java: marker and no Port-of header"
+    if not java.exists():
+        return None, f"no file {java}"
+    decls = type_declarations(java)
+    found = [d for d in decls if d[1] == "enum" and d[2] == simple]
+    note = ""
+    if not found and marker is not None:
+        # A Rust enum may port a Java class with constants (e.g. RuleVisibility): the marker
+        # names the class, which stands for enumType.
+        found = [d for d in decls if d[1] == "class" and d[2] == simple]
+        note = " (a class, not an enum)"
+    if not found:
+        return None, f"no enum {simple} in {java.relative_to(PIN)}"
+    if want_line is None:
+        if len(found) != 1:
+            return None, f"{len(found)} enums named {simple} in {java.relative_to(PIN)}"
+        best = found[0]
+    else:
+        best = min(found, key=lambda d: abs(d[0] - want_line))
+        if abs(best[0] - want_line) > 5:
+            return None, (
+                f"enum {simple} at {java.relative_to(PIN)}:{best[0]}, "
+                f"marker line {want_line}"
+            )
+    return best[3], f"{java.relative_to(PIN)}:{best[0]}{note}"
+
+
+def main(argv):
+    if argv and argv[0] in ("help", "-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    suggest = False
+    tree = REPO
+    args = list(argv)
+    while args:
+        a = args.pop(0)
+        if a == "suggest":
+            suggest = True
+        elif a == "--tree" and args:
+            tree = Path(args.pop(0)).resolve()
+        else:
+            print(f"check-enum-class-names: unknown argument {a} (see: help)", file=sys.stderr)
+            return 2
+    bad = 0
+    count = 0
+    for path, line, name, java_class, marker, header in declarations(tree):
+        count += 1
+        binary, where = resolve(name, marker, header)
+        loc = f"{path}:{line}\t{name}"
+        if binary is None:
+            print(f"UNRESOLVED\t{loc}\t{where}")
+            bad += 1
+        elif suggest:
+            print(f"{loc}\t{binary}\t{where}")
+        elif java_class is None:
+            print(f"MISSING\t{loc}\t{binary}\t{where}")
+            bad += 1
+        elif java_class != binary:
+            print(f"MISMATCH\t{loc}\twritten {java_class}\tfrom Java {binary}\t{where}")
+            bad += 1
+        else:
+            print(f"ok\t{loc}\t{binary}\t{where}")
+    print(f"# {count} declarations, {bad} not ok")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

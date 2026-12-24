@@ -1,4 +1,4 @@
-//! The options of `bazel/rules/BazelRuleClassProvider.java` (`BazelRuleClassProvider.StrictActionEnvOptions`). The rule class provider itself is not ported here.
+//! The options of `bazel/rules/BazelRuleClassProvider.java` (`BazelRuleClassProvider.StrictActionEnvOptions`). The rule class provider is in blaze_build_config `bazel_rule_class_provider.rs` and `fragments/bazel_rule_class_provider.rs`, and blaze_packages `native_rules/rule_class_provider.rs`.
 
 use blaze_options::options;
 

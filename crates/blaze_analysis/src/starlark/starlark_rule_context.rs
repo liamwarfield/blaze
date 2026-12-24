@@ -220,7 +220,7 @@ impl<'v> StarlarkValue<'v> for StarlarkRuleContext<'v> {
 
     /// `isImmutable()` is `ruleContext == null || lockedForSubruleEvaluation != null`: a live
     /// `ctx` is immutable (hashable by identity, a depset element) only while a subrule runs.
-    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:585 StarlarkRuleContext.isImmutable
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:586 StarlarkRuleContext.isImmutable
     fn write_hash(&self, hasher: &mut starlark_map::StarlarkHasher) -> starlark::Result<()> {
         use std::hash::Hash;
         if self.get_locked_for_subrule() == 0 {
@@ -254,7 +254,7 @@ impl<'v> StarlarkValue<'v> for ClosedStarlarkRuleContext {
     }
 
     /// A closed `ctx` (`ruleContext == null`) is immutable: hashable by identity.
-    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:585 StarlarkRuleContext.isImmutable
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:586 StarlarkRuleContext.isImmutable
     fn write_hash(&self, hasher: &mut starlark_map::StarlarkHasher) -> starlark::Result<()> {
         use std::hash::Hash;
         (self as *const Self as usize).hash(hasher);
@@ -1125,8 +1125,27 @@ impl<'v> StarlarkValue<'v> for CtxOutputs<'v> {
     }
 
     // Java: `Outputs implements Structure` (StarlarkRuleContext.java:353).
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:375 Outputs.isImmutable
     fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
         demand.provide_value(blaze_starlark::structs::StructureMarker { native_info: false });
+        if self.context.is_immutable() {
+            demand.provide_value(blaze_starlark::structs::DeeplyImmutable);
+        }
+    }
+
+    /// `isImmutable()` is the rule context's: a live `ctx.outputs` is hashable (by identity,
+    /// `Object.hashCode`) and a depset element only while a subrule has locked the context.
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:375 Outputs.isImmutable
+    // Java: net/starlark/java/eval/StarlarkValue.java:104 StarlarkValue.checkHashable
+    fn write_hash(&self, hasher: &mut starlark_map::StarlarkHasher) -> starlark::Result<()> {
+        use std::hash::Hash;
+        if !self.context.is_immutable() {
+            return Err(starlark::Error::new_other(anyhow::anyhow!(
+                "unhashable type: 'Outputs'"
+            )));
+        }
+        (self as *const Self as usize).hash(hasher);
+        Ok(())
     }
 }
 
@@ -1173,6 +1192,16 @@ impl<'v> StarlarkValue<'v> for ClosedCtxOutputs {
     // Java: `Outputs implements Structure` (StarlarkRuleContext.java:353).
     fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
         demand.provide_value(blaze_starlark::structs::StructureMarker { native_info: false });
+    }
+
+    /// A closed `ctx.outputs` is immutable (its rule context's `ruleContext` is null): hashable
+    /// by identity (`Object.hashCode`).
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:375 Outputs.isImmutable
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:586 StarlarkRuleContext.isImmutable
+    fn write_hash(&self, hasher: &mut starlark_map::StarlarkHasher) -> starlark::Result<()> {
+        use std::hash::Hash;
+        (self as *const Self as usize).hash(hasher);
+        Ok(())
     }
 }
 

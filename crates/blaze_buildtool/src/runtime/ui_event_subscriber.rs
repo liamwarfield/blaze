@@ -16,6 +16,8 @@ use std::sync::Arc;
 
 use blaze_events::ui::UiEventHandler;
 use blaze_events::{EventBus, Postable, nano_time_of};
+use blaze_exec::actions::action_upload_finished_event::ActionUploadFinishedEvent;
+use blaze_exec::actions::action_upload_started_event::ActionUploadStartedEvent;
 use blaze_protos::blaze::BlazeTestStatus;
 use blaze_sky_exec::events::{
     ActionCompletionEvent, ActionProgressEvent, ActionScanningCompletedEvent, ActionStartedEvent,
@@ -384,6 +386,10 @@ impl UiEventSubscriber {
             self.tracker()
                 .action_completion(&e.action, &e.action_lookup_data);
             self.handler.refresh_soon();
+        } else if downcast_event::<ActionUploadStartedEvent>(event).is_some() {
+            self.action_upload_started();
+        } else if downcast_event::<ActionUploadFinishedEvent>(event).is_some() {
+            self.action_upload_finished();
         } else if let Some(e) = downcast_event::<TestAnalyzedEvent>(event) {
             // Java: com/google/devtools/build/lib/runtime/UiEventHandler.java:918 UiEventHandler.singleTestAnalyzed
             let label = e.configured_target.get_label();

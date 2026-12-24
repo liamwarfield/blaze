@@ -138,6 +138,8 @@ impl FrozenAttr {
     }
 }
 
+// PORT: skipped (rust-idiom): one sorted (index, value) slice replaces the small and large packed layouts and their byte-index search: RuleOrMacroInstance.freezeSmall, RuleOrMacroInstance.freezeLarge, RuleOrMacroInstance.binarySearchAttrBytes
+// PORT: skipped (dead-at-pin): no caller at the pin: RuleOrMacroInstance.copyAttributesFrom
 /// The compact (frozen) state of an [`AttributeContainer`] (Java `AttrState.FROZEN_*`).
 // PORT: Java compacts `attrValues`/`attrBytes` on freeze, omitting non-explicit values equal to
 // the attribute default. We drop omitted entries and shrink `stored` to an exact-sized boxed slice.

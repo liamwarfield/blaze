@@ -9,7 +9,9 @@ fn target() -> Label {
     Label::parse_canonical_unchecked("//foo:bar")
 }
 
-// PORT: PlatformInfo is not ported; the test only uses its label.
+// PORT: PlatformInfo is in blaze_analysis (src/platform/platform_info.rs:36), above this crate;
+// the Java test reads only its label (CommandFailureUtilsTest.java:43-54), and
+// describeCommandFailure takes the label (CommandFailureUtils.java:52).
 fn execution_platform_label() -> Label {
     Label::parse_canonical_unchecked("//platform:exec")
 }

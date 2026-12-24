@@ -8,6 +8,7 @@ use super::prelude::*;
 
 // Java: com/google/devtools/build/lib/events/EventKind.java:21 EventKind
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.events.EventKind"]
     /// An EventKind is a distinguished category of message.
     pub enum EventKind {
         FATAL, ERROR, WARNING, INFO, PROGRESS, DEBUG, START, FINISH, SUBCOMMAND, STDOUT, STDERR,

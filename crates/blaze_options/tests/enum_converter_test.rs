@@ -3,6 +3,7 @@
 use blaze_options::{Converter, OptionsClass, OptionsParser, enum_converter, option_enum, options};
 
 option_enum! {
+    #[java_class = "com.google.devtools.common.options.EnumConverterTest$CompilationMode"]
     enum CompilationMode { DBG, OPT }
 }
 enum_converter!(
@@ -30,6 +31,7 @@ fn converter_for_enum_with_two_values() {
 }
 
 option_enum! {
+    #[java_class = "com.google.devtools.common.options.EnumConverterTest$Fruit"]
     enum Fruit { Apple, Banana, Cherry }
 }
 enum_converter!(FruitConverter, Fruit, "fruit");
@@ -55,6 +57,7 @@ fn converter_is_case_insensitive() {
 }
 
 option_enum! {
+    #[java_class = "com.google.devtools.common.options.EnumConverterTest$AlphabetEnum"]
     enum AlphabetEnum { ALPHA, BRAVO, CHARLY, DELTA, ECHO }
 }
 enum_converter!(AlphabetEnumConverter, AlphabetEnum, "alphabet enum");
@@ -83,4 +86,27 @@ fn enum_list() {
     parser.parse(&["--goo=ALPHA", "--goo=BRAVO"]).unwrap();
     let options = parser.get_options::<EnumListTestOptions>().unwrap();
     assert_eq!(options.goo, vec![AlphabetEnum::ALPHA, AlphabetEnum::BRAVO]);
+}
+
+/// Not oracle-checked: the expected text is EnumConverter.java:78-80 (`reverseForStarlark` on a
+/// converter whose enum is not a `StarlarkValue` formats `enumType`, a `Class`, whose `toString()`
+/// is `class ` and the binary name), with the class of OptionsParser.java:427.
+#[test]
+fn blaze_only_reverse_for_starlark_names_the_java_class_of_a_non_starlark_enum() {
+    let converter = blaze_options::HelpVerbosityConverter;
+    assert!(!converter.starlark_convertible());
+    let value = blaze_options::Value::new(blaze_options::HelpVerbosity::LONG);
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        converter.reverse_for_starlark(&value)
+    }))
+    .unwrap_err();
+    let message = payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap();
+    assert_eq!(
+        message,
+        "UnsupportedOperationException: class com.google.devtools.common.options.OptionsParser$HelpVerbosity is not Starlark convertible. Implement StarlarkValue to enable this."
+    );
 }

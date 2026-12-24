@@ -210,6 +210,7 @@ impl Builder {
     }
 
     // Java: com/google/devtools/common/options/OptionsParser.java:271 OptionsParser.Builder.build
+    // PORT: skipped (rust-idiom): one builder; OptionsParserImpl::new gets the impl builder's eight fields here: OptionsParserImpl.Builder.build
     pub fn build(self) -> Result<OptionsParser, ConstructionException> {
         if let Some(e) = self.error {
             return Err(e);
@@ -266,6 +267,7 @@ impl OptionsParser {
     }
 
     // Java: com/google/devtools/common/options/OptionsParser.java:281 OptionsParser.toBuilder
+    // PORT: skipped (rust-idiom): the impl's builder copy is folded in here, field by field: OptionsParserImpl.toBuilder
     pub fn to_builder(&self) -> Builder {
         let mut b = Builder::new();
         b.options_data = Some(self.impl_.options_data.clone());

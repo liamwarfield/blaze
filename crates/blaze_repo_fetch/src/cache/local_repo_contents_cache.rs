@@ -193,8 +193,8 @@ impl LocalRepoContentsCache {
     /// The body of the GC idle task (`createGcIdleTask(maxAge, idleDelay).run()`): deletes
     /// cached repos last accessed more than `max_age` ago (never, if zero) and duplicates.
     ///
-    /// PORT: the `IdleTask` wrapper (display name "Repo contents cache garbage collection",
-    /// delay) belongs to the server's idle-task scheduler, which is not ported.
+    /// PORT: the `IdleTask` wrapper (display name, delay) is blaze_runtime's
+    /// `RepoContentsCacheGcIdleTask` (idle_tasks.rs), which calls this.
     // Java: com/google/devtools/build/lib/bazel/repository/cache/LocalRepoContentsCache.java:202 LocalRepoContentsCache.createGcIdleTask
     pub fn run_gc_idle_task(&self, max_age: Duration) -> Result<(), IoException> {
         let root = self.root().clone();

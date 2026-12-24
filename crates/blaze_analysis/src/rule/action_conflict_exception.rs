@@ -22,8 +22,9 @@ const MAX_DIFF_ARTIFACTS_TO_REPORT: usize = 5;
 /// about the artifact for which the conflict is found, and data about the two conflicting actions
 /// and their owners.
 ///
-/// PORT: `WithAspectKeyInfo` (the aspect key of a Skymeld conflict) is not ported: aspects and
-/// Skymeld are not.
+/// `WithAspectKeyInfo` (the aspect key of a Skymeld conflict) is the
+/// `ActionConflictWithAspectKeyInfo` variant of blaze_sky_analysis
+/// `TopLevelStarlarkAspectFunctionException`.
 // Java: com/google/devtools/build/lib/actions/ActionConflictException.java:41 ActionConflictException
 #[derive(Clone)]
 pub struct ActionConflictException {

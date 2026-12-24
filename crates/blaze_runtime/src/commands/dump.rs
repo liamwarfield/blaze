@@ -165,9 +165,7 @@ impl DumpCommand {
         if dump_options.memory.is_some() {
             // Java: failure = dumpSkyframeMemory(env, dumpOptions, out): SkyframeMemoryDumper
             // measures the JVM objects of Skyframe values (RamUsageEstimator, object graph walking).
-            // PORT: not applicable (root, 2026-12-12, jdk-internal): Blaze has no JVM heap to
-            // measure; the option fails as Java's dumpSkyframeMemory failures do
-            // (SKYFRAME_MEMORY_DUMP_FAILED), and the other requested dumps still run: DumpCommand.getConfigurationKey, DumpCommand.getMemoryDumpSkyKey, DumpCommand.dumpSkyframeMemory
+            // PORT: skipped (jdk-internal; root, 2026-12-12): Blaze has no JVM heap to measure; the option fails as Java's dumpSkyframeMemory failures do (SKYFRAME_MEMORY_DUMP_FAILED), and the other requested dumps still run: DumpCommand.getConfigurationKey, DumpCommand.getMemoryDumpSkyKey, DumpCommand.dumpSkyframeMemory
             // Java: com/google/devtools/build/lib/runtime/commands/DumpCommand.java:410 DumpCommand.execInternal
             let message = "Cannot dump Skyframe memory: Blaze has no JVM heap to measure";
             env.get_reporter().handle(&Event::error(message));

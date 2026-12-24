@@ -567,7 +567,7 @@ impl Converter for StringSetConverter {
     }
 }
 
-// Java: com/google/devtools/common/options/RegexPatternOption.java:34 RegexPatternOption
+// Java: com/google/devtools/common/options/RegexPatternOption.java:32 RegexPatternOption
 /// A compiled regex option. Equality is based solely on the pattern string.
 ///
 /// `java.util.regex.Pattern` is `blaze_util::java_regex::Pattern` (the port of JDK 25's
@@ -652,7 +652,7 @@ impl RegexPatternOption {
     /// `java.util.regex.Pattern.DOTALL`.
     pub const DOTALL: i32 = java_regex::DOTALL;
 
-    // Java: com/google/devtools/common/options/RegexPatternOption.java:35 RegexPatternOption.create
+    // Java: com/google/devtools/common/options/RegexPatternOption.java:33 RegexPatternOption.create
     /// `RegexPatternOption.create(Pattern.compile(pattern, flags))`: `pattern` is a Unicode
     /// string (Java compiles `StringEncoding.internalToUnicode` of the option value). The error is
     /// `PatternSyntaxException.getMessage()`.
@@ -691,6 +691,7 @@ impl RegexPatternOption {
     }
 }
 
+// Java: com/google/devtools/common/options/RegexPatternOption.java:55 RegexPatternOption.equals
 impl PartialEq for RegexPatternOption {
     fn eq(&self, other: &Self) -> bool {
         self.pattern() == other.pattern()
@@ -1125,6 +1126,10 @@ pub trait JavaEnum: OptionScalar + Copy {
     fn is_starlark_value() -> bool {
         false
     }
+    /// `Class.getName()` of the Java enum (`EnumConverter.enumType`): its binary name, nested
+    /// classes joined with `$`. Written on each `option_enum!` declaration and checked against
+    /// the pinned source by `scripts/check-enum-class-names`.
+    fn java_class_name() -> &'static str;
 }
 
 /// A Java `Set<E>` of enum constants (an `EnumSet`, e.g. the value of
@@ -1196,7 +1201,7 @@ impl<E: JavaEnum + Ord + std::hash::Hash> crate::FieldType for EnumSet<E> {
     }
 }
 
-// Java: com/google/devtools/common/options/EnumConverter.java:31 EnumConverter
+// Java: com/google/devtools/common/options/EnumConverter.java:32 EnumConverter
 /// Converts a string to an enum constant by comparing with each constant's `toString()`,
 /// ignoring case.
 pub struct EnumConverter<T: JavaEnum> {
@@ -1212,7 +1217,7 @@ impl<T: JavaEnum> EnumConverter<T> {
         }
     }
 
-    // Java: com/google/devtools/common/options/EnumConverter.java:51 EnumConverter.convert
+    // Java: com/google/devtools/common/options/EnumConverter.java:52 EnumConverter.convert
     pub fn convert_enum(&self, input: &str) -> Result<T, OptionsParsingException> {
         for value in T::values() {
             if value.java_to_string().eq_ignore_ascii_case(input) {
@@ -1235,29 +1240,29 @@ impl<T: JavaEnum> Converter for EnumConverter<T> {
     fn enum_type_constants(&self) -> Option<Vec<String>> {
         Some(T::values().iter().map(|v| v.java_to_string()).collect())
     }
-    // Java: com/google/devtools/common/options/EnumConverter.java:63 EnumConverter.getTypeDescription
+    // Java: com/google/devtools/common/options/EnumConverter.java:64 EnumConverter.getTypeDescription
     fn get_type_description(&self) -> String {
         ascii_lower(&join_english_list(
             T::values().iter().map(|v| v.java_to_string()),
         ))
     }
-    // Java: com/google/devtools/common/options/EnumConverter.java:69 EnumConverter.starlarkConvertible
+    // Java: com/google/devtools/common/options/EnumConverter.java:70 EnumConverter.starlarkConvertible
     fn starlark_convertible(&self) -> bool {
         T::is_starlark_value()
     }
-    // Java: com/google/devtools/common/options/EnumConverter.java:75 EnumConverter.reverseForStarlark
+    // Java: com/google/devtools/common/options/EnumConverter.java:76 EnumConverter.reverseForStarlark
     fn reverse_for_starlark(&self, converted: &Value) -> String {
         if !self.starlark_convertible() {
             panic!(
                 "UnsupportedOperationException: class {} is not Starlark convertible. Implement StarlarkValue to enable this.",
-                std::any::type_name::<T>()
+                T::java_class_name()
             );
         }
         converted.get::<T>().name().to_lowercase()
     }
 }
 
-// Java: com/google/devtools/common/options/BoolOrEnumConverter.java:30 BoolOrEnumConverter
+// Java: com/google/devtools/common/options/BoolOrEnumConverter.java:29 BoolOrEnumConverter
 /// Converts both the standard boolean spellings and enum constants (enum values win).
 pub struct BoolOrEnumConverter<T: JavaEnum> {
     inner: EnumConverter<T>,
@@ -1274,7 +1279,7 @@ impl<T: JavaEnum> BoolOrEnumConverter<T> {
         }
     }
 
-    // Java: com/google/devtools/common/options/BoolOrEnumConverter.java:53 BoolOrEnumConverter.convert
+    // Java: com/google/devtools/common/options/BoolOrEnumConverter.java:52 BoolOrEnumConverter.convert
     pub fn convert_enum(&self, input: &str) -> Result<T, OptionsParsingException> {
         match self.inner.convert_enum(input) {
             Ok(v) => Ok(v),
@@ -1312,10 +1317,13 @@ impl<T: JavaEnum> Converter for BoolOrEnumConverter<T> {
 /// variant may override `toString()` with `= "text"`, and may carry attributes (doc comments).
 /// A leading `#[starlark_value]` marks a Java enum that `implements StarlarkValue`
 /// ([`JavaEnum::is_starlark_value`], which makes its `EnumConverter` Starlark-convertible).
+/// Every declaration then gives `#[java_class = "..."]`, the Java enum's binary name
+/// ([`JavaEnum::java_class_name`]); a declaration without it does not compile.
 ///
 /// ```ignore
 /// option_enum! {
 ///     #[starlark_value]
+///     #[java_class = "com.google.devtools.build.lib.analysis.config.CompilationMode"]
 ///     /// doc
 ///     pub enum CompilationMode {
 ///         /// Fast build.
@@ -1327,10 +1335,13 @@ impl<T: JavaEnum> Converter for BoolOrEnumConverter<T> {
 /// ```
 #[macro_export]
 macro_rules! option_enum {
-    (#[starlark_value] $($rest:tt)*) => {
-        $crate::option_enum!(@decl true; $($rest)*);
+    (#[starlark_value] #[java_class = $java_class:literal] $($rest:tt)*) => {
+        $crate::option_enum!(@decl true, $java_class; $($rest)*);
     };
-    (@decl $starlark:expr;
+    (#[java_class = $java_class:literal] $($rest:tt)*) => {
+        $crate::option_enum!(@decl false, $java_class; $($rest)*);
+    };
+    (@decl $starlark:expr, $java_class:expr;
         $(#[$m:meta])*
         $vis:vis enum $name:ident {
             $( $(#[$vm:meta])* $variant:ident $(= $to_string:literal)? ),* $(,)?
@@ -1362,6 +1373,9 @@ macro_rules! option_enum {
             fn is_starlark_value() -> bool {
                 $starlark
             }
+            fn java_class_name() -> &'static str {
+                $java_class
+            }
         }
 
         $crate::option_field_type!(
@@ -1373,9 +1387,6 @@ macro_rules! option_enum {
     };
     (@str $variant:ident) => { ::core::stringify!($variant) };
     (@str $variant:ident, $to_string:literal) => { $to_string };
-    ($($rest:tt)*) => {
-        $crate::option_enum!(@decl false; $($rest)*);
-    };
 }
 
 /// Declares a named `EnumConverter` subclass: `enum_converter!(pub FooConverter, Foo, "foo");`
@@ -1459,6 +1470,7 @@ macro_rules! bool_or_enum_converter {
 
 // Java: com/google/devtools/common/options/OptionsParser.java:427 OptionsParser.HelpVerbosity
 option_enum! {
+    #[java_class = "com.google.devtools.common.options.OptionsParser$HelpVerbosity"]
     /// The verbosity with which option help messages are displayed.
     pub enum HelpVerbosity { LONG, MEDIUM, SHORT }
 }

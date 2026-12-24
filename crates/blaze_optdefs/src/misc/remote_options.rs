@@ -913,6 +913,7 @@ enum_converter!(
 
 // Java: com/google/devtools/build/lib/remote/options/RemoteOptions.java:450 RemoteOptions.ConcurrentChangesCheckLevel
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.remote.options.RemoteOptions$ConcurrentChangesCheckLevel"]
     /// An enum for different levels of checks for concurrent changes.
     pub enum ConcurrentChangesCheckLevel { OFF, LITE, FULL }
 }
@@ -1099,6 +1100,7 @@ impl Converter for ScrubberConverter {
 
 // Java: com/google/devtools/build/lib/remote/options/RemoteOptions.java:884 RemoteOptions.ExecutionMessagePrintMode
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.remote.options.RemoteOptions$ExecutionMessagePrintMode"]
     /// An enum for specifying different modes for printing remote execution messages.
     pub enum ExecutionMessagePrintMode {
         FAILURE, // Print execution messages only on failure
@@ -1125,6 +1127,7 @@ impl ExecutionMessagePrintMode {
 
 // Java: com/google/devtools/build/lib/remote/options/RemoteOptions.java:904 RemoteOptions.CircuitBreakerStrategy
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.remote.options.RemoteOptions$CircuitBreakerStrategy"]
     /// An enum for specifying different strategy for circuit breaker.
     pub enum CircuitBreakerStrategy { FAILURE }
 }
@@ -1138,6 +1141,7 @@ enum_converter!(
 
 // Java: com/google/devtools/build/lib/remote/options/RemoteOptions.java:916 RemoteOptions.ChunkingFunctionValue
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.remote.options.RemoteOptions$ChunkingFunctionValue"]
     /// An enum for specifying the content-defined chunking function.
     pub enum ChunkingFunctionValue {
         // Negotiate with the server: FastCDC 2020 if advertised, otherwise RepMaxCDC.

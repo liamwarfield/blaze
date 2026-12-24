@@ -27,9 +27,11 @@
 //!   `writer.flush()` fails, and evaluateQuery throws that IOException: "I/O error: " + its
 //!   message.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::io::{self, Write};
-use std::rc::Rc;
+use std::sync::Arc;
+
+use parking_lot::Mutex;
 
 use blaze_events::EventKind;
 use blaze_optdefs::command::query_options::{OrderOutput, QueryOptions};
@@ -83,7 +85,7 @@ fn run_query(
         .collect();
     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
     helper.write_file("foo/BUILD", &lines);
-    let output = Rc::new(RefCell::new(BrokenPipe {
+    let output = Arc::new(Mutex::new(BrokenPipe {
         fail_every_write,
         failed_once: Cell::new(false),
     }));
@@ -241,7 +243,7 @@ mod query_command_java_test {
         let mut helper = QueryHelper::new(EnvironmentKind::Standard);
         let query_env = helper.get_query_environment();
         let output: blaze_query::query::output::output_formatter::OutputStream =
-            std::rc::Rc::new(std::cell::RefCell::new(Vec::<u8>::new()));
+            std::sync::Arc::new(parking_lot::Mutex::new(Vec::<u8>::new()));
         let env = helper.query_command_environment(output);
         let formatter = LabelOutputFormatter::new(false);
 

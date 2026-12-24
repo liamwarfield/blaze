@@ -70,6 +70,17 @@ pub trait QuiescingExecutor: Executor {
     // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:489 AbstractQueueVisitor.blockNewActions
     fn block_new_actions(&self) -> bool;
 
+    /// Whether the visitor has recorded a catastrophe (a runnable it could not hand on,
+    /// `recordError`), the field `awaitQuiescence` reads on entry and throws.
+    ///
+    /// PORT: Java's field is private to `AbstractQueueVisitor` (AbstractQueueVisitor.java:71),
+    /// read only by its own waits (:264, :289, :611). Blaze's Skyframe engine (blocking engine,
+    /// deleted in stage 7) waits for its own count of tasks before it waits on the visitor, and
+    /// reads the field once when that wait starts, to tell a catastrophe recorded before the wait
+    /// (Java throws at once, :264-266) from one recorded during it (Java waits for the other
+    /// tasks, :270, and throws at :611).
+    fn has_catastrophe(&self) -> bool;
+
     /// `this instanceof MultiThreadPoolsQuiescingExecutor`: this executor as one, if it is one.
     ///
     /// PORT: Java tests the class (NodeEntryVisitor.java:244-245); a trait object answers here.

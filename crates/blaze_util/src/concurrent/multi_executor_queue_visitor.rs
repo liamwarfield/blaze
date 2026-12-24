@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use parking_lot::Mutex;
 
 use super::abstract_queue_visitor::{
-    AbstractQueueVisitor, ExceptionHandlingMode, ExecutorOwnership, QueueVisitorHooks,
+    AbstractQueueVisitor, ExceptionHandlingMode, ExecutorOwnership, QueueVisitorHooks, RefusalHook,
+    take_refusal_hook, with_refusal_hook,
 };
 use super::count_down_latch::CountDownLatch;
 use super::error_classifier::ErrorClassifier;
@@ -38,7 +39,10 @@ struct Pools {
     /// `executionPhaseTasksGoAhead`, read without the lock first as in Java.
     execution_phase_tasks_go_ahead: AtomicBool,
     /// `queuedPendingGoAhead`, under Java's `synchronized (this)`.
-    queued_pending_go_ahead: Mutex<Option<Vec<Runnable>>>,
+    ///
+    /// PORT: each runnable keeps the refusal hook of its hand-off, if it had one, for its launch
+    /// ([`with_refusal_hook`]; no Java counterpart, blocking engine, deleted in stage 7).
+    queued_pending_go_ahead: Mutex<Option<Vec<(Runnable, Option<RefusalHook>)>>>,
 }
 
 impl MultiExecutorQueueVisitor {
@@ -237,6 +241,12 @@ impl QuiescingExecutor for MultiExecutorQueueVisitor {
         self.visitor.block_new_actions()
     }
 
+    // PORT: readable through the trait (see the trait): the visitor's field of
+    // AbstractQueueVisitor.java:71, read at :264, :289 and :611.
+    fn has_catastrophe(&self) -> bool {
+        self.visitor.has_catastrophe()
+    }
+
     // PORT: Java's `instanceof MultiThreadPoolsQuiescingExecutor` (see the trait).
     fn as_multi_thread_pools(&self) -> Option<&dyn MultiThreadPoolsQuiescingExecutor> {
         Some(self)
@@ -291,7 +301,7 @@ impl MultiThreadPoolsQuiescingExecutor for MultiExecutorQueueVisitor {
                 match queued.as_mut() {
                     Some(queued) => {
                         on_stall();
-                        queued.push(runnable);
+                        queued.push((runnable, take_refusal_hook()));
                     }
                     None => panic!("NullPointerException"),
                 }
@@ -317,14 +327,31 @@ impl MultiThreadPoolsQuiescingExecutor for MultiExecutorQueueVisitor {
         };
         // Java holds the monitor while it executes them (`synchronized (this)` is reentrant); the
         // lock here is not, and `execute_in_pool` does not take it once the go-ahead is set.
-        for runnable in runnables {
-            self.execute_in_pool(
-                runnable,
-                ThreadPoolType::ExecutionPhase,
-                /* should_stall_awaiting_signal= */ false,
-            );
+        // PORT: a refusal of the launch reaches the hook of the runnable's hand-off, called once
+        // the lock is released: the caller's hook may take the held runnables
+        // (`take_stalled_runnables_for_drop` takes the lock).
+        let refused: Arc<Mutex<Vec<RefusalHook>>> = Arc::new(Mutex::new(Vec::new()));
+        for (runnable, refusal_hook) in runnables {
+            let launch = || {
+                self.execute_in_pool(
+                    runnable,
+                    ThreadPoolType::ExecutionPhase,
+                    /* should_stall_awaiting_signal= */ false,
+                )
+            };
+            match refusal_hook {
+                Some(hook) => {
+                    let refused = Arc::clone(&refused);
+                    with_refusal_hook(Box::new(move || refused.lock().push(hook)), launch)
+                }
+                None => launch(),
+            }
         }
         drop(queued);
+        let refused = std::mem::take(&mut *refused.lock());
+        for hook in refused {
+            hook();
+        }
     }
 
     // Java: com/google/devtools/build/lib/concurrent/MultiExecutorQueueVisitor.java:161 MultiExecutorQueueVisitor.hasSeparatePoolForExecutionTasks
@@ -337,8 +364,12 @@ impl MultiThreadPoolsQuiescingExecutor for MultiExecutorQueueVisitor {
     // (nothing is left to take) or after (the list kept for later runnables is empty).
     fn take_stalled_runnables_for_drop(&self) -> Vec<Runnable> {
         let mut queued = self.pools.queued_pending_go_ahead.lock();
+        // The hooks go with their hand-offs: a dropped runnable is not a refused one.
         match queued.as_mut() {
-            Some(queued) => std::mem::take(queued),
+            Some(queued) => std::mem::take(queued)
+                .into_iter()
+                .map(|(runnable, _)| runnable)
+                .collect(),
             None => Vec::new(),
         }
     }

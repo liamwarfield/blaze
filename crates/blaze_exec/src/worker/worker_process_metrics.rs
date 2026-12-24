@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -410,22 +409,35 @@ impl PsInfoCollector {
     /// Collects memory usage for every process.
     // Java: com/google/devtools/build/lib/metrics/PsInfoCollector.java:96 PsInfoCollector.collectDataFromPs
     fn collect_data_from_ps() -> HashMap<i64, PsInfo> {
-        // new ProcessBuilder("ps", "-e", "-o", "pid,ppid,rss").start()
-        let child = Command::new("ps")
-            .args(["-e", "-o", "pid,ppid,rss"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn();
-        let Ok(mut child) = child else {
-            // Error while executing command ps (logged).
-            return HashMap::new();
+        // buildPsProcess: new ProcessBuilder("ps", "-e", "-o", "pid,ppid,rss").start()
+        // Java: com/google/devtools/build/lib/metrics/PsInfoCollector.java:149 PsInfoCollector.buildPsProcess
+        let mut builder = blaze_shell::java_process::JavaProcessBuilder::new();
+        builder.command(
+            ["ps", "-e", "-o", "pid,ppid,rss"]
+                .iter()
+                .map(|a| a.to_string())
+                .collect(),
+        );
+        let process = match builder.start() {
+            Ok(process) => process,
+            Err(e) => {
+                // ProcessBuilder.start's failure is an IOException.
+                // Java: com/google/devtools/build/lib/metrics/PsInfoCollector.java:104 PsInfoCollector.collectDataFromPs
+                blaze_util::server_logger::warning(
+                    PS_INFO_COLLECTOR,
+                    "collectDataFromPs",
+                    "Error while executing command ps",
+                    Some(&blaze_shell::java_process::java_io_exception_to_string(&e)),
+                );
+                return HashMap::new();
+            }
         };
-        let ps_infos = match child.stdout.take() {
+        let ps_infos = match process.get_input_stream() {
             Some(stdout) => PsInfoCollector::collect_data_from_ps_process(stdout),
             None => HashMap::new(),
         };
-        let _ = child.wait();
+        // Java leaves the exited process to the JVM's reaper; here it is reaped at once.
+        let _ = process.wait_for();
         ps_infos
     }
 
@@ -436,10 +448,28 @@ impl PsInfoCollector {
     // Java: com/google/devtools/build/lib/metrics/PsInfoCollector.java:109 PsInfoCollector.collectDataFromPsProcess
     fn collect_data_from_ps_process(ps_output: impl std::io::Read) -> HashMap<i64, PsInfo> {
         let mut ps_infos = HashMap::new();
-        let reader = BufReader::new(ps_output);
+        // new BufferedReader(new InputStreamReader(psProcess.getInputStream(), UTF_8))
+        let reader = JavaUtf8Lines::new(ps_output);
+        // `psOutput`'s toString() in the parse-error line: Object.toString(), the class name and
+        // an identity hash. Java's hash is an arbitrary per-object value; the reader's address
+        // stands in for it.
+        let reader_identity = format!(
+            "java.io.BufferedReader@{:x}",
+            (&reader as *const _ as usize) as u32
+        );
         let mut is_first = true;
-        for line in reader.lines() {
-            let Ok(output) = line else { break };
+        for line in reader {
+            let output = match line {
+                Ok(output) => output,
+                Err(e) => {
+                    // BufferedReader.readLine's IOException (the catch at :141).
+                    log_error_while_parsing_ps_output(
+                        &reader_identity,
+                        &blaze_shell::java_process::java_io_exception_to_string(&e),
+                    );
+                    break;
+                }
+            };
             if is_first {
                 is_first = false;
                 continue;
@@ -450,16 +480,41 @@ impl PsInfoCollector {
                 .filter(|s| !s.is_empty())
                 .collect();
             if line.len() != 3 {
-                // Unexpected length of split line (logged).
+                // Java: com/google/devtools/build/lib/metrics/PsInfoCollector.java:131 PsInfoCollector.collectDataFromPsProcess
+                blaze_util::server_logger::warning(
+                    PS_INFO_COLLECTOR,
+                    "collectDataFromPsProcess",
+                    &format!("Unexpected length of split line {} {}", output, line.len()),
+                    None,
+                );
                 continue;
             }
-            let (Ok(pid), Ok(parent_pid), Ok(memory_in_kb)) = (
-                line[0].parse::<i64>(),
-                line[1].parse::<i64>(),
-                line[2].parse::<i32>(),
-            ) else {
-                // Error while parsing psOutput (logged); Java stops at the first bad line.
-                break;
+            // Long.parseLong, Long.parseLong, Integer.parseInt in order: the first that fails
+            // throws NumberFormatException, caught at :141, which ends the loop.
+            let parsed = line[0]
+                .parse::<i64>()
+                .map_err(|_| line[0])
+                .and_then(|pid| {
+                    line[1]
+                        .parse::<i64>()
+                        .map(|ppid| (pid, ppid))
+                        .map_err(|_| line[1])
+                })
+                .and_then(|(pid, ppid)| {
+                    line[2]
+                        .parse::<i32>()
+                        .map(|rss| (pid, ppid, rss))
+                        .map_err(|_| line[2])
+                });
+            let (pid, parent_pid, memory_in_kb) = match parsed {
+                Ok(values) => values,
+                Err(input) => {
+                    log_error_while_parsing_ps_output(
+                        &reader_identity,
+                        &format!("java.lang.NumberFormatException: For input string: \"{input}\""),
+                    );
+                    break;
+                }
             };
             // `buildKeepingLast`: a pid listed twice keeps its last line.
             ps_infos.insert(
@@ -842,6 +897,143 @@ pub fn worker_metrics_publish_comparator(
         .cmp(&m1.worker_stats[0].worker_memory_in_kb)
 }
 
+/// The source class of the ps collector's server-log records.
+const PS_INFO_COLLECTOR: &str = "com.google.devtools.build.lib.metrics.PsInfoCollector";
+
+/// The catch of `collectDataFromPsProcess` (`IllegalArgumentException | IOException`): `%s` of
+/// the reader is `reader_identity`; `cause` is the exception's `toString()`.
+// Java: com/google/devtools/build/lib/metrics/PsInfoCollector.java:142 PsInfoCollector.collectDataFromPsProcess
+fn log_error_while_parsing_ps_output(reader_identity: &str, cause: &str) {
+    blaze_util::server_logger::warning(
+        PS_INFO_COLLECTOR,
+        "collectDataFromPsProcess",
+        &format!("Error while parsing psOutput: {reader_identity}"),
+        Some(cause),
+    );
+}
+
+/// The lines `new BufferedReader(new InputStreamReader(in, UTF_8))` gives with `readLine()` until
+/// it returns null: a line ends at "\n", "\r" or "\r\n" and comes without its terminator, a last
+/// line without one is still a line, and bytes that are not UTF-8 become U+FFFD as the JDK's
+/// replacing decoder makes them ([`blaze_util::string_encoding::java_new_string_utf8`]; neither
+/// terminator byte can be part of a multi-byte sequence, so decoding line by line gives the
+/// stream decoder's result). A read error ends the lines.
+struct JavaUtf8Lines<R> {
+    reader: BufReader<R>,
+    /// The last line ended at "\r": a "\n" right after it belongs to that terminator.
+    skip_lf: bool,
+    done: bool,
+}
+
+impl<R: std::io::Read> JavaUtf8Lines<R> {
+    fn new(input: R) -> JavaUtf8Lines<R> {
+        JavaUtf8Lines {
+            reader: BufReader::new(input),
+            skip_lf: false,
+            done: false,
+        }
+    }
+}
+
+impl<R: std::io::Read> Iterator for JavaUtf8Lines<R> {
+    type Item = std::io::Result<String>;
+
+    fn next(&mut self) -> Option<std::io::Result<String>> {
+        if self.done {
+            return None;
+        }
+        let mut line: Vec<u8> = Vec::new();
+        loop {
+            let buf = match self.reader.fill_buf() {
+                Ok(buf) => buf,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    self.done = true;
+                    return Some(Err(e));
+                }
+            };
+            if buf.is_empty() {
+                self.done = true;
+                return (!line.is_empty())
+                    .then(|| Ok(blaze_util::string_encoding::java_new_string_utf8(&line)));
+            }
+            if self.skip_lf {
+                self.skip_lf = false;
+                if buf[0] == b'\n' {
+                    self.reader.consume(1);
+                    continue;
+                }
+            }
+            match buf.iter().position(|&b| b == b'\n' || b == b'\r') {
+                Some(end) => {
+                    line.extend_from_slice(&buf[..end]);
+                    self.skip_lf = buf[end] == b'\r';
+                    self.reader.consume(end + 1);
+                    return Some(Ok(blaze_util::string_encoding::java_new_string_utf8(&line)));
+                }
+                None => {
+                    let len = buf.len();
+                    line.extend_from_slice(buf);
+                    self.reader.consume(len);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod java_utf8_lines_test {
+    use super::*;
+
+    /// Every line of `input`, each as its code points.
+    fn lines(input: &[u8]) -> Vec<Vec<u32>> {
+        JavaUtf8Lines::new(input)
+            .map(|line| line.unwrap().chars().map(|c| c as u32).collect())
+            .collect()
+    }
+
+    /// Expected values recorded on the oracle's embedded JDK (OpenJDK 25.0.2) with
+    /// `BufferedReader(InputStreamReader(ByteArrayInputStream(bytes), UTF_8)).readLine()`:
+    /// ~/.cache/blaze/work/exec-6/utf8-probe/Utf8Probe.java (java.out, the decoding) and
+    /// ReadLineProbe.java (readline-java.out, the terminators).
+    #[test]
+    fn blaze_only_ps_output_lines_follow_java_read_line() {
+        const R: u32 = 0xFFFD;
+        let decoding: [(&[u8], &[u32]); 9] = [
+            (&[0x61, 0xE2, 0x82, 0x62], &[0x61, R, 0x62]),
+            (&[0x61, 0xC0, 0xAF, 0x62], &[0x61, R, R, 0x62]),
+            (&[0x61, 0xE0, 0x80, 0xAF, 0x62], &[0x61, R, R, R, 0x62]),
+            (&[0x61, 0xED, 0xA0, 0x80, 0x62], &[0x61, R, 0x62]),
+            (&[0x61, 0x80, 0x62], &[0x61, R, 0x62]),
+            (&[0x61, 0xF0, 0x9F, 0x98], &[0x61, R]),
+            (
+                &[0x61, 0xF4, 0x90, 0x80, 0x80, 0x62],
+                &[0x61, R, R, R, R, 0x62],
+            ),
+            (&[0x61, 0xFF, 0x62], &[0x61, R, 0x62]),
+            (&[0x61, 0xE2, 0x28, 0xA1, 0x62], &[0x61, R, 0x28, R, 0x62]),
+        ];
+        for (input, want) in decoding {
+            assert_eq!(lines(input), vec![want.to_vec()], "{input:02X?}");
+        }
+        let terminators: [(&[u8], &[&[u32]]); 9] = [
+            (&[0x61, 0x0A, 0x62], &[&[0x61], &[0x62]]),
+            (&[0x61, 0x0D, 0x62], &[&[0x61], &[0x62]]),
+            (&[0x61, 0x0D, 0x0A, 0x62], &[&[0x61], &[0x62]]),
+            (&[0x61, 0x0A], &[&[0x61]]),
+            (&[0x61, 0x0D, 0x0D, 0x62], &[&[0x61], &[], &[0x62]]),
+            (&[0x0A, 0x0A], &[&[], &[]]),
+            (&[0x61, 0x0A, 0x0D, 0x62], &[&[0x61], &[], &[0x62]]),
+            (&[0xE2, 0x0A, 0x62], &[&[R], &[0x62]]),
+            (&[], &[]),
+        ];
+        for (input, want) in terminators {
+            let want: Vec<Vec<u32>> = want.iter().map(|l| l.to_vec()).collect();
+            assert_eq!(lines(input), want, "{input:02X?}");
+        }
+    }
+}
+
 #[cfg(test)]
 // Java: src/test/java/com/google/devtools/build/lib/metrics/PsInfoCollectorTest.java:33 PsInfoCollectorTest
 mod ps_info_collector_test {
@@ -857,6 +1049,17 @@ mod ps_info_collector_test {
         let expected_pid_to_ps_info =
             HashMap::from([(2, ps_info(2, 1, 3216)), (3, ps_info(3, 1, 4096))]);
         assert_eq!(pid_to_ps_info, expected_pid_to_ps_info);
+    }
+
+    /// A byte that is not UTF-8 in ps's output becomes U+FFFD in Java's UTF-8 reader, so the
+    /// header is skipped as usual and the lines after it parse.
+    #[test]
+    fn blaze_only_ps_output_with_bad_utf8_still_parses() {
+        let ps_output: &[u8] = b"  PID  PPID   RSS\xff\n   2 1 3216\n";
+
+        let pid_to_ps_info = PsInfoCollector::collect_data_from_ps_process(ps_output);
+
+        assert_eq!(pid_to_ps_info, HashMap::from([(2, ps_info(2, 1, 3216))]));
     }
 
     /// `new PsInfoCollector.PsInfo(pid, parentPid, memoryInKb)`.

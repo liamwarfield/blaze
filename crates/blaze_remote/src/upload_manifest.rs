@@ -1,5 +1,6 @@
-//! Port of `lib/remote/UploadManifest.java`, with the two events it posts
-//! (`lib/actions/ActionUploadStartedEvent.java`, `lib/actions/ActionUploadFinishedEvent.java`).
+//! Port of `lib/remote/UploadManifest.java`. The two events it posts
+//! (`lib/actions/ActionUploadStartedEvent.java`, `lib/actions/ActionUploadFinishedEvent.java`)
+//! are in `blaze_exec::actions` and re-exported here.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -7,10 +8,8 @@ use std::io;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use blaze_events::{ExtendedEventHandler, Postable};
-use blaze_exec::actions::{
-    ActionExecutionMetadata, ActionInputRef, ActionOwner, ExecException, UserExecException,
-};
+use blaze_events::ExtendedEventHandler;
+use blaze_exec::actions::{ActionExecutionMetadata, ExecException, UserExecException};
 use blaze_exec::exec::action_execution_context::SpawnCacheError;
 use blaze_exec::util::FileOutErr;
 use blaze_protos::JavaMessage;
@@ -18,6 +17,7 @@ use blaze_protos::failure_details::{
     FailureDetail, RemoteExecution, failure_detail, remote_execution,
 };
 use blaze_protos::google::protobuf::Timestamp;
+use blaze_util::profiler::{Profiler, ProfilerTask};
 use blaze_util::string_encoding::internal_to_unicode;
 use blaze_vfs::{DirentType, FileStatus, Path, PathFragment, Symlinks};
 use bytes::Bytes;
@@ -39,139 +39,10 @@ use crate::store::Store;
 use crate::util::digest_util::DigestUtil;
 use crate::util::utils::wait_for_bulk_transfer;
 
-/// The event fired when a resource is about to be uploaded to a remote or disk cache upon
-/// completion of a local action.
-///
-/// PORT: neither `blaze_exec` nor `blaze_events` has this event. Java keeps a reference to the
-/// action; a posted value must own its data here, so the event keeps the parts of the action
-/// that consumers read (as `blaze_exec`'s `SpawnExecutedEvent` does).
-// Java: com/google/devtools/build/lib/actions/ActionUploadStartedEvent.java:30 ActionUploadStartedEvent
-#[derive(Debug, Clone)]
-pub struct ActionUploadStartedEvent {
-    action_owner: ActionOwner,
-    action_mnemonic: String,
-    action_progress_message: Option<String>,
-    action_primary_output: Option<ActionInputRef>,
-    store: Store,
-    digest: Digest,
-}
-
-impl ActionUploadStartedEvent {
-    /// `ActionUploadStartedEvent.create(action, store, digest)`.
-    // Java: com/google/devtools/build/lib/actions/ActionUploadStartedEvent.java:38 ActionUploadStartedEvent.create
-    pub fn create(
-        action: &dyn ActionExecutionMetadata,
-        store: Store,
-        digest: Digest,
-    ) -> ActionUploadStartedEvent {
-        ActionUploadStartedEvent {
-            action_owner: action.get_owner().clone(),
-            action_mnemonic: action.get_mnemonic(),
-            action_progress_message: action.get_progress_message(),
-            action_primary_output: action.get_primary_output(),
-            store,
-            digest,
-        }
-    }
-
-    /// `action().getOwner()`.
-    pub fn get_action_owner(&self) -> &ActionOwner {
-        &self.action_owner
-    }
-
-    /// `action().getMnemonic()`.
-    pub fn get_action_mnemonic(&self) -> &str {
-        &self.action_mnemonic
-    }
-
-    /// `action().getProgressMessage()`.
-    pub fn get_action_progress_message(&self) -> Option<&str> {
-        self.action_progress_message.as_deref()
-    }
-
-    /// `action().getPrimaryOutput()`.
-    pub fn get_action_primary_output(&self) -> Option<&ActionInputRef> {
-        self.action_primary_output.as_ref()
-    }
-
-    /// Returns the store that the resource belongs to.
-    pub fn store(&self) -> Store {
-        self.store
-    }
-
-    /// Returns the digest that uniquely identifies the resource.
-    pub fn digest(&self) -> &Digest {
-        &self.digest
-    }
-}
-
-impl Postable for ActionUploadStartedEvent {}
-
-/// The event fired when a resource is done uploading to a remote or disk cache upon completion
-/// of a local action.
-///
-/// PORT: see [`ActionUploadStartedEvent`].
-// Java: com/google/devtools/build/lib/actions/ActionUploadFinishedEvent.java:30 ActionUploadFinishedEvent
-#[derive(Debug, Clone)]
-pub struct ActionUploadFinishedEvent {
-    action_owner: ActionOwner,
-    action_mnemonic: String,
-    action_progress_message: Option<String>,
-    action_primary_output: Option<ActionInputRef>,
-    store: Store,
-    digest: Digest,
-}
-
-impl ActionUploadFinishedEvent {
-    /// `ActionUploadFinishedEvent.create(action, store, digest)`.
-    // Java: com/google/devtools/build/lib/actions/ActionUploadFinishedEvent.java:38 ActionUploadFinishedEvent.create
-    pub fn create(
-        action: &dyn ActionExecutionMetadata,
-        store: Store,
-        digest: Digest,
-    ) -> ActionUploadFinishedEvent {
-        ActionUploadFinishedEvent {
-            action_owner: action.get_owner().clone(),
-            action_mnemonic: action.get_mnemonic(),
-            action_progress_message: action.get_progress_message(),
-            action_primary_output: action.get_primary_output(),
-            store,
-            digest,
-        }
-    }
-
-    /// `action().getOwner()`.
-    pub fn get_action_owner(&self) -> &ActionOwner {
-        &self.action_owner
-    }
-
-    /// `action().getMnemonic()`.
-    pub fn get_action_mnemonic(&self) -> &str {
-        &self.action_mnemonic
-    }
-
-    /// `action().getProgressMessage()`.
-    pub fn get_action_progress_message(&self) -> Option<&str> {
-        self.action_progress_message.as_deref()
-    }
-
-    /// `action().getPrimaryOutput()`.
-    pub fn get_action_primary_output(&self) -> Option<&ActionInputRef> {
-        self.action_primary_output.as_ref()
-    }
-
-    /// Returns the `Store` that the resource belongs to.
-    pub fn store(&self) -> Store {
-        self.store
-    }
-
-    /// Returns the `Digest` that uniquely identifies the resource.
-    pub fn digest(&self) -> &Digest {
-        &self.digest
-    }
-}
-
-impl Postable for ActionUploadFinishedEvent {}
+// PORT: the two events live in `blaze_exec::actions` (Java's `lib/actions`), where the UI
+// subscriber reads them; the remote package's callers keep this path.
+pub use blaze_exec::actions::action_upload_finished_event::ActionUploadFinishedEvent;
+pub use blaze_exec::actions::action_upload_started_event::ActionUploadStartedEvent;
 
 /// UploadManifest adds output metadata to a [`ActionResult`].
 ///
@@ -584,10 +455,17 @@ impl UploadManifest {
             )
             .cloned()
             .collect();
-        let missing_digests: IndexSet<Digest> =
-            get_from_future(combined_cache.find_missing_digests(context, &all_digests))?;
+        let missing_digests: IndexSet<Digest> = {
+            // Java: com/google/devtools/build/lib/remote/UploadManifest.java:618 UploadManifest.upload
+            let _s = Profiler::instance().profile(ProfilerTask::INFO, "findMissingDigests");
+            get_from_future(combined_cache.find_missing_digests(context, &all_digests))?
+        };
 
         {
+            // Java: com/google/devtools/build/lib/remote/UploadManifest.java:623 UploadManifest.upload
+            let _s = Profiler::instance().profile_with(ProfilerTask::UPLOAD_TIME, || {
+                format!("upload {} missing blobs", missing_digests.len())
+            });
             let mut upload_futures: Vec<BoxFuture<'_, io::Result<()>>> =
                 Vec::with_capacity(missing_digests.len());
             for digest in &missing_digests {
@@ -610,6 +488,9 @@ impl UploadManifest {
         if action_result.exit_code == 0
             && let Some(action_key) = &self.action_key
         {
+            // Java: com/google/devtools/build/lib/remote/UploadManifest.java:645 UploadManifest.upload
+            let _s =
+                Profiler::instance().profile(ProfilerTask::UPLOAD_TIME, "upload action result");
             get_from_future(decorate_upload_future(
                 combined_cache.upload_action_result(context, action_key, &action_result),
                 reporter,

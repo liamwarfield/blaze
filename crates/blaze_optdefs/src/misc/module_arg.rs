@@ -4,7 +4,8 @@
 //! PORT: `ModuleKey` and `Version` belong to the bzlmod model crate, which `blaze_optdefs` does
 //! not depend on. They are ported here only as far as option parsing needs: `Version.parse`
 //! (validation and the normalized form) and `toString`. Resolution against a dependency graph
-//! (`ModuleArg.resolveToModuleKeys`, `resolveToRepoNames`) is not ported here.
+//! (`ModuleArg.resolveToModuleKeys`, `resolveToRepoNames`) is in blaze_bzlmod
+//! `modcommand/module_arg.rs`.
 
 use blaze_cmdline::RepositoryName;
 use blaze_options::{

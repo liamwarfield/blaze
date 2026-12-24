@@ -385,11 +385,36 @@ impl VirtualCgroup {
                     match c {
                         "memory" => {
                             if memory.is_none() {
+                                // Java: com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroup.java:178 VirtualCgroup.createRoot
+                                if blaze_util::server_logger::is_loggable(
+                                    blaze_util::server_logger::Level::Fine,
+                                    "com.google.devtools.build.lib.sandbox.cgroups.VirtualCgroup",
+                                ) {
+                                    blaze_util::server_logger::fine(
+                                        "com.google.devtools.build.lib.sandbox.cgroups.VirtualCgroup",
+                                        "createRoot",
+                                        &format!(
+                                            "Found v2 memory controller at {}",
+                                            cgroup.display()
+                                        ),
+                                    );
+                                }
                                 memory = Some(Arc::new(UnifiedMemory::new(cgroup.clone())));
                             }
                         }
                         "cpu" => {
                             if cpu.is_none() {
+                                // Java: com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroup.java:185 VirtualCgroup.createRoot
+                                if blaze_util::server_logger::is_loggable(
+                                    blaze_util::server_logger::Level::Fine,
+                                    "com.google.devtools.build.lib.sandbox.cgroups.VirtualCgroup",
+                                ) {
+                                    blaze_util::server_logger::fine(
+                                        "com.google.devtools.build.lib.sandbox.cgroups.VirtualCgroup",
+                                        "createRoot",
+                                        &format!("Found v2 cpu controller at {}", cgroup.display()),
+                                    );
+                                }
                                 cpu = Some(Arc::new(UnifiedCpu::new(cgroup.clone())));
                             }
                         }
@@ -409,18 +434,48 @@ impl VirtualCgroup {
                         version: CgroupControllerVersion::V1,
                     });
                     if !is_cgroup_writable {
-                        // Found non-writable cgroup v1 (logged).
+                        // Java: com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroup.java:207 VirtualCgroup.createRoot
+                        blaze_util::server_logger::info(
+                            "com.google.devtools.build.lib.sandbox.cgroups.VirtualCgroup",
+                            "createRoot",
+                            &format!("Found non-writable cgroup v1 at {}", cgroup.display()),
+                        );
                         continue;
                     }
                     paths.insert(cgroup.clone());
                     match opt.as_str() {
                         "memory" => {
                             if memory.is_none() {
+                                // Java: com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroup.java:217 VirtualCgroup.createRoot
+                                if blaze_util::server_logger::is_loggable(
+                                    blaze_util::server_logger::Level::Fine,
+                                    "com.google.devtools.build.lib.sandbox.cgroups.VirtualCgroup",
+                                ) {
+                                    blaze_util::server_logger::fine(
+                                        "com.google.devtools.build.lib.sandbox.cgroups.VirtualCgroup",
+                                        "createRoot",
+                                        &format!(
+                                            "Found v1 memory controller at {}",
+                                            cgroup.display()
+                                        ),
+                                    );
+                                }
                                 memory = Some(Arc::new(LegacyMemory::new(cgroup.clone())));
                             }
                         }
                         "cpu" => {
                             if cpu.is_none() {
+                                // Java: com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroup.java:224 VirtualCgroup.createRoot
+                                if blaze_util::server_logger::is_loggable(
+                                    blaze_util::server_logger::Level::Fine,
+                                    "com.google.devtools.build.lib.sandbox.cgroups.VirtualCgroup",
+                                ) {
+                                    blaze_util::server_logger::fine(
+                                        "com.google.devtools.build.lib.sandbox.cgroups.VirtualCgroup",
+                                        "createRoot",
+                                        &format!("Found v1 cpu controller at {}", cgroup.display()),
+                                    );
+                                }
                                 cpu = Some(Arc::new(LegacyCpu::new(cgroup.clone())));
                             }
                         }
@@ -580,20 +635,63 @@ impl VirtualCgroupFactory {
         }
         let child_name = format!("{}{}.scope", self.name, id);
         let cgroup = self.root.create_child(&child_name)?;
-        // Created child cgroup (logged).
+        // Java: com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroupFactory.java:75 VirtualCgroupFactory.create
+        blaze_util::server_logger::info(
+            "com.google.devtools.build.lib.sandbox.cgroups.VirtualCgroupFactory",
+            "create",
+            &format!("Created child cgroup {child_name}"),
+        );
         self.cgroups.lock().insert(id, cgroup.clone());
         if memory_limit > 0
             && let Some(memory) = cgroup.memory()
         {
             memory.set_max_bytes(memory_limit)?;
-            // Successfully set / Failed to set the memory limit (logged): getMaxBytes is read.
-            let _ = memory.get_max_bytes()?;
+            if memory.get_max_bytes()? == memory_limit {
+                // Java: com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroupFactory.java:80 VirtualCgroupFactory.create
+                blaze_util::server_logger::info(
+                    "com.google.devtools.build.lib.sandbox.cgroups.VirtualCgroupFactory",
+                    "create",
+                    &format!(
+                        "Successfully set cgroup memory limit for {child_name} to {memory_limit}"
+                    ),
+                );
+            } else {
+                // Java: com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroupFactory.java:83 VirtualCgroupFactory.create
+                blaze_util::server_logger::warning(
+                    "com.google.devtools.build.lib.sandbox.cgroups.VirtualCgroupFactory",
+                    "create",
+                    &format!(
+                        "Failed to set cgroup memory limit for {child_name} to {memory_limit}"
+                    ),
+                    None,
+                );
+            }
         }
         if cpu_limit > 0.0
             && let Some(cpu) = cgroup.cpu()
         {
             cpu.set_cpus(cpu_limit)?;
-            let _ = cpu.get_cpus()?;
+            // getCpus() is a long, compared with the Double limit as a double; %f prints six
+            // decimals.
+            let cpu_limit_text = blaze_events::java_format::java_format_fixed(cpu_limit, 6);
+            if cpu.get_cpus()? as f64 == cpu_limit {
+                // Java: com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroupFactory.java:90 VirtualCgroupFactory.create
+                blaze_util::server_logger::info(
+                    "com.google.devtools.build.lib.sandbox.cgroups.VirtualCgroupFactory",
+                    "create",
+                    &format!(
+                        "Successfully set cgroup cpu limit for {child_name} to {cpu_limit_text}"
+                    ),
+                );
+            } else {
+                // Java: com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroupFactory.java:92 VirtualCgroupFactory.create
+                blaze_util::server_logger::warning(
+                    "com.google.devtools.build.lib.sandbox.cgroups.VirtualCgroupFactory",
+                    "create",
+                    &format!("Failed to set cgroup cpu limit for {child_name} to {cpu_limit_text}"),
+                    None,
+                );
+            }
         }
         Ok(cgroup)
     }

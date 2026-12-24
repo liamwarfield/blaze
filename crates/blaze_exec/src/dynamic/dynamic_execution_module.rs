@@ -74,7 +74,12 @@ impl IgnoreFailureCheck for ModuleIgnoreFailureCheck {
                     signal
                 )));
             }
-            // PORT: skipped, logging ("Ignoring dynamic local branch killed by signal %d").
+            // Java: com/google/devtools/build/lib/dynamic/DynamicExecutionModule.java:267 DynamicExecutionModule.canIgnoreFailure
+            blaze_util::server_logger::info(
+                "com.google.devtools.build.lib.dynamic.DynamicExecutionModule",
+                "canIgnoreFailure",
+                &format!("Ignoring dynamic local branch killed by signal {signal}"),
+            );
             return true;
         }
         false

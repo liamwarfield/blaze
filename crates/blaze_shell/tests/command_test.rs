@@ -283,10 +283,13 @@ fn test_command_does_not_exist() {
     let e = command_exception(command.execute());
     assert!(matches!(e, CommandException::ExecFailed(_)));
     check_command_elements(&e, &["thisisnotreal"]);
-    // The JDK's text for a failed exec.
+    // Not in the Java test (it checks the class and the command elements). The text after the
+    // program is the oracle's, from exec-6's record
+    // (~/.cache/blaze/work/exec-6/probe-winsb-oracle/record.txt, lines 32-35); there the
+    // command has a working directory, here none, so no "(in directory ...)" part.
     assert_eq!(
         e.get_message(),
-        "java.io.IOException: Cannot run program \"thisisnotreal\": error=2, No such file or directory"
+        "java.io.IOException: Cannot run program \"thisisnotreal\": Exec failed, error: 2 (No such file or directory) "
     );
 }
 

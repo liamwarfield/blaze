@@ -90,7 +90,7 @@ impl OptionsDiff {
         diff
     }
 
-    // Java: com/google/devtools/build/lib/analysis/config/OptionsDiff.java:46 OptionsDiff.diff
+    // Java: com/google/devtools/build/lib/analysis/config/OptionsDiff.java:61 OptionsDiff.diff
     /// Returns the difference between two BuildOptions in a pre-existing `OptionsDiff`.
     pub fn diff_into(diff: &mut OptionsDiff, first: &BuildOptions, second: &BuildOptions) {
         blaze_util::check_argument!(

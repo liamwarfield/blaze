@@ -353,10 +353,12 @@ impl InstrNoFlowImpl for InstrArrayIndexImpl {
     ) -> crate::Result<()> {
         let array = frame.get_bc_slot(*array);
         let index = frame.get_bc_slot(*index);
-        if let Some(s) = array.unpack_str() { // BLAZE PATCH 0088
-            crate::values::types::string::str_type::java_utf16_check(eval, s, "StringModule.index"); // BLAZE PATCH 0088
-        } // BLAZE PATCH 0088
-        let value = array.at_with_eval(index, eval)?; // BLAZE PATCH 0027
+        let value = match array.unpack_str() { // BLAZE PATCH 0108
+            Some(s) if crate::values::types::string::str_type::java_utf16_mode(eval, s) => { // BLAZE PATCH 0108
+                crate::values::types::string::str_type::java_utf16_index(s, index, eval.heap())? // BLAZE PATCH 0108
+            } // BLAZE PATCH 0108
+            _ => array.at_with_eval(index, eval)?, // BLAZE PATCH 0027
+        }; // BLAZE PATCH 0108
         frame.set_bc_slot(*target, value);
         Ok(())
     }
@@ -454,10 +456,12 @@ impl InstrNoFlowImpl for InstrSliceImpl {
         let start = start.map(|s| frame.get_bc_slot(s));
         let stop = stop.map(|s| frame.get_bc_slot(s));
         let step = step.map(|s| frame.get_bc_slot(s));
-        if let Some(s) = list.unpack_str() { // BLAZE PATCH 0088
-            crate::values::types::string::str_type::java_utf16_check(eval, s, "StringModule.slice"); // BLAZE PATCH 0088
-        } // BLAZE PATCH 0088
-        let value = list.slice(start, stop, step, eval.heap())?;
+        let value = match list.unpack_str() { // BLAZE PATCH 0108
+            Some(s) if crate::values::types::string::str_type::java_utf16_mode(eval, s) => { // BLAZE PATCH 0108
+                crate::values::types::string::str_type::java_utf16_slice(s, start, stop, step, eval.heap())? // BLAZE PATCH 0108
+            } // BLAZE PATCH 0108
+            _ => list.slice(start, stop, step, eval.heap())?, // BLAZE PATCH 0108
+        }; // BLAZE PATCH 0108
         frame.set_bc_slot(*target, value);
         Ok(())
     }
@@ -1020,9 +1024,11 @@ impl InstrNoFlowImpl for InstrLenImpl { // BLAZE PATCH 0083
     ) -> crate::Result<()> { // BLAZE PATCH 0083
         let v = frame.get_bc_slot(*arg); // BLAZE PATCH 0083
         let r = java_intrinsic_call(eval, fun.to_value(), span.as_ref(), |eval| { // BLAZE PATCH 0083
-            if let Some(s) = v.unpack_str() { // BLAZE PATCH 0088
-                crate::values::types::string::str_type::java_utf16_check(eval, s, "MethodLibrary.len"); // BLAZE PATCH 0088
-            } // BLAZE PATCH 0088
+            if let Some(s) = v.unpack_str() // BLAZE PATCH 0108
+                && crate::values::types::string::str_type::java_utf16_mode(eval, s) // BLAZE PATCH 0108
+            { // BLAZE PATCH 0108
+                return Ok(eval.heap().alloc(crate::values::types::string::str_type::java_utf16_len(s))); // BLAZE PATCH 0108
+            } // BLAZE PATCH 0108
             Ok(eval.heap().alloc(v.length()?)) // BLAZE PATCH 0083
         })?; // BLAZE PATCH 0083
         frame.set_bc_slot(*target, r); // BLAZE PATCH 0083

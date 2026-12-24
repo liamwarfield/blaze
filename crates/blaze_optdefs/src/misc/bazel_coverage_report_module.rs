@@ -4,6 +4,7 @@ use blaze_options::{enum_converter, option_enum, options};
 
 // Java: com/google/devtools/build/lib/bazel/coverage/BazelCoverageReportModule.java:60 BazelCoverageReportModule.ReportType
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.bazel.coverage.BazelCoverageReportModule$ReportType"]
     /// Possible values for the --combined_report option.
     pub enum ReportType { NONE, LCOV }
 }

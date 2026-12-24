@@ -373,6 +373,70 @@ fn test_close_waits_for_writes_to_finish() {
     assert_eq!(uploader.releases.load(Ordering::SeqCst), 1);
 }
 
+/// A cancelled close does not stop the writer: the events queued before the close are still
+/// written. At the pin, `close` adds a listener that calls `closeNow` when the close future is
+/// cancelled (FileTransport.java:233-239), and `closeNow` returns at once when the future is done
+/// (:214), which a cancelled future is (`scripts/closefuture-probe`, with the pin's Guava).
+///
+/// It passes without the port of the listener too, since that port changes nothing at the pin;
+/// it fails if `closeNow` loses its guard.
+///
+/// PORT: Blaze-only; Java has no test of a cancelled close of a file transport.
+#[test]
+fn blaze_only_cancelled_close_still_writes_the_queued_events() {
+    let fs = file_system();
+    let file1 = Path::create_from_str("/file1", &fs);
+    let events: Vec<Arc<dyn BuildEvent>> = ["/file1", "/file2", "/file3"]
+        .into_iter()
+        .map(|f| -> Arc<dyn BuildEvent> {
+            Arc::new(WithLocalFilesEvent::new(vec![Path::create_from_str(
+                f, &fs,
+            )]))
+        })
+        .collect();
+
+    // The first event's upload is held back, so the writer thread waits on it while the other
+    // events and the close entry are queued behind it.
+    let (upload, upload_future) = PathConverterFuture::create();
+    let upload_future = Mutex::new(Some(upload_future));
+    let uploader = Arc::new(TestUploader::new(
+        move |files: &HashMap<Path, LocalFile>| {
+            if files.contains_key(&file1) {
+                upload_future.lock().unwrap().take().expect("one upload")
+            } else {
+                PathConverterFuture::immediate(Box::new(FileUriPathConverter))
+            }
+        },
+        true,
+    ));
+    let output = Output::new();
+    let transport = transport(&output, uploader.clone());
+    for event in &events {
+        transport.send_build_event(event);
+    }
+    let close_future = transport.close();
+    assert!(close_future.cancel());
+    upload.set(Box::new(NoConversion));
+
+    // The writer releases the uploader once it has closed the stream.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while uploader.releases.load(Ordering::SeqCst) == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the writer did not end"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let bytes = output.read();
+    let mut input: &[u8] = &bytes;
+    for event in &events {
+        assert_eq!(parse_next(&mut input), Some(as_stream_proto_null(event)));
+    }
+    assert_eq!(input.len(), 0);
+    assert_eq!(uploader.releases.load(Ordering::SeqCst), 1);
+}
+
 /// `event.asStreamProto(null)`: [`WithLocalFilesEvent`] ignores its context.
 fn as_stream_proto_null(event: &Arc<dyn BuildEvent>) -> bes::BuildEvent {
     struct NullContext;

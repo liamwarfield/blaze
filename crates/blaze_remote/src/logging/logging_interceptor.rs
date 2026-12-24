@@ -222,17 +222,50 @@ impl CallListener for LoggingForwardingCall {
 /// Converts io.grpc.Status to com.google.rpc.Status proto for logging.
 ///
 /// PORT: `status.getCause()` is the source of the `tonic::Status` (a client-side cause; a
-/// status received from the server has none) and `Throwable.toString()` is its `Display`.
+/// status received from the server has none). Its `Throwable.toString()`: for an `io::Error`
+/// cause (a failure of the call credentials) [`errors::java_to_string`]; the other causes the
+/// port attaches display their `toString()` already (`CancellationException`, the
+/// `JavaThrowable`s of the uploads, `StatusRuntimeException`, `InterruptedException`).
+///
+/// [`errors::java_to_string`]: crate::common::errors::java_to_string
 // Java: com/google/devtools/build/lib/remote/logging/LoggingInterceptor.java:175 LoggingInterceptor.makeStatusProto
 fn make_status_proto(status: &tonic::Status) -> crate::reapi::rpc::Status {
     // PORT: a null description is the empty message of a `tonic::Status`.
+    // Java: com/google/devtools/build/lib/remote/logging/LoggingInterceptor.java:176-181 LoggingInterceptor.makeStatusProto
     let message = match std::error::Error::source(status) {
-        Some(cause) => cause.to_string(),
+        Some(cause) => match cause.downcast_ref::<std::io::Error>() {
+            Some(e) => crate::common::errors::java_to_string(e),
+            // PORT: not ported yet (2026-12-23, an oracle probe of them is under way): the
+            // transport's causes (`TransportException`, `TransportIoException` of
+            // grpc::channel, and a tonic error it does not classify) keep the port's text;
+            // their Java `toString()` (Netty's and the JDK's exceptions) has no record yet.
+            None => cause.to_string(),
+        },
         None => status.message().to_string(),
     };
     crate::reapi::rpc::Status {
         code: status.code() as i32,
         message,
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Not in the Java tests: the cause of a call cancelled when its waiting thread is
+    /// interrupted is logged as its `toString()`. The oracle's record
+    /// `~/.cache/blaze/work/remote/p3-re2-oracle/run1/grpc.log` has one entry with code 1
+    /// (CANCELLED) and the message "java.lang.InterruptedException".
+    #[test]
+    fn blaze_only_interrupted_exception_cause_is_logged_as_its_to_string() {
+        let mut status = tonic::Status::cancelled("Thread interrupted");
+        status.set_source(std::sync::Arc::new(
+            blaze_shell::thread_interrupt::InterruptedException,
+        ));
+        let proto = make_status_proto(&status);
+        assert_eq!(proto.code, 1);
+        assert_eq!(proto.message, "java.lang.InterruptedException");
     }
 }

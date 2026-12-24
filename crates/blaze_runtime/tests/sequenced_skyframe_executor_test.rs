@@ -255,25 +255,10 @@ fn test_clear_analysis_cache() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:359 SequencedSkyframeExecutorTest.sync_onlyExternalFileChanged_reportsAffectedFile
-#[test]
-#[ignore = "needs SequencedSkyframeExecutor's diff seams on one executor: initializeSkyframeExecutor with a DiffAwareness.Factory list, injectable().inject, externalFilesHelper.getAndNoteFileType, handleDiffsForTesting and getDifferencerForTesting().getDiff (blaze_sky_top has none of them)"]
-fn sync_only_external_file_changed_reports_affected_file() {}
-
-// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:381 SequencedSkyframeExecutorTest.sync_nothingChangedWithExternalFile_reportsNoExternalKeysInDiff
-#[test]
-#[ignore = "needs SequencedSkyframeExecutor's diff seams on one executor: initializeSkyframeExecutor with a DiffAwareness.Factory list, injectable().inject, externalFilesHelper.getAndNoteFileType, handleDiffsForTesting and getDifferencerForTesting().getDiff (blaze_sky_top has none of them)"]
-fn sync_nothing_changed_with_external_file_reports_no_external_keys_in_diff() {}
-
-// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:403 SequencedSkyframeExecutorTest.sync_onlyExternalListingChanged_reportsAffectedListing
-#[test]
-#[ignore = "needs SequencedSkyframeExecutor's diff seams on one executor: initializeSkyframeExecutor with a DiffAwareness.Factory list, injectable().inject, externalFilesHelper.getAndNoteFileType, handleDiffsForTesting and getDifferencerForTesting().getDiff (blaze_sky_top has none of them)"]
-fn sync_only_external_listing_changed_reports_affected_listing() {}
-
-// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:433 SequencedSkyframeExecutorTest.sync_nothingChangedWithExternalListing_reportsNoExternalKeysInDiff
-#[test]
-#[ignore = "needs SequencedSkyframeExecutor's diff seams on one executor: initializeSkyframeExecutor with a DiffAwareness.Factory list, injectable().inject, externalFilesHelper.getAndNoteFileType, handleDiffsForTesting and getDifferencerForTesting().getDiff (blaze_sky_top has none of them)"]
-fn sync_nothing_changed_with_external_listing_reports_no_external_keys_in_diff() {}
+// SequencedSkyframeExecutorTest.java:359, :381, :403 and :433 (the four sync_* diff tests of a
+// `BuildViewTestCase`): ported in blaze_sky_top, src/tests/sequenced_skyframe_executor_test.rs,
+// on the harness's diff seams (`initialize_skyframe_executor`, `handle_diffs_for_testing`,
+// `sync_skyframe_executor`, `SkyframeExecutor::get_recorded_diff_for_testing`).
 
 /// `skyframeExecutor.getPackageManager()`: the package manager over the server's graph, which
 /// exists once a command has run (see the module comment).

@@ -1,0 +1,46 @@
+#!/bin/bash
+# Records what the oracle's embedded JDK does in a few java.util.concurrent cases, as expected
+# values for crates/blaze_util/src/concurrent: the IllegalArgumentException of
+# ThreadPoolExecutor.allowCoreThreadTimeOut(true) at a zero keep-alive time; the
+# RejectedExecutionException of the default AbortPolicy (after shutdown with no thread, after
+# shutdown with a task running, and on a running pool at its maximum with a SynchronousQueue);
+# and SynchronousQueue's match order (two waiting takers then two offers; three waiting puts
+# then poll and drainTo). Identity hashes are written as @HASH.
+# Compiles with the compiler module of the system `java` (25); runs on the install base's
+# embedded java inside one systemd-run --user job (MemoryMax=1G). The JVM's stderr goes to
+# stderr.txt beside the record, not into it. No Bazel server, no network, no Cargo.
+# Usage: scripts/java-concurrent-record/record [help] [--out FILE]
+#   --out FILE  where the record goes
+#               (default: ~/.cache/blaze/work/i3/java-concurrent-record/record.txt)
+set -euo pipefail
+if [[ "${1:-}" == help || "${1:-}" == -h || "${1:-}" == --help ]]; then
+  sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+  exit 0
+fi
+here=$(cd "$(dirname "$0")" && pwd)
+work=$HOME/.cache/blaze/work/i3/java-concurrent-record
+out=$work/record.txt
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --out) out=$2; shift 2 ;;
+    *) echo "record: unknown argument $1 (see: record help)" >&2; exit 2 ;;
+  esac
+done
+base=$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9
+java_bin=$base/embedded_tools/jdk/bin/java
+mkdir -p "$work/classes"
+java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -d "$work/classes" \
+  "$here/ConcurrentRecord.java"
+systemd-run --user --collect --wait --quiet -p MemoryMax=1G -p MemorySwapMax=0 -p RuntimeMaxSec=120 \
+  -p StandardOutput="truncate:$work/record.tmp" -p StandardError="truncate:$work/stderr.txt" \
+  "$java_bin" -Xmx128m -XX:+UseSerialGC -cp "$work/classes" ConcurrentRecord
+test -s "$work/record.tmp"
+# The record holds no home path.
+if grep -qF "$HOME" "$work/record.tmp"; then
+  echo "record: a home path in the record; not kept" >&2
+  exit 1
+fi
+chmod 644 "$work/record.tmp"
+mv "$work/record.tmp" "$out"
+cat "$out"
+sha256sum "$out"

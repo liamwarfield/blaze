@@ -80,8 +80,8 @@ impl<'v> StarlarkValue<'v> for AppleStarlarkCommon {
 
 /// The `AppleCommonApi` defaults that only exist for documentation (Java
 /// `throw new UnsupportedOperationException(); // just for docs`): reaching one crashes Bazel.
-fn just_for_docs(method: &str) -> ! {
-    panic!("UnsupportedOperationException: AppleCommonApi.{method} (just for docs)")
+fn just_for_docs() -> ! {
+    panic!("UnsupportedOperationException")
 }
 
 #[allow(non_snake_case)]
@@ -91,7 +91,8 @@ fn apple_common_methods(builder: &mut MethodsBuilder) {
     // Java: com/google/devtools/build/lib/starlarkbuildapi/objc/AppleCommonApi.java:43 AppleCommonApi.getAppleToolchain
     fn apple_toolchain<'v>(this: &AppleStarlarkCommon) -> starlark::Result<Value<'v>> {
         let _ = this;
-        just_for_docs("getAppleToolchain")
+        // The documentation-only default of AppleCommonApi.getAppleToolchain.
+        just_for_docs()
     }
 
     /// An enum-like struct that contains the fields corresponding to Apple platform types.
@@ -99,7 +100,8 @@ fn apple_common_methods(builder: &mut MethodsBuilder) {
     #[starlark(attribute)]
     fn platform_type<'v>(this: &AppleStarlarkCommon) -> starlark::Result<Value<'v>> {
         let _ = this;
-        just_for_docs("getPlatformTypeStruct")
+        // The documentation-only default of AppleCommonApi.getPlatformTypeStruct.
+        just_for_docs()
     }
 
     /// An enum-like struct that contains the fields corresponding to Apple platforms.
@@ -114,7 +116,8 @@ fn apple_common_methods(builder: &mut MethodsBuilder) {
     #[starlark(attribute)]
     fn XcodeProperties<'v>(this: &AppleStarlarkCommon) -> starlark::Result<Value<'v>> {
         let _ = this;
-        just_for_docs("getXcodeVersionPropertiesConstructor")
+        // The documentation-only default of AppleCommonApi.getXcodeVersionPropertiesConstructor.
+        just_for_docs()
     }
 
     /// The constructor/key for the XcodeVersionConfig provider.
@@ -122,7 +125,8 @@ fn apple_common_methods(builder: &mut MethodsBuilder) {
     #[starlark(attribute)]
     fn XcodeVersionConfig<'v>(this: &AppleStarlarkCommon) -> starlark::Result<Value<'v>> {
         let _ = this;
-        just_for_docs("getXcodeVersionConfigConstructor")
+        // The documentation-only default of AppleCommonApi.getXcodeVersionConfigConstructor.
+        just_for_docs()
     }
 
     /// Returns a dict of environment variables that should be set for actions that need to run
@@ -133,7 +137,8 @@ fn apple_common_methods(builder: &mut MethodsBuilder) {
         #[starlark(require = pos)] xcode_config: Value<'v>,
     ) -> starlark::Result<Value<'v>> {
         let _ = (this, xcode_config);
-        just_for_docs("getAppleHostSystemEnv")
+        // The documentation-only default of AppleCommonApi.getAppleHostSystemEnv.
+        just_for_docs()
     }
 
     /// Returns a dict of environment variables that should be set for actions that build
@@ -145,7 +150,8 @@ fn apple_common_methods(builder: &mut MethodsBuilder) {
         #[starlark(require = pos)] platform: Value<'v>,
     ) -> starlark::Result<Value<'v>> {
         let _ = (this, xcode_config, platform);
-        just_for_docs("getTargetAppleEnvironment")
+        // The documentation-only default of AppleCommonApi.getTargetAppleEnvironment.
+        just_for_docs()
     }
 
     /// Creates a new DottedVersion instance.

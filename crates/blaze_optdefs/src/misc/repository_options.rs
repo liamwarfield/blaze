@@ -393,6 +393,7 @@ options! {
 
 // Java: com/google/devtools/build/lib/bazel/repository/RepositoryOptions.java:388 RepositoryOptions.CheckDirectDepsMode
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.bazel.repository.RepositoryOptions$CheckDirectDepsMode"]
     /// An enum for specifying different modes for checking direct dependency accuracy.
     pub enum CheckDirectDepsMode {
         OFF, // Don't check direct dependency accuracy.
@@ -410,6 +411,7 @@ enum_converter!(
 
 // Java: com/google/devtools/build/lib/bazel/repository/RepositoryOptions.java:402 RepositoryOptions.BazelCompatibilityMode
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.bazel.repository.RepositoryOptions$BazelCompatibilityMode"]
     /// An enum for specifying different modes for bazel compatibility check.
     pub enum BazelCompatibilityMode {
         ERROR, // Check and throw an error when mismatched.
@@ -427,6 +429,7 @@ enum_converter!(
 
 // Java: com/google/devtools/build/lib/bazel/repository/RepositoryOptions.java:416 RepositoryOptions.RequireRepoExtensionMetadataMode
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.bazel.repository.RepositoryOptions$RequireRepoExtensionMetadataMode"]
     /// An enum for specifying when repo and extension metadata is required.
     pub enum RequireRepoExtensionMetadataMode {
         FALSE = "false", // Don't require metadata.
@@ -446,6 +449,7 @@ bool_or_enum_converter!(
 
 // Java: com/google/devtools/build/lib/bazel/repository/RepositoryOptions.java:443 RepositoryOptions.LockfileMode
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.bazel.repository.RepositoryOptions$LockfileMode"]
     /// An enum for specifying how to use the lockfile.
     pub enum LockfileMode {
         OFF, // Don't use the lockfile at all.

@@ -5,6 +5,8 @@
 //   seed S nextInt               then 20 values
 //   seed S nextIntBound B        then 20 values
 //   seed S nextBoolean           then 20 values (true/false)
+//   seed S nextLong              then 20 values
+//   seed S nextDoubleBits        then 20 values, each Double.doubleToRawLongBits of nextDouble()
 //   seed S nextBytes L           then L values (signed bytes)
 //   seed S shuffle N             then the shuffled list [0..N)
 //   seed S setSeed T nextInt     then 5 values, after 3 draws and setSeed(T)
@@ -48,6 +50,18 @@ public class JavaRandomRecord {
       r = new Random(s);
       for (int i = 0; i < COUNT; i++) out.add(Boolean.toString(r.nextBoolean()));
       row(seed + "\tnextBoolean", out);
+
+      out = new ArrayList<>();
+      r = new Random(s);
+      for (int i = 0; i < COUNT; i++) out.add(Long.toString(r.nextLong()));
+      row(seed + "\tnextLong", out);
+
+      out = new ArrayList<>();
+      r = new Random(s);
+      for (int i = 0; i < COUNT; i++) {
+        out.add(Long.toString(Double.doubleToRawLongBits(r.nextDouble())));
+      }
+      row(seed + "\tnextDoubleBits", out);
 
       for (int len = 0; len <= 9; len++) {
         out = new ArrayList<>();

@@ -231,12 +231,30 @@ impl Worker for WorkerProxy {
     // Java: com/google/devtools/build/lib/worker/SandboxedWorkerProxy.java:120 SandboxedWorkerProxy.destroy
     fn destroy(&self) {
         let _guard = self.destroy_lock.lock();
-        if let Err(_e) = WorkerMultiplexerManager::remove_instance(&self.base.worker_key) {
-            // Exception (logged).
+        if let Err(e) = WorkerMultiplexerManager::remove_instance(&self.base.worker_key) {
+            // Java: com/google/devtools/build/lib/worker/WorkerProxy.java:85 WorkerProxy.destroy
+            blaze_util::server_logger::warning(
+                "com.google.devtools.build.lib.worker.WorkerProxy",
+                "destroy",
+                "Exception",
+                Some(&format!(
+                    "com.google.devtools.build.lib.actions.UserExecException: {}",
+                    e.message
+                )),
+            );
         }
-        if let Some(sandboxed) = &self.sandboxed {
-            // Caught IOException while deleting workdir (logged).
-            let _ = sandboxed.sandbox_dir.delete_tree();
+        if let Some(sandboxed) = &self.sandboxed
+            && let Err(e) = sandboxed.sandbox_dir.delete_tree()
+        {
+            // Java: com/google/devtools/build/lib/worker/SandboxedWorkerProxy.java:130 SandboxedWorkerProxy.destroy
+            blaze_util::server_logger::warning(
+                "com.google.devtools.build.lib.worker.SandboxedWorkerProxy",
+                "destroy",
+                "Caught IOException while deleting workdir.",
+                Some(&blaze_vfs::java_exception_class::vfs_exception_to_string(
+                    &e,
+                )),
+            );
         }
     }
 

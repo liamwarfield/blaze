@@ -2140,6 +2140,8 @@ mod bazel_repository_module {
             })
         };
         let fixture = initialize_runtime(vec![
+            // beforeCommand reads AuthAndTLSOptions, CredentialModule's common command options.
+            Arc::new(crate::bazel_modules::CredentialModule),
             Arc::new(crate::bazel_modules::BazelRepositoryModule::default()),
             commands(vec![probe]),
         ]);
@@ -2187,6 +2189,8 @@ mod bazel_repository_module {
     #[test]
     fn remote_external_overlay_links_the_workspace_under_external() {
         let fixture = initialize_runtime(vec![
+            // beforeCommand reads AuthAndTLSOptions, CredentialModule's common command options.
+            Arc::new(crate::bazel_modules::CredentialModule),
             Arc::new(crate::bazel_modules::BazelRepositoryModule::default()),
             commands(vec![command(
                 annotation("bar", no_options, &[]),

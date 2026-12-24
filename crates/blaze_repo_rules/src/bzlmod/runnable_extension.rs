@@ -411,7 +411,9 @@ impl RegularRunnableExtension {
     }
 
     /// PORT: Java runs `runInternal` in a worker thread (`WorkerSkyKeyComputeState`) and loops on
-    /// `CancellationException`; Blaze's blocking evaluator runs it directly.
+    /// `CancellationException`; Blaze's blocking evaluator runs it directly. While it runs, the
+    /// thread answers as the worker's virtual thread, with Java's name
+    /// (`blaze_util::profiler::virtual_thread`), so the profiler puts its tasks on that lane.
     // Java: com/google/devtools/build/lib/bazel/bzlmod/RegularRunnableExtension.java:221 RegularRunnableExtension.run
     pub fn run(
         &self,
@@ -423,15 +425,19 @@ impl RegularRunnableExtension {
         facts: &blaze_bzlmod_model::Facts,
         require_repo_extension_metadata_mode: RequireRepoExtensionMetadataMode,
     ) -> Result<Option<RunModuleExtensionResult>, ExtensionError> {
-        self.run_internal(
-            env,
-            usages_value,
-            starlark_semantics,
-            extension_id,
-            main_repository_mapping,
-            facts,
-            require_repo_extension_metadata_mode,
-        )
+        // Java: com/google/devtools/build/lib/bazel/bzlmod/RegularRunnableExtension.java:236 RegularRunnableExtension.run
+        let worker_thread_name = format!("module-extension-{extension_id}");
+        blaze_util::profiler::virtual_thread::run_as_virtual_thread(&worker_thread_name, || {
+            self.run_internal(
+                env,
+                usages_value,
+                starlark_semantics,
+                extension_id,
+                main_repository_mapping,
+                facts,
+                require_repo_extension_metadata_mode,
+            )
+        })
     }
 
     // Java: com/google/devtools/build/lib/bazel/bzlmod/RegularRunnableExtension.java:260 RegularRunnableExtension.runInternal

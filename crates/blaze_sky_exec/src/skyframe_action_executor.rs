@@ -4225,9 +4225,11 @@ fn stat_if_found_with_metadata(
 
 /// Constructs a `FileArtifactValue` for a regular (non-tree, non-runfiles tree) artifact.
 ///
-/// PORT: Java's `statNoFollow` parameter is always null here (`constructFileArtifactValue` is
-/// only reached through `constructFileArtifactValueFromFilesystem`; the archived tree artifact
-/// caller is not ported), so it is not a parameter. `action_file_system` is the
+/// PORT: Java's `statNoFollow` parameter is always null on this path, so it is not a parameter:
+/// the archived tree caller (ActionOutputMetadataStore.java:291) stats again
+/// (`construct_file_artifact_value_from_filesystem`, under its own PORT note), and the batch-stat
+/// caller of FilesystemValueChecker.java:397 has its own function
+/// ([`file_artifact_value_from_output_service_stat`]). `action_file_system` is the
 /// `artifactPathResolver` (`None`: `IDENTITY`).
 // Java: com/google/devtools/build/lib/skyframe/ActionOutputMetadataStore.java:475 ActionOutputMetadataStore.fileArtifactValueFromArtifact
 fn file_artifact_value_from_artifact(

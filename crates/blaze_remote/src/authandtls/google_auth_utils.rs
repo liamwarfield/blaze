@@ -919,10 +919,7 @@ impl CallCredentials for GoogleAuthLibraryCallCredentials {
             JavaUri::create(uri).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
         // Credentials is expected to manage caching internally if the metadata is fetched over
         // the network.
-        let metadata: Headers = self
-            .creds
-            .get_request_metadata(&uri)
-            .map_err(io::Error::other)?;
+        let metadata: Headers = self.creds.get_request_metadata_as_thrown(&uri)?;
         Ok(metadata.into_iter().collect())
     }
 }
@@ -989,6 +986,18 @@ impl Credentials for CredentialHelperCredentials<dyn Credentials> {
             return fallback_credentials.get_request_metadata_checked(uri);
         }
         Ok(blaze_repo_fetch::authandtls::Headers::new())
+    }
+
+    /// `getRequestMetadata(uri)` for grpc-auth: the fallback's exception goes up as thrown.
+    // Java: com/google/devtools/build/lib/authandtls/credentialhelper/CredentialHelperCredentials.java:61 CredentialHelperCredentials.getRequestMetadata
+    fn get_request_metadata_as_thrown(&self, uri: &JavaUri) -> io::Result<Headers> {
+        if let Some(headers) = self.helper_headers(uri).map_err(io::Error::other)? {
+            return Ok(headers);
+        }
+        if let Some(fallback_credentials) = self.fallback_credentials() {
+            return fallback_credentials.get_request_metadata_as_thrown(uri);
+        }
+        Ok(Headers::new())
     }
 }
 

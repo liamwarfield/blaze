@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use blaze_cc_features::actions::{NOOP, PathMapper};
+use blaze_cc_features::cc_toolchain_config_info::CcToolchainConfigInfo;
 use blaze_cc_features::cc_toolchain_features::ActionConfig;
 use blaze_cc_features::cc_toolchain_variables::{
     Sequence, StringValue, VariableObject, VariableValue,
@@ -147,9 +148,9 @@ fn get_flag_groups_expansion_error(
         .message
 }
 
-#[test]
-#[ignore = "not applicable (root, 2026-12-04, serialization): needs skyframe serialization (SerializationTester)"]
-fn test_feature_configuration_codec() {}
+// Not applicable (root, 2026-12-04, serialization): CcToolchainFeaturesTest.testFeatureConfigurationCodec
+// (CcToolchainFeaturesTest.java:169) interns a FeatureConfiguration (:171) and round-trips it
+// through SerializationTester (:226); the port has no interner and no codec.
 
 #[test]
 fn test_unconditional_feature() {
@@ -1843,6 +1844,82 @@ fn test_get_artifact_name_extension_for_category() {
         toolchain_features
             .get_artifact_name_extension_for_category(ArtifactCategory::STATIC_LIBRARY),
         ".a"
+    );
+}
+
+/// Blaze-only (no Java test): Java's Tool defines no equals (CcToolchainFeatures.java:523), so
+/// ActionConfig.equals (:733-748) compares the tools by identity. Each read of the toolchain
+/// config makes new tools (CcToolchainConfigInfo.java:60-68, CcToolchainFeaturesLib.java:406):
+/// two reads give unequal action configs when they have tools and equal ones when they have
+/// none, and an action config is equal to itself.
+#[test]
+fn blaze_only_action_configs_of_two_reads_with_equal_tools_are_not_equal() {
+    let info = CcToolchainConfigInfo::new(
+        build_config_info(&[
+            "action_configs = [",
+            "    action_config(action_name = 'action-a', tools = [tool(path = 'toolchain/a')]),",
+            "    action_config(action_name = 'action-b'),",
+            "],",
+            "features = [feature(name = 'no_legacy_features')]",
+        ])
+        .unwrap(),
+    );
+    let first = info.get_action_configs().unwrap();
+    let second = info.get_action_configs().unwrap();
+    assert_eq!(first.len(), 2);
+    assert_eq!(first[0].get_action_name(), "action-a");
+    assert_eq!(first[0], first[0].clone());
+    assert_ne!(first[0], second[0]);
+    assert_eq!(first[1], second[1]);
+}
+
+/// Blaze-only (no Java test): FeatureConfiguration.equals (CcToolchainFeatures.java:1012) compares
+/// the action configs, so the configurations of two toolchains made from the same config with a
+/// tool are unequal; one toolchain's configurations share its action configs and are equal,
+/// cached (:1266) or computed again (:1283).
+#[test]
+fn blaze_only_feature_configurations_of_two_toolchains_with_equal_tools_are_not_equal() {
+    let content = [
+        "action_configs = [",
+        "    action_config(action_name = 'action-a', tools = [tool(path = 'toolchain/a')]),",
+        "],",
+        "features = [feature(name = 'no_legacy_features')]",
+    ];
+    let one = bf(&content);
+    let two = bf(&content);
+    let from_one = get_feature_configuration(&one, &["action-a"]);
+    assert!(from_one.action_is_configured("action-a"));
+    assert_eq!(*from_one, *get_feature_configuration(&one, &["action-a"]));
+    assert_eq!(
+        one.compute_feature_configuration(&set(&["action-a"]))
+            .unwrap(),
+        *from_one
+    );
+    assert_ne!(*from_one, *get_feature_configuration(&two, &["action-a"]));
+}
+
+/// Blaze-only (no Java test): Feature.equals (CcToolchainFeatures.java:480-494) compares by
+/// content, so two toolchains made from the same config without tools give equal
+/// configurations. `no_legacy_features` keeps out the legacy action configs, which have tools.
+#[test]
+fn blaze_only_features_of_two_toolchains_compare_by_content() {
+    let content = [
+        "action_configs = [",
+        "    action_config(action_name = 'action-a'),",
+        "],",
+        "features = [",
+        "    feature(name = 'no_legacy_features'),",
+        "    feature(",
+        "        name = 'a',",
+        "        flag_sets = [",
+        "            flag_set(actions = ['c-compile'], flag_groups = [flag_group(flags = ['-a'])]),",
+        "        ],",
+        "    ),",
+        "]",
+    ];
+    assert_eq!(
+        *get_feature_configuration(&bf(&content), &["a", "action-a"]),
+        *get_feature_configuration(&bf(&content), &["a", "action-a"])
     );
 }
 

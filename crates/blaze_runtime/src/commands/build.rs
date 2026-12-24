@@ -1664,6 +1664,7 @@ impl AnalysisPostProcessor for ExecutionToolConstruction<'_> {
         // Without merged analysis and execution, the result's configuration and targets are set
         // once the analysis returned, before the post-processing and the execution (which
         // replaces them); with it, ExecutionTool's finalizations set them.
+        // PORT: not ported, dead at the pin: the exclusive-test warning and the exclusive-as-parallel test settings (lines 523-534 and 536-548 of the Java method) run only when the test action context forces exclusive tests in parallel, and no context does at the pin
         // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:540 BuildTool.buildTargetsWithoutMergedAnalysisExecution
         if !request.with_merged_analysis_and_execution_source_of_truth() {
             let mut build_result = self.execution_phase.build_result.borrow_mut();

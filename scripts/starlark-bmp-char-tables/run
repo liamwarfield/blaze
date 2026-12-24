@@ -1,0 +1,39 @@
+#!/bin/bash
+# usage: scripts/starlark-bmp-char-tables/run [help|check] [--out FILE]
+# Writes the character data of patch 0109 (java_bmp_tables.rs: DIGIT, LETTER, UPPER_CASE,
+# LOWER_CASE ranges and the CASE map for the chars U+0100..U+FFFF, computed by the JDK) to FILE
+# (default ~/.cache/blaze/work/starlark-bmp-char-tables/java_bmp_tables.rs). It never writes
+# into the tree; a step copies the file in. `check` regenerates into the work directory and
+# compares it byte for byte with the tree's
+# third_party/starlark-rust/starlark/src/values/types/string/java_bmp_tables.rs (exit 1 on a
+# difference). GenStarlarkBmpCharTables.java is compiled with a JDK 21 javac (--release 21) from
+# the repository cache and run on the oracle's embedded JDK 25.0.2, whose data the output holds.
+# No Bazel server, no network, no Cargo.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+mode=run
+case "${1:-}" in
+  help|-h|--help) sed -n 2,11p "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  check) mode=check; shift ;;
+  run|"") [ $# -gt 0 ] && shift ;;
+  --out) ;;
+  *) echo "starlark-bmp-char-tables: unknown command $1; see help" >&2; exit 2 ;;
+esac
+work=$HOME/.cache/blaze/work/starlark-bmp-char-tables
+out=$work/java_bmp_tables.rs
+if [ "${1:-}" = --out ]; then out=$2; fi
+if [ $mode = check ]; then out=$work/check/java_bmp_tables.rs; fi
+java=$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9/embedded_tools/jdk/bin/java
+javac=$(ls "$HOME"/.cache/blaze/upstream-tests/repo-cache/contents/*/*/bin/javac 2>/dev/null | while read -r j; do "$j" -version 2>&1 | grep -q '^javac 21' && echo "$j" && break; done)
+[ -n "$javac" ] || { echo "no JDK 21 javac found in the repository cache" >&2; exit 1; }
+"$java" -version 2>&1 | grep -q '"25.0.2"' || { echo "the oracle's JDK is not 25.0.2" >&2; exit 1; }
+mkdir -p "$work/classes" "$(dirname "$out")"
+"$javac" --release 21 -d "$work/classes" "$here/GenStarlarkBmpCharTables.java"
+"$java" -cp "$work/classes" GenStarlarkBmpCharTables > "$out.tmp"
+[ -s "$out.tmp" ] && mv "$out.tmp" "$out"
+echo "wrote $out ($(wc -l < "$out") lines, sha256 $(sha256sum < "$out" | cut -c1-64))"
+if [ $mode = check ]; then
+  tree=$repo/third_party/starlark-rust/starlark/src/values/types/string/java_bmp_tables.rs
+  if cmp -s "$out" "$tree"; then echo "check: the tree's file equals the regenerated one"; else echo "check: the tree's file differs (or is missing): $tree" >&2; exit 1; fi
+fi

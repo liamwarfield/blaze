@@ -125,10 +125,12 @@ pub fn regex_filter_expression_eval<T: Clone + 'static>(
 /// PORT: Java hands the parent a lazily filtered `InProgressIterable`; the predicate is pure, so
 /// passing the filtered batch is equivalent.
 // Java: com/google/devtools/build/lib/query2/engine/RegexFilterExpression.java:109 RegexFilterExpression.FilteredCallback
+// PORT: skipped (rust-idiom): the parent gets the filtered batch instead of a lazily filtered iterable (the note above): RegexFilterExpression.FilteredCallback.InProgressIterable.iterator
 fn filtered_callback<'a, T: Clone>(
     parent_callback: &'a dyn Callback<T>,
     retain_if_true: &'a dyn Fn(&T) -> bool,
 ) -> impl Fn(&[T]) -> Result<(), crate::query_exception::QueryError> + 'a {
+    // Java: com/google/devtools/build/lib/query2/engine/RegexFilterExpression.java:119 RegexFilterExpression.FilteredCallback.process
     callback_fn(move |partial_result: &[T]| {
         let mut it = partial_result.iter();
         while let Some(next) = it.next() {

@@ -9,7 +9,7 @@ use blaze_actions::skyframe::actiongraph::v2::action_graph_dump::matches_aquery_
 use blaze_analysis::configured_target::ConfiguredTarget;
 use blaze_events::ExtendedEventHandler;
 use blaze_optdefs::command::aquery_options::AqueryOptions;
-use blaze_query::query::output::output_formatter::OutputStream;
+use blaze_query::query::output::output_formatter::{OutputStream, PerCallWriter};
 use blaze_query_engine::callback::{
     IoExceptionSlot, OutputFormatterError, output_formatter_callback_process,
 };
@@ -235,8 +235,9 @@ impl OutputFormatterCallback<KeyedConfiguredTargetValue>
         let Some(print_stream) = &self.print_stream else {
             return Ok(());
         };
-        let mut print_stream = print_stream.borrow_mut();
-        let print_stream: &mut dyn Write = &mut *print_stream;
+        // Each print below is one call into the stream, under its own lock (see `OutputStream`).
+        let mut print_stream = PerCallWriter(print_stream);
+        let print_stream: &mut dyn Write = &mut print_stream;
 
         let total_actions: i32 = self
             .mnemonic_to_count

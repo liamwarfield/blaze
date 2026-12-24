@@ -238,8 +238,17 @@ impl ExpandedSpawnLogContext {
             }
             Ok(())
         })();
-        // PORT: skipped, tracing (Java log) ("Error computing spawn input properties").
-        let _ = inputs_result;
+        if let Err(e) = inputs_result {
+            // Java: com/google/devtools/build/lib/exec/ExpandedSpawnLogContext.java:228 ExpandedSpawnLogContext.logSpawn
+            blaze_util::server_logger::warning(
+                "com.google.devtools.build.lib.exec.ExpandedSpawnLogContext",
+                "logSpawn",
+                "Error computing spawn input properties",
+                Some(&blaze_vfs::java_exception_class::vfs_exception_to_string(
+                    &e,
+                )),
+            );
+        }
 
         let mut output_paths: Vec<String> = spawn
             .get_output_files()
@@ -286,8 +295,17 @@ impl ExpandedSpawnLogContext {
             }
             Ok(())
         })();
-        // PORT: skipped, tracing (Java log) ("Error computing spawn output properties").
-        let _ = outputs_result;
+        if let Err(e) = outputs_result {
+            // Java: com/google/devtools/build/lib/exec/ExpandedSpawnLogContext.java:267 ExpandedSpawnLogContext.logSpawn
+            blaze_util::server_logger::warning(
+                "com.google.devtools.build.lib.exec.ExpandedSpawnLogContext",
+                "logSpawn",
+                "Error computing spawn output properties",
+                Some(&blaze_vfs::java_exception_class::vfs_exception_to_string(
+                    &e,
+                )),
+            );
+        }
         builder.remotable = spawns::may_be_executed_remotely(spawn);
 
         let platform = get_platform(spawn, self.remote_options.as_deref())?;

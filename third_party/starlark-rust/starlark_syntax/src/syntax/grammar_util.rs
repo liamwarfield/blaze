@@ -249,10 +249,6 @@ fn err<T>(codemap: &CodeMap, span: Span, err: DialectError) -> Result<T, EvalExc
     Err(EvalException::new_anyhow(err.into(), span, codemap))
 }
 
-/// BLAZE PATCH 0020: prefix of the error for Bazel type syntax that is not ported yet. Callers
-/// turn it into a loud failure instead of a user-facing syntax error.
-pub const BLAZE_TYPE_SYNTAX_NOT_PORTED: &str = "BLAZE not ported yet: Bazel type syntax: ";
-
 pub(crate) fn dialect_check_type(
     state: &ParserState,
     x: Spanned<Expr>,

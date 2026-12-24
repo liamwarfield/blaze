@@ -1,0 +1,8 @@
+# field	google.protobuf.DoubleValue.value	extension=false	type=DOUBLE
+getExtensionScope	java.lang.UnsupportedOperationException	This field is not an extension. (google.protobuf.DoubleValue.value)
+getMessageType	java.lang.UnsupportedOperationException	This field is not of message type. (google.protobuf.DoubleValue.value)
+getEnumType	java.lang.UnsupportedOperationException	This field is not of enum type. (google.protobuf.DoubleValue.value)
+# field	build.bazel.remote.execution.v2.Command.EnvironmentVariable.name	extension=false	type=STRING
+getExtensionScope	java.lang.UnsupportedOperationException	This field is not an extension. (build.bazel.remote.execution.v2.Command.EnvironmentVariable.name)
+getMessageType	java.lang.UnsupportedOperationException	This field is not of message type. (build.bazel.remote.execution.v2.Command.EnvironmentVariable.name)
+getEnumType	java.lang.UnsupportedOperationException	This field is not of enum type. (build.bazel.remote.execution.v2.Command.EnvironmentVariable.name)

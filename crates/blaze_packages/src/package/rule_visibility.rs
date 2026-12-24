@@ -21,6 +21,7 @@ static PRIVATE_LABEL: LazyLock<Label> =
 
 /// A target's visibility (Java `RuleVisibility`: the `PUBLIC` and `PRIVATE` constants and
 /// `PackageGroupsRuleVisibility`).
+// PORT: skipped (rust-idiom): the derived PartialEq compares the variant and, for PackageGroups, fields that all come from the declared labels; Java compares getDeclaredLabels, and a package-group visibility never holds the public or private label: RuleVisibility.equals
 // Java: com/google/devtools/build/lib/packages/RuleVisibility.java:35 RuleVisibility
 #[derive(Debug, Clone, PartialEq)]
 pub enum RuleVisibility {

@@ -594,8 +594,9 @@ impl ExpandedCommandLines {
 
 /// An in-memory param file virtual action input.
 // Java: com/google/devtools/build/lib/actions/CommandLines.java:221 CommandLines.ParamFileActionInput
-// PORT: `VirtualActionInput` (the execution-time base class) is not ported; its
-// `atomicallyWriteTo` belongs to the execution layer.
+// PORT: `VirtualActionInput` (the execution-time base class) is in blaze_exec, above this crate
+// (blaze_exec/src/actions/virtual_action_input.rs; `atomically_write_to` at :52), which
+// implements it for this type (blaze_exec/src/actions/action_adapters.rs:181-202).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParamFileActionInput {
     param_file_exec_path: PathFragment,

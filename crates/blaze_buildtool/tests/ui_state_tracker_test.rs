@@ -18,16 +18,23 @@ use blaze_actions::{
     ActionKeyContext, ActionLookupData, ActionLookupKeyRef, ActionOwner, Artifact, ArtifactOwner,
     ArtifactRoot,
 };
+use blaze_buildtool::runtime::ui_event_subscriber::UiEventSubscriber;
 use blaze_buildtool::runtime::ui_state_tracker::{
     AnalysisProgress, BuildStatus, ExecutionProgress, PackageProgress, StrategyIds, TransportId,
     UiStateTracker,
 };
 use blaze_cmdline::{Label, RepositoryMapping};
 use blaze_collect::{NestedSetBuilder, Order};
-use blaze_events::Clock;
 use blaze_events::location::Location;
 use blaze_events::terminal_writers::LoggingTerminalWriter;
+use blaze_events::ui::{UiEventHandler, UiEventHandlerOptions};
+use blaze_events::{Clock, EventBus, OutErr, OutputStream};
+use blaze_exec::actions::FakeOwner;
+use blaze_exec::actions::action_upload_finished_event::ActionUploadFinishedEvent;
+use blaze_exec::actions::action_upload_started_event::ActionUploadStartedEvent;
+use blaze_exec::remote::store::Store;
 use blaze_protos::blaze::BlazeTestStatus;
+use blaze_protos::build::bazel::remote::execution::v2::Digest;
 use blaze_util::Fingerprint;
 use blaze_vfs::{DigestHashFunction, Path, PathFragment, Root, UnixFileSystem};
 use indexmap::IndexMap;
@@ -1176,6 +1183,67 @@ fn waiting_remote_cache_message_multiple_upload_events_count_correctly() {
         state_tracker.action_upload_started();
         state_tracker.action_upload_started();
         state_tracker.action_upload_finished();
+        clock.advance_millis(secs(2));
+
+        let output = write(&state_tracker, true, false);
+        assert!(output.contains("2 uploads"), "{output}");
+    }
+}
+
+/// Stands in for the terminal of the handler in
+/// [`blaze_only_posted_upload_events_reach_the_state_tracker`].
+struct DiscardingOutputStream;
+
+impl OutputStream for DiscardingOutputStream {
+    fn write(&self, _bytes: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The UI's subscriber hands posted upload events to the tracker
+/// (`UiEventHandler.actionUploadStarted` and `actionUploadFinished`, UiEventHandler.java:899 and
+/// :906). The Java tests above call the tracker directly; this posts the events as
+/// `UploadManifest` does and counts as
+/// `waitingRemoteCacheMessage_multipleUploadEvents_countCorrectly` does.
+#[test]
+fn blaze_only_posted_upload_events_reach_the_state_tracker() {
+    for skymeld in [false, true] {
+        let clock = Arc::new(ManualClock::default());
+        let state_tracker = Arc::new(trackers(&clock, 0).remove(skymeld as usize).1);
+        let handler = Arc::new(UiEventHandler::new(
+            OutErr::create(
+                Arc::new(DiscardingOutputStream),
+                Arc::new(DiscardingOutputStream),
+            ),
+            &UiEventHandlerOptions::default(),
+            /* quiet= */ false,
+            clock.clone(),
+            /* workspacePathFragment= */ None,
+        ));
+        handler.set_state_tracker(state_tracker.clone());
+        let subscriber = UiEventSubscriber::new(handler, state_tracker.clone());
+        let action = FakeOwner::new("Genrule", None, None);
+        let digest = Digest {
+            hash: "a".repeat(64),
+            size_bytes: 3,
+        };
+        let started = || {
+            Arc::new(ActionUploadStartedEvent::create(
+                &action,
+                Store::Cas,
+                digest.clone(),
+            ))
+        };
+
+        subscriber.post(started());
+        let _unused = state_tracker.build_complete_event(true);
+        subscriber.post(started());
+        subscriber.post(started());
+        subscriber.post(Arc::new(ActionUploadFinishedEvent::create(
+            &action,
+            Store::Cas,
+            digest.clone(),
+        )));
         clock.advance_millis(secs(2));
 
         let output = write(&state_tracker, true, false);

@@ -461,11 +461,11 @@ impl Connector {
                 io::ErrorKind::TimedOut,
                 errors::JavaException {
                     class_name: "io.netty.channel.ConnectTimeoutException",
-                    message: format!(
+                    message: Some(format!(
                         "connection timed out after {} ms: {}",
                         1000 * self.timeout_seconds,
                         remote.java_string()
-                    ),
+                    )),
                 },
             ));
         }
@@ -1208,7 +1208,7 @@ impl HttpCacheClient {
                         && java.class_name
                             == "io.netty.handler.codec.compression.DecompressionException"
                     {
-                        panic!("{}: {}", java.class_name, java.message);
+                        panic!("{}", java.to_java_string());
                     }
                     break Err(e);
                 }
@@ -1905,7 +1905,7 @@ impl<S: Read + Write + std::os::fd::AsRawFd> TlsChannel<'_, S> {
                     io::ErrorKind::TimedOut,
                     errors::JavaException {
                         class_name: "io.netty.handler.ssl.SslHandshakeTimeoutException",
-                        message: "handshake timed out after 10000ms".to_string(),
+                        message: Some("handshake timed out after 10000ms".to_string()),
                     },
                 ));
             }
@@ -2165,7 +2165,7 @@ fn unknown_host(host: &str, e: &io::Error) -> io::Error {
         io::ErrorKind::NotFound,
         errors::JavaException {
             class_name: "java.net.UnknownHostException",
-            message: host.to_string(),
+            message: Some(host.to_string()),
         },
     )
 }
@@ -2177,7 +2177,7 @@ fn connect_exception(e: &io::Error, host: &str, address: &SocketAddr) -> io::Err
         e.kind(),
         errors::JavaException {
             class_name: "io.netty.channel.AbstractChannel$AnnotatedConnectException",
-            message: format!("{reason}: {host}/{address}"),
+            message: Some(format!("{reason}: {host}/{address}")),
         },
     )
 }

@@ -1038,6 +1038,7 @@ impl AutoloadSymbols {
     }
 }
 
+// PORT: skipped (rust-idiom): the port compares AutoloadSymbols but never hashes them: AutoloadSymbols.hashCode
 impl PartialEq for AutoloadSymbols {
     // Java: com/google/devtools/build/lib/packages/AutoloadSymbols.java:570 AutoloadSymbols.equals
     fn eq(&self, other: &Self) -> bool {

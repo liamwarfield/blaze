@@ -82,9 +82,17 @@ impl HardlinkedSandboxedSpawn {
 
         if stat.is_file() {
             if source.create_hard_link(target).is_err() {
-                // PORT: skipped, tracing (Java log) (when `sandbox_debug`: "File %s could not be hardlinked,
-                // file will be copied instead.").
-                let _ = self.sandbox_debug;
+                if self.sandbox_debug {
+                    // Java: com/google/devtools/build/lib/sandbox/HardlinkedSandboxedSpawn.java:98 HardlinkedSandboxedSpawn.hardLinkRecursive
+                    blaze_util::server_logger::info(
+                        "com.google.devtools.build.lib.sandbox.HardlinkedSandboxedSpawn",
+                        "hardLinkRecursive",
+                        &format!(
+                            "File {} could not be hardlinked, file will be copied instead.",
+                            source
+                        ),
+                    );
+                }
                 fs_utils::copy_file(&source, target)?;
             }
         } else if stat.is_directory() {

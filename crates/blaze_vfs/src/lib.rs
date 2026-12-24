@@ -1,7 +1,9 @@
 //! Port of Bazel's `com.google.devtools.build.lib.vfs` (the parts later crates need).
 //!
 //! - [`PathFragment`]: normalized absolute or relative paths, pure string operations.
-//! - [`os_path_policy`]: the Unix path policy. Windows-only code is not ported.
+//! - [`os_path_policy`]: the Unix path policy, and the Windows policy for paths of a Windows
+//!   execution platform. Code that runs only on a Windows host is skipped (PORTING.md, Windows-only
+//!   paths).
 //! - [`Root`], [`RootedPath`]: package-path roots and paths relative to them.
 //! - [`FileSystem`] (trait), [`Path`], and [`UnixFileSystem`], the real file system via `std`.
 //!

@@ -3,6 +3,7 @@
 
 blaze_options::option_enum! {
     #[starlark_value]
+    #[java_class = "com.google.devtools.build.lib.rules.python.PythonVersion"]
     // Java: com/google/devtools/build/lib/rules/python/PythonVersion.java:31 PythonVersion
     /// An enum representing Python major versions.
     pub enum PythonVersion {

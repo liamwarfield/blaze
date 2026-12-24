@@ -35,7 +35,9 @@ use crate::{
 use blaze_collect::{NestedSet, NestedSetNode, NestedSetVisitor, NestedSetVisitorVisitedState};
 use blaze_events::{Event, EventHandler, EventKind, ExtendedEventHandler, Postable, Reportable};
 use blaze_shell::ThreadInterrupt;
-use blaze_util::concurrent::abstract_queue_visitor::{AbstractQueueVisitor, ExceptionHandlingMode};
+use blaze_util::concurrent::abstract_queue_visitor::{
+    AbstractQueueVisitor, ExceptionHandlingMode, RefusalHook, with_refusal_hook,
+};
 use blaze_util::concurrent::executor::Runnable;
 use blaze_util::concurrent::fork_join_pool::{
     ForkJoinPool, ResumeTicket, SpareThreadBudget, WorkerSlot, managed_block, managed_block_parked,
@@ -859,6 +861,10 @@ pub struct Evaluator {
     pub(crate) before_publish_for_testing: Mutex<Option<PublishHookForTesting>>,
     #[cfg(test)]
     pub(crate) after_publish_for_testing: Mutex<Option<PublishHookForTesting>>,
+    /// Test hook: called by the evaluating thread before it hands on each root task (with the
+    /// route's index, "root task") and when it begins to wait for the tasks ("wait", 0).
+    #[cfg(test)]
+    pub(crate) run_stage_for_testing: Mutex<Option<RunStageHookForTesting>>,
     /// Test hook: the releases made at quiescence, in order ("gate", "cycle";
     /// `Run::release_if_quiescent`).
     #[cfg(test)]
@@ -1044,6 +1050,8 @@ impl EvaluatorBuilder {
             #[cfg(test)]
             after_publish_for_testing: Mutex::new(None),
             #[cfg(test)]
+            run_stage_for_testing: Mutex::new(None),
+            #[cfg(test)]
             releases_for_testing: Mutex::new(vec![]),
             #[cfg(test)]
             force_cycle_release_for_testing: Mutex::new(None),
@@ -1135,6 +1143,8 @@ impl EvaluatorBuilder {
             before_publish_for_testing: Mutex::new(None),
             #[cfg(test)]
             after_publish_for_testing: Mutex::new(None),
+            #[cfg(test)]
+            run_stage_for_testing: Mutex::new(None),
             #[cfg(test)]
             releases_for_testing: Mutex::new(vec![]),
             #[cfg(test)]
@@ -2191,6 +2201,11 @@ impl Batch {
         !self.dropped.lock().is_empty()
     }
 
+    /// Whether the task of `slot` was dropped and the requester has not finished the slot yet.
+    fn was_dropped(&self, slot: usize) -> bool {
+        self.dropped.lock().iter().any(|&(s, _)| s == slot)
+    }
+
     /// Finishes `slot`, which the calling thread took, without evaluating its key: the key reads
     /// as aborted, the entry an evaluation gets when no new evaluation may start.
     ///
@@ -2420,9 +2435,29 @@ pub(crate) struct Requester<'a> {
     pub(crate) old_deps: &'a IndexSet<SkyKey>,
 }
 
+/// Which of Java's two registrations of a function's new deps a registration is. They look a dep
+/// up in the graph differently, which matters for a dep that left the graph since the function
+/// read it (a node `--heuristically_drop_nodes` dropped; [`Run::graph_node_for_registration`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DepRegistration {
+    /// The function returned a value or an error:
+    /// `maybeHandleRegisteringNewlyDiscoveredDepsForDoneEntry`
+    /// (AbstractParallelEvaluator.java:966).
+    ReturnedValueOrError,
+    /// The function returned null (missing deps): Evaluate.run
+    /// (AbstractParallelEvaluator.java:726-770).
+    ///
+    /// PORT: also Blaze's blocking request (`Environment`'s requests), which registers the deps
+    /// requested so far before it waits for a dep that is not done: it is Blaze's early form of
+    /// the registration Java makes when the function returns null at that request.
+    ReturnedNull,
+}
+
 /// A test hook around the publication of a claimed key (`Evaluator::before_publish_for_testing`).
 #[cfg(test)]
 pub(crate) type PublishHookForTesting = Arc<dyn Fn(&Evaluator, &SkyKey) + Send + Sync>;
+#[cfg(test)]
+pub(crate) type RunStageHookForTesting = Arc<dyn Fn(&'static str, usize) + Send + Sync>;
 
 /// State of one `evaluate` call. Java: `ParallelEvaluatorContext` plus the visitor's
 /// error/abort state.
@@ -2464,6 +2499,16 @@ pub(crate) struct Run<'e> {
     /// Java: `NodeEntryVisitor.preventNewEvaluations` (first error without keep_going, or a
     /// catastrophe, or a crash).
     pub(crate) aborting: AtomicBool,
+    /// The visitor had recorded a catastrophe (a task it could not hand on) when the evaluating
+    /// thread began to wait for the tasks ([`Run::wait_for_tasks`]): Java's `awaitQuiescence`
+    /// throws it at once there (AbstractQueueVisitor.java:264-266).
+    ///
+    /// PORT: no Java counterpart (blocking engine, deleted in stage 7). Java's evaluating thread
+    /// returns at once and lets the running tasks run on; Blaze's waits for its started tasks
+    /// (`RunPtr`), and this bounds that wait: from then on no new evaluation starts (read by
+    /// [`Run::visitor_blocks_new_actions`]), and a counted task that starts ends unrun
+    /// ([`Run::submit_counted`]).
+    catastrophe_before_wait: AtomicBool,
     saw_interrupt: AtomicBool,
     /// The in-flight work was interrupted because the evaluation stops (first error without
     /// keep_going, catastrophe, crash).
@@ -2575,6 +2620,7 @@ impl<'e> Run<'e> {
             graph_version,
             visitor: std::sync::OnceLock::new(),
             aborting: AtomicBool::new(false),
+            catastrophe_before_wait: AtomicBool::new(false),
             saw_interrupt: AtomicBool::new(false),
             jobs_stopped: AtomicBool::new(false),
             interrupt_delivered: AtomicBool::new(false),
@@ -2886,16 +2932,24 @@ impl<'e> Run<'e> {
             }
         }
         let visitor = self.visitor.get_or_init(|| NodeEntryVisitor::new(executor));
+        // The run's entry of the activity map goes when the roots are done, also when the
+        // visitor's wait rethrows a catastrophe.
+        #[cfg(test)]
+        struct ForgetActivity(usize);
+        #[cfg(test)]
+        impl Drop for ForgetActivity {
+            fn drop(&mut self) {
+                ACTIVITY_FOR_TESTING.lock().remove(&self.0);
+            }
+        }
+        #[cfg(test)]
+        let _forget_activity = ForgetActivity(self as *const Run<'_> as usize);
         if roots.iter().any(|k| self.ev.is_restartable(k)) {
             self.enqueue_roots_one_task_each(visitor, roots, done_before_evaluation);
             self.wait_for_tasks();
             if visitor.wait_for_completion().is_err() {
                 self.saw_interrupt.store(true, Ordering::SeqCst);
             }
-            #[cfg(test)]
-            ACTIVITY_FOR_TESTING
-                .lock()
-                .remove(&(self as *const Run<'_> as usize));
             return;
         }
         let mut queues: Vec<(Route, VecDeque<(SkyKey, bool)>)> = vec![];
@@ -2939,6 +2993,8 @@ impl<'e> Run<'e> {
         }
         for (route_index, count) in launches {
             for _ in 0..count {
+                #[cfg(test)]
+                self.run_stage_for_testing("root task", route_index);
                 self.count_task();
                 self.submit_root_task(route_index);
             }
@@ -2955,10 +3011,6 @@ impl<'e> Run<'e> {
         if visitor.wait_for_completion().is_err() {
             self.saw_interrupt.store(true, Ordering::SeqCst);
         }
-        #[cfg(test)]
-        ACTIVITY_FOR_TESTING
-            .lock()
-            .remove(&(self as *const Run<'_> as usize));
     }
 
     /// The roots of an evaluation with a restartable root, one task each, in root order (restart
@@ -3021,10 +3073,37 @@ impl<'e> Run<'e> {
         self.thread_exited(None);
     }
 
+    /// Calls the evaluator's test hook `run_stage_for_testing`, with no lock held.
+    #[cfg(test)]
+    fn run_stage_for_testing(&self, stage: &'static str, index: usize) {
+        let hook = self.ev.run_stage_for_testing.lock().clone();
+        if let Some(hook) = hook {
+            hook(stage, index);
+        }
+    }
+
     /// Waits until every counted task of the evaluation has ended. Java: the evaluating thread
     /// waits in `awaitQuiescence`; its interrupt makes it interrupt the workers
     /// (AbstractQueueVisitor.awaitQuiescence / awaitTermination).
+    ///
+    /// A catastrophe the visitor recorded before this wait begins (a task it could not hand on,
+    /// AbstractQueueVisitor.java:382-395) is Java's case of :264-266, `awaitQuiescence` throwing
+    /// at once: here the wait is then bounded ([`Run::catastrophe_before_wait`]) and the started
+    /// tasks are waited for; the rethrow is the visitor's own wait's, after this one. One recorded
+    /// during the wait is Java's case of :270 and :611: nothing is stopped, the refused task
+    /// alone has left the count (its refusal hook, [`Run::submit_counted`]), and the visitor
+    /// rethrows it once every other task has ended.
     fn wait_for_tasks(&self) {
+        // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:264 AbstractQueueVisitor.awaitQuiescence
+        if self
+            .visitor
+            .get()
+            .is_some_and(|visitor| visitor.executor().has_catastrophe())
+        {
+            self.catastrophe_before_wait.store(true, Ordering::SeqCst);
+        }
+        #[cfg(test)]
+        self.run_stage_for_testing("wait", 0);
         let mut outstanding = self.outstanding.lock();
         while *outstanding > 0 {
             self.tasks_done
@@ -3056,6 +3135,17 @@ impl<'e> Run<'e> {
     ///
     /// PORT: no Java counterpart (blocking engine, deleted in stage 7). A panic of `body` is the
     /// evaluation's crash (rethrown by `evaluate`), as a function's is.
+    ///
+    /// A task the executor refuses (a worker that cannot start, AbstractQueueVisitor.java:332-337)
+    /// is dropped unrun by the hand-off's refusal hook, on the refusing thread, before the
+    /// hand-off returns: its count ends as a dropped task's (`CountedTask`, `SlotTask` and
+    /// `HandOffSender` close their accounts), the port of `recordError`'s decrement for that one
+    /// task (:393), and the runnable left in the pool's queue holds nothing of the run. Java
+    /// leaves the task in the queue, where a worker of the same pool that starts later may still
+    /// run it after its evaluation; Blaze does not run it then, because its run may be gone
+    /// (`RunPtr`). If a live worker took the runnable before the hook ran, the hook finds the task
+    /// gone and does nothing: the task runs and ends its count itself, once (Java counts that
+    /// task down twice, at :393 and when its `WrappedRunnable` ends, :421 and :444).
     fn submit_counted<B: FnOnce(&Run<'_>) + Send + 'static>(&self, route: Route, body: B) -> bool {
         /// Fields drop in order: a body dropped unrun (its [`SlotTask`] hands its slot back)
         /// is dropped before the task's count ends, so the requester's park condition is met
@@ -3073,13 +3163,30 @@ impl<'e> Run<'e> {
                 stalled: stalled.clone(),
             },
         };
+        // The task, taken once: by the runnable when it starts, or by the refusal hook.
+        let pending = Arc::new(Mutex::new(Some(pending)));
+        let refusal_hook: RefusalHook = {
+            let pending = Arc::clone(&pending);
+            Box::new(move || {
+                // Dropped unrun here, fields in order (the run is alive: the task's count has not
+                // ended).
+                let refused = pending.lock().take();
+                drop(refused);
+            })
+        };
         let runnable: Runnable = Box::new(move || {
-            // Whole: the closure captures `pending` as one value, so its fields drop in order
-            // when the runnable is dropped unrun.
-            let pending = pending;
-            let Pending { body, mut task } = pending;
+            let Some(pending) = pending.lock().take() else {
+                // Refused: the hook dropped the task, and its run may be gone.
+                return;
+            };
             // SAFETY: a counted task; see `RunPtr`.
-            let run = unsafe { task.run.get() };
+            let run = unsafe { pending.task.run.get() };
+            if run.catastrophe_before_wait.load(Ordering::SeqCst) {
+                // Dropped unrun, fields in order: the wait is bounded (see the field).
+                drop(pending);
+                return;
+            }
+            let Pending { body, mut task } = pending;
             let held = task.is_stalled();
             run.task_started(held);
             task.started = true;
@@ -3104,12 +3211,12 @@ impl<'e> Run<'e> {
             .visitor
             .get()
             .expect("tasks are handed on once the roots are");
-        match &stalled {
+        with_refusal_hook(refusal_hook, || match &stalled {
             Some(flag) => {
                 visitor.execute_noting_stall(route, runnable, &mut || self.task_stalled(flag))
             }
             None => visitor.execute(route, runnable),
-        }
+        });
         stalled.is_some_and(|flag| flag.load(Ordering::SeqCst))
     }
 
@@ -3337,7 +3444,9 @@ impl<'e> Run<'e> {
         }
         let stuck = activity.running == 0 && !self.some_parked_condition_met(activity);
         let mut wake = Wake::default();
-        if serves_roots || stuck {
+        // No root task once the wait is bounded: it would end unrun at its start
+        // ([`Run::catastrophe_before_wait`]).
+        if (serves_roots || stuck) && !self.catastrophe_before_wait.load(Ordering::SeqCst) {
             // Lock order: the activity, then the root queues, then the outstanding count.
             let left = self
                 .root_queues
@@ -4487,8 +4596,20 @@ impl<'e> Run<'e> {
         let new_nodes: Vec<(SkyKey, Arc<Node>)> = new_deps_that_werent_in_the_last_evaluation
             .into_iter()
             .map(|d| match d.node {
-                Some(n) => (d.key, n),
-                None => self.ev.graph.create_if_absent_canonical(&d.key),
+                // The node the request read, if it is still the graph's: a node that left the
+                // graph since (`--heuristically_drop_nodes`) is created anew without a note, as
+                // Java's `createIfAbsentBatch` does at this point (DepRegistration::ReturnedNull,
+                // `Run::graph_node_for_registration`).
+                Some(n)
+                    if self
+                        .ev
+                        .graph
+                        .get_if_present(&d.key)
+                        .is_some_and(|in_graph| Arc::ptr_eq(&in_graph, &n)) =>
+                {
+                    (d.key, n)
+                }
+                _ => self.ev.graph.create_if_absent_canonical(&d.key),
             })
             .collect();
         let reset_deps: HashSet<SkyKey> = node
@@ -5031,11 +5152,15 @@ impl<'e> Run<'e> {
     /// reads before it runs its evaluation (AbstractQueueVisitor.java:429-433).
     ///
     /// PORT: the engine's inline computations (blocking engine, deleted in stage 7) do not pass
-    /// through the visitor, so the computation of a claimed key reads it here.
+    /// through the visitor, so the computation of a claimed key reads it here. It also answers
+    /// true once a catastrophe recorded before the evaluating thread's wait bounds the wait
+    /// ([`Run::catastrophe_before_wait`]; no Java counterpart).
     pub(crate) fn visitor_blocks_new_actions(&self) -> bool {
-        self.visitor
-            .get()
-            .is_some_and(|visitor| visitor.executor().block_new_actions())
+        self.catastrophe_before_wait.load(Ordering::SeqCst)
+            || self
+                .visitor
+                .get()
+                .is_some_and(|visitor| visitor.executor().block_new_actions())
     }
 
     /// The computation of a key this thread claimed: `may_compute` false is a stallable key
@@ -5279,7 +5404,12 @@ impl<'e> Run<'e> {
             if !deferred.is_empty() {
                 let _ = self.eval_registered_deps(&deferred, &requester);
             }
-            self.register_pending_deps(&requester, &mut st.pending, &mut st.pending_group_sizes);
+            self.register_pending_deps(
+                &requester,
+                &mut st.pending,
+                &mut st.pending_group_sizes,
+                DepRegistration::ReturnedNull,
+            );
             let mut state = node.lock();
             state.set_restart_requested(false);
             if state.entry.has_unsignaled_deps() {
@@ -5924,6 +6054,7 @@ impl<'e> Run<'e> {
         requester: &Requester<'_>,
         pending: &mut Vec<PendingDep>,
         pending_group_sizes: &mut Vec<usize>,
+        registration: DepRegistration,
     ) -> bool {
         if pending.is_empty() {
             return false;
@@ -5936,7 +6067,7 @@ impl<'e> Run<'e> {
                 state.entry.add_temporary_direct_dep_group(group);
             }
         }
-        let self_signalled = self.register_done_deps(requester, pending);
+        let self_signalled = self.register_done_deps(requester, pending, registration);
         pending.clear();
         pending_group_sizes.clear();
         self_signalled
@@ -5949,8 +6080,78 @@ impl<'e> Run<'e> {
         &self,
         requester: &Requester<'_>,
         deps: &[PendingDep],
+        registration: DepRegistration,
     ) -> bool {
-        self.register_done_deps_noting_undone(requester, deps).0
+        self.register_done_deps_noting_undone(requester, deps, registration)
+            .0
+    }
+
+    /// The graph's node of `dep` for its registration with `requester`: the node the request read
+    /// if it is still the graph's, another if the key's node was replaced, and for a key whose
+    /// node left the graph since the request (`--heuristically_drop_nodes`,
+    /// `InMemoryGraph::remove`) what Java does when its lookup at the registration finds none:
+    /// - [`DepRegistration::ReturnedValueOrError`]: a dep the node registered earlier
+    ///   (Java's `previouslyRegisteredNewDeps`, the new deps among `oldDeps` and `resetDeps`,
+    ///   AbstractParallelEvaluator.java:986-1004, here `requester.old_deps`) must be there
+    ///   (`checkNotNull`, :1022-1027); any other is noted as `ALREADY_DECLARED_CHILD_MISSING` and
+    ///   created anew (`getOrRecreateDepEntry`, :1077-1091). The new node answers
+    ///   `NEEDS_SCHEDULING`, so the dep is evaluated again and the node runs again.
+    /// - [`DepRegistration::ReturnedNull`]: a dep of the last evaluation (Java's
+    ///   `newDepsThatWereInTheLastEvaluation`, :735-741, the node's remaining dirty deps) must be
+    ///   there (`handleKnownChildrenForDirtyNode`, :394-400); any other is created anew without a
+    ///   note (`createIfAbsentBatchAsync`, :745-746).
+    ///
+    /// PORT: Java's lookups at the registration go through the graph listener of tests
+    /// (`GET_BATCH` for each dep, AbstractParallelEvaluator.java:1008, :1018); this lookup does
+    /// not tell the listener, as Blaze's requests already did when they read the deps. A node
+    /// created anew tells it `CREATE_IF_ABSENT`, as Java's `createIfAbsentBatch` does.
+    // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:1077 AbstractParallelEvaluator.getOrRecreateDepEntry
+    fn graph_node_for_registration(
+        &self,
+        requester: &Requester<'_>,
+        dep: &PendingDep,
+        registration: DepRegistration,
+    ) -> Arc<Node> {
+        if let Some(node) = self.ev.graph.get_if_present(&dep.key) {
+            return node;
+        }
+        match registration {
+            DepRegistration::ReturnedValueOrError => {
+                let previously_registered_deps = requester.old_deps;
+                if previously_registered_deps.contains(&dep.key) {
+                    // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:1022 AbstractParallelEvaluator.maybeHandleRegisteringNewlyDiscoveredDepsForDoneEntry
+                    panic!(
+                        "NullPointerException: Missing already declared dep {:?} (parent={:?})",
+                        dep.key, requester.key
+                    );
+                }
+                self.ev
+                    .graph_inconsistency_receiver()
+                    .note_inconsistency_and_maybe_throw(
+                        requester.key,
+                        Some(std::slice::from_ref(&dep.key)),
+                        Inconsistency::AlreadyDeclaredChildMissing,
+                    );
+            }
+            DepRegistration::ReturnedNull => {
+                let deps_of_last_evaluation = requester
+                    .node
+                    .lock()
+                    .entry
+                    .get_all_remaining_dirty_direct_deps();
+                if deps_of_last_evaluation.contains(&dep.key) {
+                    // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:394 Evaluate.handleKnownChildrenForDirtyNode
+                    let state = requester.node.lock();
+                    panic!(
+                        "NullPointerException: Dirty parent had missing child (child={:?}, \
+                         parent={:?} {:?})",
+                        dep.key, requester.key, state.entry
+                    );
+                }
+            }
+        }
+        // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:1090 AbstractParallelEvaluator.getOrRecreateDepEntry
+        self.ev.graph.create_if_absent_canonical(&dep.key).1
     }
 
     /// [`Run::register_done_deps`], and whether a dep was found not done (Java's
@@ -5959,11 +6160,21 @@ impl<'e> Run<'e> {
         &self,
         requester: &Requester<'_>,
         deps: &[PendingDep],
+        registration: DepRegistration,
     ) -> (bool, bool) {
         if deps.is_empty() {
             return (false, false);
         }
-        let pending = deps;
+        // The graph's node of each dep now, which is not the node the request read if that one
+        // left the graph since (Java looks the deps up when it registers them).
+        let resolved: Vec<PendingDep> = deps
+            .iter()
+            .map(|dep| PendingDep {
+                key: dep.key.clone(),
+                node: self.graph_node_for_registration(requester, dep, registration),
+            })
+            .collect();
+        let pending = &resolved[..];
         let restartable_requester = self.ev.is_restartable(requester.key);
         let mut versions: Vec<Option<Version>> = Vec::with_capacity(pending.len());
         // Deps found undone, with what registering the node with them answered.
@@ -6025,14 +6236,19 @@ impl<'e> Run<'e> {
                 // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:1115 AbstractParallelEvaluator.maybeHandleUndoneDepForDoneEntry
                 // The dep may have transitioned from done to dirty (rewound) between when the
                 // function read it and now. Notify the graph inconsistency receiver so that we
-                // can crash if that's unexpected.
-                self.ev
-                    .graph_inconsistency_receiver()
-                    .note_inconsistency_and_maybe_throw(
-                        requester.key,
-                        Some(std::slice::from_ref(&dep.key)),
-                        Inconsistency::BuildingParentFoundUndoneChild,
-                    );
+                // can crash if that's unexpected. Only after a value or an error: after a null
+                // return Java registers the dep with `enqueueChild`
+                // (AbstractParallelEvaluator.java:763, :402), which enqueues it if it needs
+                // scheduling and notes nothing.
+                if registration == DepRegistration::ReturnedValueOrError {
+                    self.ev
+                        .graph_inconsistency_receiver()
+                        .note_inconsistency_and_maybe_throw(
+                            requester.key,
+                            Some(std::slice::from_ref(&dep.key)),
+                            Inconsistency::BuildingParentFoundUndoneChild,
+                        );
+                }
                 if submit {
                     self.submit_node_task(&dep.key);
                 }
@@ -6457,7 +6673,11 @@ impl<'e> Run<'e> {
                     state.entry.add_temporary_direct_dep_group(group);
                 }
             }
-            let r = self.register_done_deps_noting_undone(&requester, &st.pending);
+            let r = self.register_done_deps_noting_undone(
+                &requester,
+                &st.pending,
+                DepRegistration::ReturnedValueOrError,
+            );
             st.pending.clear();
             st.pending_group_sizes.clear();
             r
@@ -6466,6 +6686,7 @@ impl<'e> Run<'e> {
                 &requester,
                 &mut st.pending,
                 &mut st.pending_group_sizes,
+                DepRegistration::ReturnedValueOrError,
             );
             (self_signalled, node.lock().restart_requested())
         };
@@ -6564,6 +6785,7 @@ impl<'e> Run<'e> {
                     &requester,
                     &mut st.pending,
                     &mut st.pending_group_sizes,
+                    DepRegistration::ReturnedValueOrError,
                 );
                 return Arc::new(DoneEntry::undone(DoneKind::Aborted));
             }
@@ -6818,7 +7040,12 @@ impl<'e> Run<'e> {
                 node,
                 old_deps: &st.old_deps,
             };
-            self.register_pending_deps(&requester, &mut st.pending, &mut st.pending_group_sizes);
+            self.register_pending_deps(
+                &requester,
+                &mut st.pending,
+                &mut st.pending_group_sizes,
+                DepRegistration::ReturnedNull,
+            );
         }
         if node.lock().restart_requested() {
             // A dep found undone (rewound) when registered: the node runs again
@@ -7865,9 +8092,12 @@ impl<'e> Run<'e> {
             });
         }
         // The keys of this thread's pool no task has started, last to first, as the worker's own
-        // queue pops (the tasks that other workers take start first to last).
+        // queue pops (the tasks that other workers take start first to last). A slot whose task
+        // was dropped (its executor refused it as it was handed on) is not evaluated here: the
+        // join finishes it aborted, as Java never runs a refused runnable
+        // (AbstractQueueVisitor.java:332-337; [`Batch::abort_slot`]).
         for slot in (0..rest.len()).rev() {
-            if foreign[slot].is_none() && batch.take(slot) {
+            if foreign[slot].is_none() && !batch.was_dropped(slot) && batch.take(slot) {
                 batch.run_slot(slot);
             }
         }

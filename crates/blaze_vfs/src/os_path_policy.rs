@@ -219,8 +219,9 @@ pub const NEEDS_SHORT_PATH_NORMALIZATION: i32 = NEEDS_NORMALIZE + 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShortPathResolver {
     /// `DefaultShortPathResolver`: `WindowsPathOperations.getLongPath` on a Windows host, the path
-    /// itself on any other host. PORT: Blaze's host is never Windows, so the path itself; the
-    /// Windows-host branch (a JNI call) is not ported.
+    /// itself on any other host. Blaze's host is never Windows, so the path itself.
+    // PORT: skipped, Windows only: the Windows-host branch, `WindowsPathOperations.getLongPath` (a
+    // JNI call; WindowsOsPathPolicy.java:50-54).
     Default,
     /// `CrossPlatformShortPathResolver`: the path itself (short paths can only be resolved on a
     /// Windows host).

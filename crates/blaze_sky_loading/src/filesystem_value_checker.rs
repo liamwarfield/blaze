@@ -84,6 +84,7 @@ fn values_equal(key: &SkyKey, new_value: Option<&SkyValue>, old_value: Option<&S
 }
 
 /// An encapsulation of the result of checking to see if a value is up to date.
+// PORT: skipped (dead-at-pin): no code of src/main compares or keys a DirtyResult, only a test: SkyValueDirtinessChecker.DirtyResult.equals
 // Java: com/google/devtools/build/lib/skyframe/SkyValueDirtinessChecker.java:68 SkyValueDirtinessChecker.DirtyResult
 #[derive(Clone)]
 pub struct DirtyResult {
@@ -509,8 +510,9 @@ impl ValueFetcher<'_> {
 /// A helper class to find dirty values by accessing the filesystem directly (contrast with
 /// `DiffAwareness`).
 ///
-/// PORT: the `XattrProviderOverrider` is not ported (Bazel's only override is the remote output
-/// service's, which Blaze rejects; the syscall cache is the `XattrProvider`).
+/// PORT: the `XattrProviderOverrider` is read only by the output checks
+/// (FilesystemValueChecker.java:398, :533), which are blaze_sky_exec `output_checker.rs` (it takes
+/// the output service's provider there, :136-139).
 /// Java's fixed thread pool of `numThreads` is a scoped pool of at most that many threads; the
 /// check is not interruptible (Java's `ExecutorUtil.interruptibleShutdown`).
 // Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:86 FilesystemValueChecker

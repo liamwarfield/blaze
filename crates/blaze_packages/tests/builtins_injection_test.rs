@@ -3,8 +3,8 @@
 //! `BzlLoadFunction` and package loading.
 //!
 //! The three native rules that read or call `exported_to_java` symbols (`SANDWICH_RULE`,
-//! `SANDWICH_LOGIC_RULE`, `SANDWICH_CTX_RULE`) and their five tests come in a later step, with
-//! `RuleContext.getStarlarkDefinedBuiltin` and `RuleContext.callStarlarkOrThrowRuleError`.
+//! `SANDWICH_LOGIC_RULE`, `SANDWICH_CTX_RULE`) and their five tests are dead at the pin (see the
+//! comment in their place below).
 //! The inlining subclass (`BuiltinsInjectionTestWithInlining`) does not apply: bzl inlining has
 //! no caller in Bazel's product (docs/not-ported.md).
 //! The three `builtinsCanSeeFlags_*` tests are ported in
@@ -689,6 +689,16 @@ fn flag_guarded_symbol_unconditionally_accessible_to_builtins() {
     build_and_assert_success(&mut t);
     t.assert_contains_event("flag_guarded_symbol :: original_value");
 }
+
+// Not ported, dead at the pin (docs/not-ported.md, paragraph "Added on 2026-12-23, 06:52"):
+// BuiltinsInjectionTest.nativeRulesCanUseSymbolsFromBuiltins (:723),
+// BuiltinsInjectionTest.nativeRuleFailsToFindUnknownBuiltin (:737),
+// BuiltinsInjectionTest.nativeRulesCanCallFunctionsDefinedInBuiltins (:754),
+// BuiltinsInjectionTest.nativeRulesCanPassCtxToBuiltinsDefinedHelpers (:777) and
+// BuiltinsInjectionTest.nativeRulesCanDisplayUsefulStarlarkStackTrace (:796), with the native rules
+// SANDWICH_RULE, SANDWICH_LOGIC_RULE and SANDWICH_CTX_RULE (:78, :101, :136). They test
+// RuleContext.getStarlarkDefinedBuiltin and RuleContext.callStarlarkOrThrowRuleError, which have
+// no caller under src/main or src/tools at the pin.
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/BuiltinsInjectionTest.java:820 BuiltinsInjectionTest.perSymbolInjectionOverride
 #[test]

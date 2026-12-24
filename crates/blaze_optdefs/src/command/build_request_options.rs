@@ -497,6 +497,7 @@ impl Converter for ProgressReportIntervalConverter {
 
 // Java: com/google/devtools/build/lib/buildtool/BuildRequestOptions.java:579 BuildRequestOptions.ConvenienceSymlinksMode
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.buildtool.BuildRequestOptions$ConvenienceSymlinksMode"]
     /// Determines how the convenience symlinks are presented to the user
     pub enum ConvenienceSymlinksMode { NORMAL, CLEAN, IGNORE, LOG_ONLY }
 }

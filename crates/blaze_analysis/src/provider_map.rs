@@ -177,7 +177,7 @@ impl ProviderEntry {
 /// key string) and an instance, in insertion order.
 /// Also `TransitiveInfoProviderMapImpl`, its only implementation (an `IndexMap` keeps the
 /// insertion order that the Java arrays keep).
-// PORT: skipped, serialization (remote analysis caching is not ported): TransitiveInfoProviderMapImpl.valueSharingCodec
+// PORT: skipped, serialization (remote analysis caching, out of scope: docs/not-ported.md, row "remote analysis caching", 2026-12-04): TransitiveInfoProviderMapImpl.valueSharingCodec
 // PORT: skipped, serialization: TransitiveInfoProviderMapImpl.ValueSharingCodec.autoRegister, TransitiveInfoProviderMapImpl.ValueSharingCodec.getEncodedClass
 // PORT: skipped, serialization: TransitiveInfoProviderMapImpl.ValueSharingCodec.serialize, TransitiveInfoProviderMapImpl.ValueSharingCodec.deserializeDeferred
 // PORT: skipped, serialization: TransitiveInfoProviderMapImpl.ValueSharingCodec.DeferredKeysCodec.getEncodedClass, TransitiveInfoProviderMapImpl.ValueSharingCodec.DeferredKeysCodec.autoRegister

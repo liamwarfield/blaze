@@ -719,7 +719,7 @@ impl ExprCompiled {
         // but to avoid possible problems, we only fold binary operators on builtin types.
         if let (Some(l), Some(r)) = (l.as_builtin_value(), r.as_builtin_value()) {
             // BLAZE PATCH 0088: a string with a character outside the BMP is indexed at run
-            // time (Java's UTF-16 indices, checked there).
+            // time (Java's UTF-16 indices there, patch 0108).
             let java_utf16 = matches!(bin_op, Builtin2::ArrayIndex) && java_utf16_sensitive(l.to_value()); // BLAZE PATCH 0088
             if java_utf16 { // BLAZE PATCH 0088
             } else if let Ok(v) = bin_op.eval(l.to_value(), r.to_value(), ctx.heap()) { // BLAZE PATCH 0088
@@ -1674,7 +1674,9 @@ fn fstring_repr_fields(format: &str) -> (String, Vec<usize>) { // BLAZE PATCH 00
 } // BLAZE PATCH 0045
 
 /// BLAZE PATCH 0088: a string holding a character outside the BMP: its indices and slices are
-/// not evaluated at compile time (they are checked at run time, `java_utf16_check`).
+/// not evaluated at compile time. BLAZE PATCH 0108: at run time they count UTF-16 code units when
+/// the evaluator's byte-strings flag is false (`str_type::java_utf16_mode`), and code points when
+/// it is true; the compiler does not know the flag, so the run time decides.
 fn java_utf16_sensitive(v: Value) -> bool { // BLAZE PATCH 0088
     v.unpack_str().is_some_and(|s| s.as_bytes().iter().any(|b| *b >= 0xF0)) // BLAZE PATCH 0088
 } // BLAZE PATCH 0088

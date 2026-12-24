@@ -36,16 +36,23 @@ enum LogLevel {
 }
 
 /// This class simultaneously sends messages to a logger and an event reporter.
-// Java: com/google/devtools/build/lib/worker/WorkerFactory.java:270 WorkerFactory.WorkerLoggingHelper.logMessage
+// Java: com/google/devtools/build/lib/worker/WorkerFactory.java:267 WorkerFactory.WorkerLoggingHelper.logMessage
 fn log_message(reporter: Option<&Arc<dyn EventHandler>>, level: LogLevel, message: &str) {
-    // PORT: skipped, tracing (the GoogleLogger half).
+    const WORKER_LOGGING_HELPER: &str =
+        "com.google.devtools.build.lib.worker.WorkerFactory$WorkerLoggingHelper";
     match level {
         LogLevel::Info => {
+            // logger.atInfo().log("%s", message)
+            // Java: com/google/devtools/build/lib/worker/WorkerFactory.java:270 WorkerFactory.WorkerLoggingHelper.logMessage
+            blaze_util::server_logger::info(WORKER_LOGGING_HELPER, "logMessage", message);
             if let Some(reporter) = reporter {
                 reporter.handle(&Event::info(message));
             }
         }
         LogLevel::Warning => {
+            // logger.atWarning().log("%s", message)
+            // Java: com/google/devtools/build/lib/worker/WorkerFactory.java:276 WorkerFactory.WorkerLoggingHelper.logMessage
+            blaze_util::server_logger::warning(WORKER_LOGGING_HELPER, "logMessage", message, None);
             if let Some(reporter) = reporter {
                 reporter.handle(&Event::warn(message));
             }

@@ -131,10 +131,8 @@ fn run_glob_operation_released(
         .and_then(|token| globber.fetch_unsorted(token));
     match result {
         Ok(matches) => Ok(matches),
-        Err(GlobberError::Io(message)) => {
+        Err(GlobberError::Io { message, class }) => {
             // Java: com/google/devtools/build/lib/packages/StarlarkNativeModule.java:852 StarlarkNativeModule.runGlobOperation
-            // PORT: the cause is written as java.io.IOException: GlobberError::Io keeps the
-            // message, not the exception's class.
             const CLASS: &str = "com.google.devtools.build.lib.packages.StarlarkNativeModule";
             if blaze_util::server_logger::is_loggable(
                 blaze_util::server_logger::Level::Warning,
@@ -148,7 +146,7 @@ fn run_glob_operation_released(
                         includes.join(", "),
                         excludes.join(", ")
                     ),
-                    Some(&format!("java.io.IOException: {message}")),
+                    Some(&format!("{class}: {message}")),
                 );
             }
             let error_message = format!(

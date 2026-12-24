@@ -303,11 +303,20 @@ mod tests {
     // ("Full thread dump"), on this process's own threads.
     #[test]
     fn full_thread_dump_names_blaze_and_lists_every_thread() {
+        // The worker is alive and named while the threads are collected: its body (which runs
+        // after the thread's name is set) reports that it runs, then waits for the release.
+        let (running_tx, running_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let worker = std::thread::Builder::new()
             .name("dump-me".to_owned())
-            .spawn(|| std::thread::sleep(std::time::Duration::from_millis(500)))
+            .spawn(move || {
+                running_tx.send(()).unwrap();
+                let _ = release_rx.recv();
+            })
             .unwrap();
+        running_rx.recv().unwrap();
         let threads = blaze_util::thread_dumper::collect_threads().unwrap();
+        release_tx.send(()).unwrap();
         let mut out = Vec::new();
         write_full_thread_dump(&mut out, &thread_dump_product(), &threads).unwrap();
         worker.join().unwrap();

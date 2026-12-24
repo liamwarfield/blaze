@@ -93,6 +93,8 @@ pub struct ActionNode<'a> {
 }
 
 /// Where the writer's bytes go and how the log is published.
+// PORT: skipped (rust-idiom): the subclass is the Filesystem destination of the one writer: ExecutionGraphModule.FilesystemActionDumpWriter.<init>
+// PORT: skipped (rust-idiom): the subclass is the Streaming destination of the one writer: ExecutionGraphModule.StreamingActionDumpWriter.<init>
 enum DumpDestination {
     /// `FilesystemActionDumpWriter`: a file listed as a local build tool log.
     Filesystem(Path),

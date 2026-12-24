@@ -284,13 +284,26 @@ pub fn get_message(e: &io::Error) -> Option<String> {
 pub struct JavaException {
     /// `getClass().getName()`.
     pub class_name: &'static str,
-    /// `getMessage()`.
-    pub message: String,
+    /// `getMessage()`: `None` for an exception made without a message.
+    pub message: Option<String>,
 }
 
+impl JavaException {
+    /// `Throwable.toString()`: the class name, followed by ": " and the message when there is
+    /// one.
+    // Java (JDK): java/lang/Throwable.java Throwable.toString
+    pub fn to_java_string(&self) -> String {
+        match &self.message {
+            Some(message) => format!("{}: {message}", self.class_name),
+            None => self.class_name.to_string(),
+        }
+    }
+}
+
+/// The message, as a string concatenation shows `getMessage()`: "null" when there is none.
 impl fmt::Display for JavaException {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
+        f.write_str(self.message.as_deref().unwrap_or("null"))
     }
 }
 
@@ -298,8 +311,10 @@ impl Error for JavaException {}
 
 /// `Throwable.toString()` of the exception `e` stands for: `<class name>: <message>`. Known
 /// classes: `RemoteExecutionCapabilitiesException` (whose message is its cause's `toString()`),
-/// [`JavaException`], and the `StatusRuntimeException` a capabilities failure has as its cause;
-/// every other error is an `IOException`.
+/// [`JavaException`], blaze_repo_fetch's `IoException` (its own class), google-auth's
+/// `GoogleAuthException` and unchecked exceptions (`JavaRuntimeException`, its own class), and
+/// the `StatusRuntimeException` a capabilities failure has as its
+/// cause; every other error is an `IOException`.
 // Java: java/lang/Throwable.java Throwable.toString
 pub fn java_to_string(e: &io::Error) -> String {
     use crate::common::remote_execution_capabilities_exception::RemoteExecutionCapabilitiesException;
@@ -311,7 +326,23 @@ pub fn java_to_string(e: &io::Error) -> String {
         );
     }
     if let Some(java) = downcast_ref::<JavaException>(e) {
-        return format!("{}: {}", java.class_name, java.message);
+        return java.to_java_string();
+    }
+    if let Some(runtime) = downcast_ref::<crate::authandtls::google_json::JavaRuntimeException>(e) {
+        return runtime.to_java_string();
+    }
+    if let Some(exception) = downcast_ref::<blaze_repo_fetch::errors::IoException>(e) {
+        // An exception of the repository-fetch side (a credential helper's, for one) keeps
+        // its class.
+        return exception.to_java_string();
+    }
+    if let Some(auth) =
+        downcast_ref::<crate::authandtls::google_credentials::GoogleAuthException>(e)
+    {
+        return format!(
+            "com.google.auth.oauth2.GoogleAuthException: {}",
+            auth.get_message()
+        );
     }
     format!("java.io.IOException: {e}")
 }
@@ -374,8 +405,10 @@ mod tests {
             io::ErrorKind::ConnectionRefused,
             JavaException {
                 class_name: "io.netty.channel.AbstractChannel$AnnotatedConnectException",
-                message: "finishConnect(..) failed: Connection refused: localhost/127.0.0.1:9499"
-                    .to_string(),
+                message: Some(
+                    "finishConnect(..) failed: Connection refused: localhost/127.0.0.1:9499"
+                        .to_string(),
+                ),
             },
         );
         let e: io::Error = RemoteExecutionCapabilitiesException::new(cause).into();
@@ -428,5 +461,26 @@ mod tests {
             blaze_vfs::java_exception_class::vfs_exception_to_string(&close),
             "java.io.IOException: No space left on device"
         );
+    }
+}
+
+#[cfg(test)]
+mod message_tests {
+    use super::*;
+
+    /// Not in the Java tests: `Throwable.toString()` of an exception made without a message is
+    /// its class alone, for both kinds of exception the port carries by class name.
+    #[test]
+    fn blaze_only_exception_without_message_is_its_class_alone() {
+        let e = io::Error::other(JavaException {
+            class_name: "java.io.FileNotFoundException",
+            message: None,
+        });
+        assert_eq!(java_to_string(&e), "java.io.FileNotFoundException");
+        assert_eq!(e.to_string(), "null");
+        let e = crate::authandtls::google_json::runtime_exception_without_message(
+            crate::authandtls::google_json::NULL_POINTER_EXCEPTION,
+        );
+        assert_eq!(java_to_string(&e), "java.lang.NullPointerException");
     }
 }

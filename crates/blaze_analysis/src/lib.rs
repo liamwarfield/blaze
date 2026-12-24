@@ -88,7 +88,7 @@ pub mod toolchains;
 // PORT: skipped, no caller at the pin: Util.getWorkspaceRelativePath, Util.containsHyphen
 // PORT: skipped, no caller at the pin (the overload keyed by an Info provider, line 136): AnalysisUtils.filterByProvider
 // PORT: skipped, private constructors of static-only classes: Util.<init>, AnalysisUtils.<init>
-// PORT: skipped, serialization (remote analysis caching is not ported): DormantDependency.Codec.getEncodedClass, DormantDependency.Codec.serialize, DormantDependency.Codec.deserialize
+// PORT: skipped, serialization (remote analysis caching, out of scope: docs/not-ported.md, row "remote analysis caching", 2026-12-04): DormantDependency.Codec.getEncodedClass, DormantDependency.Codec.serialize, DormantDependency.Codec.deserialize
 // PORT: skipped, test-only: CommandHelper.setMaxCommandLengthForTesting
 // PORT: skipped, no caller at the pin: Allowlist.hasAllowlist
 // PORT: skipped, private constructor of a static-only class: Allowlist.<init>

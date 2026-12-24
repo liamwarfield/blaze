@@ -234,6 +234,10 @@ fn determine_toolchain_implementations(
             key,
             catch_toolchain_exception(&[
                 ToolchainExceptionKind::InvalidToolchainLabel,
+                // Dead at the pin: InvalidConfigurationDuringToolchainResolutionException
+                // (SingleToolchainResolutionFunction.java:290) is constructed nowhere (bare-name
+                // grep: its declaration, its constructor and this catch list,
+                // ToolchainResolutionFunction.java:236); kept as Java's catch list.
                 ToolchainExceptionKind::InvalidConfigurationDuringToolchainResolution,
             ]),
         ) {

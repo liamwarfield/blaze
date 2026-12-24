@@ -330,6 +330,14 @@ pub struct Branch {
     /// The branch threw a `DynamicInterruptedException` (from its `StopConcurrentSpawns` or
     /// `maybeIgnoreFailure`); `ExecException::Interrupted` carries no class.
     dynamic_interrupted: AtomicBool,
+    /// The message of that `DynamicInterruptedException` (`callImpl` logs it).
+    dynamic_interrupted_message: Mutex<Option<String>>,
+    /// The message of an `InterruptedException` the branch's own code threw (the local delay's
+    /// `Thread.sleep`); `None` is Java's null message.
+    interrupted_message: Mutex<Option<&'static str>>,
+    /// `toString()` of the exception the branch's future failed with, kept for the listener's
+    /// debug line (set only with `--debug_spawn_scheduler`).
+    failure_to_string: Mutex<Option<String>>,
     start: Mutex<StartState>,
     start_changed: Condvar,
     /// The branch's place in its executor's queue, set when it is submitted.
@@ -348,6 +356,9 @@ impl Branch {
             other_branch: OnceLock::new(),
             creation_time: Instant::now(),
             dynamic_interrupted: AtomicBool::new(false),
+            dynamic_interrupted_message: Mutex::new(None),
+            interrupted_message: Mutex::new(None),
+            failure_to_string: Mutex::new(None),
             start: Mutex::new(StartState::Waiting),
             start_changed: Condvar::new(),
             ticket: Mutex::new(None),
@@ -491,7 +502,125 @@ impl Branch {
         {
             other.cancel();
         }
-        // PORT: skipped, logging (the listener's debug log of the future's state).
+        if self.options.debug_spawn_scheduler {
+            self.log_future_state(state);
+        }
+    }
+
+    /// The listener's `--debug_spawn_scheduler` lines: the future's state, then what its `get()`
+    /// throws. Java's text names the remote branch for either branch's future.
+    // Java: com/google/devtools/build/lib/dynamic/Branch.java:160 Branch.prepareFuture
+    fn log_future_state(&self, state: FutureState) {
+        blaze_util::server_logger::info(
+            BRANCH_CLASS,
+            LISTENER_METHOD,
+            &format!(
+                "In listener callback, the future of the remote branch is {}",
+                future_state_name(state)
+            ),
+        );
+        // get() first tests (and clears) this thread's interrupt status.
+        // Java: com/google/devtools/build/lib/dynamic/Branch.java:166 Branch.prepareFuture
+        if blaze_shell::thread_interrupt::interrupted() {
+            blaze_util::server_logger::info_with_cause(
+                BRANCH_CLASS,
+                LISTENER_METHOD,
+                "The future of the remote branch failed with an exception.",
+                "java.lang.InterruptedException",
+            );
+            return;
+        }
+        match state {
+            FutureState::Failed => {
+                let cause = self
+                    .failure_to_string
+                    .lock()
+                    .clone()
+                    .expect("a failed future's exception text is kept with the debug option");
+                // Java: com/google/devtools/build/lib/dynamic/Branch.java:166 Branch.prepareFuture
+                blaze_util::server_logger::info_with_cause(
+                    BRANCH_CLASS,
+                    LISTENER_METHOD,
+                    "The future of the remote branch failed with an exception.",
+                    &format!("java.util.concurrent.ExecutionException: {cause}"),
+                );
+            }
+            FutureState::Cancelled => {
+                // PORT: skipped. A cancelled future's get() throws a CancellationException, which
+                // the listener's catch does not take: it escapes the listener, and the future
+                // library's direct-executor runner records it at SEVERE with the listener's and
+                // executor's object identities in the text, which this port cannot reproduce.
+            }
+            FutureState::Success | FutureState::Running => {}
+        }
+    }
+
+    /// The Java exception an [`ExecException`] of this branch stands for: its qualified class
+    /// name, simple class name and `getMessage()`.
+    ///
+    /// PORT: the port folds `LostInputsExecException` and other subclasses into the variant of
+    /// their superclass, whose name is given. `ExecException::Interrupted` is a
+    /// `DynamicInterruptedException` when the branch threw one, else an `InterruptedException`
+    /// whose message is null unless the branch's own `Thread.sleep` threw it.
+    fn java_exception_of(&self, e: &ExecException) -> (&'static str, &'static str, Option<String>) {
+        match e {
+            ExecException::User(u) if u.test_exec_exception => (
+                "com.google.devtools.build.lib.actions.TestExecException",
+                "TestExecException",
+                Some(u.message.clone()),
+            ),
+            ExecException::User(u) => (
+                "com.google.devtools.build.lib.actions.UserExecException",
+                "UserExecException",
+                Some(u.message.clone()),
+            ),
+            ExecException::Environmental(env) => (
+                "com.google.devtools.build.lib.actions.EnvironmentalExecException",
+                "EnvironmentalExecException",
+                Some(env.message.clone()),
+            ),
+            ExecException::Spawn(spawn) => (
+                "com.google.devtools.build.lib.exec.SpawnExecException",
+                "SpawnExecException",
+                Some(spawn.message.clone()),
+            ),
+            ExecException::MissingDep => (
+                "com.google.devtools.build.lib.actions.MissingDepExecException",
+                "MissingDepExecException",
+                Some(e.get_message()),
+            ),
+            ExecException::Interrupted if self.dynamic_interrupted.load(Ordering::SeqCst) => (
+                "com.google.devtools.build.lib.dynamic.DynamicInterruptedException",
+                "DynamicInterruptedException",
+                self.dynamic_interrupted_message.lock().clone(),
+            ),
+            ExecException::Interrupted => (
+                "java.lang.InterruptedException",
+                "InterruptedException",
+                self.interrupted_message.lock().map(str::to_owned),
+            ),
+        }
+    }
+
+    /// `Throwable.toString()` of the exception a finished task's outcome holds; `None` on
+    /// success.
+    fn outcome_to_string(&self, outcome: &BranchOutcome) -> Option<String> {
+        match outcome {
+            BranchOutcome::Success(_) => None,
+            BranchOutcome::Failed(e) => {
+                let (qualified, _, message) = self.java_exception_of(e);
+                Some(java_throwable_to_string(qualified, message.as_deref()))
+            }
+            // PORT: a panic stands for a RuntimeException or Error; the port's panic messages
+            // carry the Java exception's toString() text by convention, so the payload is used as
+            // it is.
+            BranchOutcome::Panicked(payload) => Some(panic_payload_text(payload.as_ref())),
+        }
+    }
+
+    /// The branch's own code threw an `InterruptedException` carrying `message`.
+    pub(crate) fn record_interrupted_message(&self, message: &'static str) {
+        *self.interrupted_message.lock() = Some(message);
     }
 
     /// Runs the branch on the current thread (the thread `DynamicSpawnStrategy::exec` started
@@ -534,21 +663,44 @@ impl Branch {
             Ok(Err(e)) => BranchOutcome::Failed(e),
             Err(payload) => BranchOutcome::Panicked(payload),
         };
+        if self.options.debug_spawn_scheduler {
+            // The future's waiter takes the outcome; the listener's debug line needs its text.
+            *self.failure_to_string.lock() = self.outcome_to_string(&outcome);
+        }
         if self.future.complete(outcome) {
             self.on_future_done();
         }
     }
 
-    /// Moves the stdout and stderr files of `from` to `to`.
-    // Java: com/google/devtools/build/lib/dynamic/Branch.java:196 Branch.moveFileOutErr
+    /// Moves the stdout and stderr files of `from` to `to`. The first error ends the moves; it is
+    /// logged and swallowed.
+    // Java: com/google/devtools/build/lib/dynamic/Branch.java:181 Branch.moveFileOutErr
     fn move_file_out_err(from: &FileOutErr, to: &FileOutErr) {
-        // FileSystemUtils.moveFile: renameTo (the files are in one directory).
-        // Could not move action logs from execution (logged).
-        if from.get_output_path().exists() {
-            let _ = from.get_output_path().rename_to(to.get_output_path());
-        }
-        if from.get_error_path().exists() {
-            let _ = from.get_error_path().rename_to(to.get_error_path());
+        let moved = (|| -> std::io::Result<()> {
+            if from.get_output_path().exists() {
+                blaze_vfs::file_system_utils::move_file(
+                    from.get_output_path(),
+                    to.get_output_path(),
+                )?;
+            }
+            if from.get_error_path().exists() {
+                blaze_vfs::file_system_utils::move_file(
+                    from.get_error_path(),
+                    to.get_error_path(),
+                )?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = moved {
+            // Java: com/google/devtools/build/lib/dynamic/Branch.java:190 Branch.moveFileOutErr
+            blaze_util::server_logger::warning(
+                "com.google.devtools.build.lib.dynamic.Branch",
+                "moveFileOutErr",
+                "Could not move action logs from execution",
+                Some(&blaze_vfs::java_exception_class::vfs_exception_to_string(
+                    &e,
+                )),
+            );
         }
     }
 
@@ -610,7 +762,10 @@ impl Branch {
         if self.other_branch.get().is_none() {
             panic!("java.lang.IllegalStateException: prepareFuture not called");
         }
-        let result = (|| {
+        // Java: com/google/devtools/build/lib/dynamic/LocalBranch.java:188 LocalBranch.callImpl
+        // Java: com/google/devtools/build/lib/dynamic/RemoteBranch.java:154 RemoteBranch.callImpl
+        let _release_done = ReleaseDoneOnDrop(&self.done);
+        let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if self
                 .starting
                 .compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst)
@@ -621,24 +776,97 @@ impl Branch {
                 return Err(ExecException::Interrupted);
             }
             run()
-        })();
+        })) {
+            Ok(result) => result,
+            // A RuntimeException or Error of the strategy: the Throwable catch logs it and
+            // rethrows it.
+            Err(payload) => {
+                // Java: com/google/devtools/build/lib/dynamic/LocalBranch.java:183 LocalBranch.callImpl
+                // Java: com/google/devtools/build/lib/dynamic/RemoteBranch.java:149 RemoteBranch.callImpl
+                if self.options.debug_spawn_scheduler {
+                    let (simple, message) =
+                        panic_simple_name_and_message(&panic_payload_text(payload.as_ref()));
+                    blaze_util::server_logger::info(
+                        self.call_impl_class(),
+                        "callImpl",
+                        &format!(
+                            "{} branch of {} failed with {}: '{}'",
+                            self.branch_word(),
+                            spawn.get_resource_owner().pretty_print(),
+                            simple,
+                            message.as_deref().unwrap_or("null")
+                        ),
+                    );
+                }
+                std::panic::resume_unwind(payload);
+            }
+        };
         if matches!(result, Err(ExecException::Interrupted))
             && self.dynamic_interrupted.load(Ordering::SeqCst)
         {
             // A DynamicInterruptedException: the branch cancels itself.
-            // PORT: skipped, logging ("%s branch of %s self-cancelling with %s: '%s'").
+            // Java: com/google/devtools/build/lib/dynamic/LocalBranch.java:170 LocalBranch.callImpl
+            // Java: com/google/devtools/build/lib/dynamic/RemoteBranch.java:136 RemoteBranch.callImpl
+            if self.options.debug_spawn_scheduler {
+                let message = self.dynamic_interrupted_message.lock().clone();
+                blaze_util::server_logger::info(
+                    self.call_impl_class(),
+                    "callImpl",
+                    &format!(
+                        "{} branch of {} self-cancelling with DynamicInterruptedException: '{}'",
+                        self.branch_word(),
+                        spawn.get_resource_owner().pretty_print(),
+                        message.as_deref().unwrap_or("null")
+                    ),
+                );
+            }
             self.cancel();
+        } else if let Err(e) = &result
+            && self.options.debug_spawn_scheduler
+        {
+            // PORT: an InterruptedException's message is null here, except the local delay's
+            // Thread.sleep (LocalBranch.java:154), which the branch records. One other sleep
+            // under a branch is not yet interruptible in the port: the local runner's retry after
+            // a crash (LocalSpawnRunner.java:238).
+            // Java: com/google/devtools/build/lib/dynamic/LocalBranch.java:183 LocalBranch.callImpl
+            // Java: com/google/devtools/build/lib/dynamic/RemoteBranch.java:149 RemoteBranch.callImpl
+            let (_, simple, message) = self.java_exception_of(e);
+            blaze_util::server_logger::info(
+                self.call_impl_class(),
+                "callImpl",
+                &format!(
+                    "{} branch of {} failed with {}: '{}'",
+                    self.branch_word(),
+                    spawn.get_resource_owner().pretty_print(),
+                    simple,
+                    message.as_deref().unwrap_or("null")
+                ),
+            );
         }
-        // PORT: skipped, logging ("%s branch of %s failed with %s: '%s'").
-        let _ = spawn;
-        self.done.release();
         result
+    }
+
+    /// The class whose `callImpl` this branch runs (the server log's source class).
+    fn call_impl_class(&self) -> &'static str {
+        match self.mode {
+            DynamicMode::Local => "com.google.devtools.build.lib.dynamic.LocalBranch",
+            DynamicMode::Remote => "com.google.devtools.build.lib.dynamic.RemoteBranch",
+        }
+    }
+
+    /// The first word of `callImpl`'s debug lines.
+    fn branch_word(&self) -> &'static str {
+        match self.mode {
+            DynamicMode::Local => "Local",
+            DynamicMode::Remote => "Remote",
+        }
     }
 
     /// `throw new DynamicInterruptedException(message)`.
     // Java: com/google/devtools/build/lib/dynamic/DynamicInterruptedException.java:19 DynamicInterruptedException.<init>
-    pub(crate) fn dynamic_interrupted_exception(&self, _message: String) -> ExecException {
-        // The message is only logged (debug); ExecException::Interrupted carries none.
+    pub(crate) fn dynamic_interrupted_exception(&self, message: String) -> ExecException {
+        // ExecException::Interrupted carries no message; the branch keeps it for the debug lines.
+        *self.dynamic_interrupted_message.lock() = Some(message);
         self.dynamic_interrupted.store(true, Ordering::SeqCst);
         ExecException::Interrupted
     }
@@ -796,7 +1024,8 @@ fn run_spawn_locally(
     {
         if strategy.can_exec(spawn, action_execution_context) {
             let sandboxed = dynamic_spawn_strategy::as_sandboxed(&*strategy);
-            // PORT: skipped, logging (a strategy returning null).
+            // Java warns here when the strategy returns null (LocalBranch.java:128); a strategy
+            // here returns its results or an error, never null, so that warning has no case.
             return sandboxed.exec_with_stop_concurrent_spawns(
                 spawn,
                 action_execution_context,
@@ -853,6 +1082,95 @@ pub(crate) fn debug_info(context: &dyn ActionExecutionContext, message: String) 
     context.get_event_handler().handle(&Event::info(message));
 }
 
+/// The message of the `InterruptedException` that `Thread.sleep` throws. Measured on the oracle's
+/// embedded JDK (Zulu 25.0.2+10-LTS, 2026-12-23, work/exec-6/jdk-sleep-probe/SleepProbe.java):
+/// the same text whether the interrupt came before or during the sleep.
+pub(crate) const SLEEP_INTERRUPTED_MESSAGE: &str = "sleep interrupted";
+
+/// The source class of Branch's server-log lines.
+const BRANCH_CLASS: &str = "com.google.devtools.build.lib.dynamic.Branch";
+
+/// The method name of the listener lambda in `prepareFuture`, as the oracle's server jar names
+/// it.
+const LISTENER_METHOD: &str = "lambda$prepareFuture$0";
+
+/// `Future.State.name()`.
+fn future_state_name(state: FutureState) -> &'static str {
+    match state {
+        FutureState::Running => "RUNNING",
+        FutureState::Success => "SUCCESS",
+        FutureState::Failed => "FAILED",
+        FutureState::Cancelled => "CANCELLED",
+    }
+}
+
+/// `Throwable.toString()`: the class name, then `": "` and the message when there is one.
+fn java_throwable_to_string(qualified_name: &str, message: Option<&str>) -> String {
+    match message {
+        Some(message) => format!("{qualified_name}: {message}"),
+        None => qualified_name.to_owned(),
+    }
+}
+
+/// The text of a panic's payload.
+pub(crate) fn panic_payload_text(payload: &(dyn Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_owned()
+    } else {
+        String::new()
+    }
+}
+
+/// Releases a branch's `done` semaphore when dropped, on return and on unwind alike: the `finally`
+/// of `callImpl`.
+struct ReleaseDoneOnDrop<'a>(&'a InterruptibleSemaphore);
+
+impl Drop for ReleaseDoneOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+/// `getClass().getSimpleName()` and `getMessage()` of the exception a panic stands for. The port's
+/// panic texts carry the Java exception's `toString()`: "<qualified class>: <message>", or the
+/// class alone when the message is null. A text that names no Java class (a panic of the port's
+/// own, such as `unported!`) has no Java exception behind it; it is given as "panic" with the whole
+/// text as the message, as blaze_runtime's bug report does (bugreport.rs:816-826).
+pub(crate) fn panic_simple_name_and_message(text: &str) -> (String, Option<String>) {
+    let (class, message) = match text.split_once(": ") {
+        Some((class, message)) => (class, Some(message)),
+        None => (text, None),
+    };
+    if names_java_class(class) {
+        let simple = class.rsplit(['.', '$']).next().unwrap_or(class);
+        (simple.to_owned(), message.map(str::to_owned))
+    } else {
+        ("panic".to_owned(), Some(text.to_owned()))
+    }
+}
+
+/// Whether `name` is a fully qualified Java class name: lower-case package parts, then a simple
+/// name that starts upper-case (`$` joins a nested class).
+fn names_java_class(name: &str) -> bool {
+    let Some((package, simple)) = name.rsplit_once('.') else {
+        return false;
+    };
+    !package.is_empty()
+        && package.split('.').all(|p| {
+            p.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+                && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+        && simple
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_uppercase())
+        && simple
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+}
+
 /// `Thread.sleep(duration)`: `Err` (an `InterruptedException`, the status cleared) when the
 /// thread is interrupted.
 pub(crate) fn interruptible_sleep(duration: Duration) -> Result<(), ()> {
@@ -866,6 +1184,87 @@ pub(crate) fn interruptible_sleep(duration: Duration) -> Result<(), ()> {
             return Ok(());
         }
         std::thread::sleep((deadline - now).min(INTERRUPT_POLL));
+    }
+}
+
+#[cfg(test)]
+mod debug_line_tests {
+    use super::*;
+
+    #[test]
+    fn blaze_only_panic_text_gives_simple_name_and_message() {
+        assert_eq!(
+            panic_simple_name_and_message(
+                "java.lang.IllegalArgumentException: Local spawn execution exception"
+            ),
+            (
+                "IllegalArgumentException".to_owned(),
+                Some("Local spawn execution exception".to_owned())
+            )
+        );
+        assert_eq!(
+            panic_simple_name_and_message("java.lang.IllegalStateException"),
+            ("IllegalStateException".to_owned(), None)
+        );
+        assert_eq!(
+            panic_simple_name_and_message("com.google.devtools.build.lib.Outer$Inner: m"),
+            ("Inner".to_owned(), Some("m".to_owned()))
+        );
+        assert_eq!(
+            panic_simple_name_and_message("blaze: not ported yet: X.y"),
+            (
+                "panic".to_owned(),
+                Some("blaze: not ported yet: X.y".to_owned())
+            )
+        );
+    }
+
+    #[test]
+    fn blaze_only_exception_text_follows_java_to_string() {
+        assert_eq!(
+            java_throwable_to_string("java.lang.InterruptedException", None),
+            "java.lang.InterruptedException"
+        );
+        assert_eq!(
+            java_throwable_to_string(
+                "java.lang.InterruptedException",
+                Some(SLEEP_INTERRUPTED_MESSAGE)
+            ),
+            "java.lang.InterruptedException: sleep interrupted"
+        );
+        let branch = Branch::new(
+            DynamicMode::Local,
+            Arc::new(DynamicExecutionOptions::default()),
+        );
+        assert_eq!(
+            branch.outcome_to_string(&BranchOutcome::Failed(ExecException::MissingDep)),
+            Some(
+                "com.google.devtools.build.lib.actions.MissingDepExecException: \
+                 Missing skyframe dependency"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            branch.outcome_to_string(&BranchOutcome::Failed(ExecException::Interrupted)),
+            Some("java.lang.InterruptedException".to_owned())
+        );
+        branch.record_interrupted_message(SLEEP_INTERRUPTED_MESSAGE);
+        assert_eq!(
+            branch.outcome_to_string(&BranchOutcome::Failed(ExecException::Interrupted)),
+            Some("java.lang.InterruptedException: sleep interrupted".to_owned())
+        );
+        let _ = branch.dynamic_interrupted_exception("stopped".to_owned());
+        assert_eq!(
+            branch.outcome_to_string(&BranchOutcome::Failed(ExecException::Interrupted)),
+            Some(
+                "com.google.devtools.build.lib.dynamic.DynamicInterruptedException: stopped"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            branch.outcome_to_string(&BranchOutcome::Success(Vec::new())),
+            None
+        );
     }
 }
 

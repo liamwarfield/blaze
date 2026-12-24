@@ -1,5 +1,6 @@
 //! The parsing half of `bazel/bzlmod/modcommand/ExtensionArg.java` (what `ModOptions` needs).
-//! `ExtensionArg.resolveToExtensionId` needs the bzlmod dependency graph and is not ported here.
+//! `ExtensionArg.resolveToExtensionId` needs the bzlmod dependency graph; it is in blaze_bzlmod
+//! `modcommand/extension_arg.rs`.
 
 use blaze_options::{
     CommaSeparatedNonEmptyOptionListConverter, ConversionContext, Converter, OptionScalar,

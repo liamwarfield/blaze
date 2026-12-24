@@ -18,7 +18,7 @@ use blaze_optdefs::misc::auth_and_tls_options::CredentialHelperOptionConverter;
 use blaze_remote::authandtls::Credentials;
 use blaze_remote::authandtls::google_auth_utils::{
     http_cache_tls_config, is_tls_enabled, new_channel, new_credential_helper_provider,
-    new_credentials_from_netrc,
+    new_credentials_from_netrc, new_google_credentials_from_file,
 };
 use blaze_repo_fetch::authandtls::credentialhelper::{
     CommandLinePathFactory, CredentialHelperEnvironment, CredentialHelperProvider,
@@ -658,4 +658,59 @@ fn blaze_only_scratch_refuses_a_path_outside_the_test_root() {
     let f = Fixture::new();
     let escaped = format!("{}/../escaped.txt", f.root);
     f.check_under_root(&Path::create_from_str(&escaped, &f.file_system));
+}
+
+/// Not in the Java tests: a GDCH service account whose key is not an RSA key fails to init the
+/// credentials. The text is that of the oracle's record
+/// `~/.cache/blaze/work/remote-9/transport-probe-oracle-1223.out` (case `gdch`, made with an EC
+/// key: "ERROR: Failed to init auth credentials: Unexpected exception reading PKCS#8 data"). The
+/// key is the made-up P-256 key of the certificate fixtures.
+#[test]
+fn blaze_only_gdch_key_not_rsa_fails_to_init_the_credentials() {
+    let key = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/data/jdk_cert_fixtures/keys/p256_ee.key"
+    ))
+    .unwrap();
+    let json = serde_json::json!({
+        "type": "gdch_service_account",
+        "format_version": "1",
+        "project": "p",
+        "private_key_id": "k",
+        "private_key": key,
+        "name": "n",
+        "token_uri": "http://127.0.0.1:1/token",
+    });
+    let error = new_google_credentials_from_file(Some(json.to_string().as_bytes()), &[])
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.to_string(),
+        "Failed to init auth credentials: Unexpected exception reading PKCS#8 data"
+    );
+}
+
+/// Not in the Java tests: an external account file without "audience" fails to init the
+/// credentials with the message of the library's `NullPointerException`, which has none: Bazel
+/// concatenates it as "null". The text is line 3 of the oracle's record
+/// `~/.cache/blaze/work/remote-9/gauth-probe-oracle-1223-noaud.out` (sha256
+/// a14a75a0d59df409e674094fcac83149e70f3bcc79660e6022a51f988d73fb32; scripts/remote/gauth-probe
+/// case `external-noaud`, whose key file this one follows). The token URL, a closed port on
+/// 127.0.0.1, is not reached.
+#[test]
+fn blaze_only_external_account_without_audience_fails_to_init_the_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let subject_token = dir.path().join("subject-token.txt");
+    std::fs::write(&subject_token, "probe-subject-token\n").unwrap();
+    let json = serde_json::json!({
+        "type": "external_account",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+        "token_url": "https://127.0.0.1:1/v1/token",
+        "credential_source": {"file": subject_token.to_str().unwrap()},
+        "quota_project_id": "ext-quota",
+    });
+    let error = new_google_credentials_from_file(Some(json.to_string().as_bytes()), &[])
+        .err()
+        .unwrap();
+    assert_eq!(error.to_string(), "Failed to init auth credentials: null");
 }

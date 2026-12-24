@@ -11,8 +11,9 @@
 //! event is present. Nothing of analysis is exercised. The Starlark sources and the expected texts
 //! are Java's; `/workspace` is the scratch workspace (`workspace_path`).
 //!
-//! The rest of StarlarkDefinedAspectsTest needs analysis (`update(...)` results, providers,
-//! actions) and is not ported here.
+//! The rest of StarlarkDefinedAspectsTest needs analysis and is in blaze_sky_top
+//! `src/tests/starlark_defined_aspects_test_{1,2,3}.rs`, which mark all 182 of its tests (the
+//! 21 here among them).
 
 use crate::tests::package_loading_test_case::{PackageLoadingTestCase, assert_contains_event};
 

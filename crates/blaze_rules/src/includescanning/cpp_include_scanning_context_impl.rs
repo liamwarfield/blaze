@@ -274,6 +274,11 @@ impl CppIncludeScanningContextImpl {
                     // Skip include files found in absolute include directories.
                     continue;
                 }
+                // PORT: when two or more headers qualify, "illegal absolute path to include
+                // file" names the first in the order of `includes`, which here is the order the
+                // scan added them in. Java names the first in ConcurrentHashMap order of
+                // Artifact.hashCode (CppIncludeScanningContextImpl.java:68, :174-216;
+                // Artifact.java:701), so the port's choice is a different one.
                 return Err(ExecException::User(UserExecException::new(
                     create_failure_detail(
                         &format!(

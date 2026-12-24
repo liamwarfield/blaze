@@ -7,8 +7,9 @@
 
 mod common;
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::Arc;
+
+use parking_lot::Mutex;
 
 use blaze_analysis::providers::output_group_info::{
     OutputGroupInfo, ValidationMode, default_groups,
@@ -140,7 +141,7 @@ fn get_output(
         .unwrap_or_else(|e| panic!("QuerySyntaxException: {}", e.get_message()));
 
     let options = CqueryOptions::default();
-    let output: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(Vec::new()));
+    let output: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
     let reporter = t.helper.t.event_handler();
     // Based on BuildRequest#getTopLevelArtifactContext.
     let output_groups: Vec<String> = OutputGroupInfo::determine_output_groups(
@@ -170,7 +171,7 @@ fn get_output(
         env.evaluate_query(&expression, &callback)
             .unwrap_or_else(|e| panic!("evaluateQuery threw: {e:?}"));
     }
-    let text = String::from_utf8(output.borrow().clone()).expect("UTF-8 output");
+    let text = String::from_utf8(output.lock().clone()).expect("UTF-8 output");
     text.split('\n')
         .filter(|line| !line.is_empty())
         .map(str::to_owned)

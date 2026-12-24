@@ -49,6 +49,55 @@ pub enum PackageLoadingCode {
     BadIgnoredDirectories = 33,
 }
 
+impl PackageLoadingCode {
+    /// The value with this number of the proto enum, or `None` for a number that is no value of
+    /// it (Java's generated `FailureDetails.PackageLoading.Code.forNumber`,
+    /// src/main/protobuf/failure_details.proto).
+    ///
+    /// PORT: Java's `DetailedExitCode` passes the `FailureDetail` proto on; the reduced
+    /// [`DetailedExitCode`] here keeps a `PackageLoadingCode`, so a code held as a blaze_util
+    /// `FailureDetail` is turned back into it through this.
+    pub fn from_number(number: i32) -> Option<PackageLoadingCode> {
+        use PackageLoadingCode::*;
+        Some(match number {
+            0 => PackageLoadingUnknown,
+            1 => WorkspaceFileError,
+            2 => MaxComputationStepsExceeded,
+            3 => BuildFileMissing,
+            4 => RepositoryMissing,
+            5 => PersistentInconsistentFilesystemError,
+            6 => TransientInconsistentFilesystemError,
+            7 => InvalidName,
+            9 => EvalGlobsSymlinkError,
+            10 => ImportStarlarkFileError,
+            11 => PackageMissing,
+            12 => TargetMissing,
+            13 => NoSuchThing,
+            14 => GlobIoException,
+            15 => DuplicateLabel,
+            16 => InvalidPackageSpecification,
+            17 => SyntaxError,
+            18 => EnvironmentInDifferentPackage,
+            19 => DefaultEnvironmentUndeclared,
+            20 => EnvironmentInMultipleGroups,
+            21 => EnvironmentDoesNotExist,
+            22 => EnvironmentInvalid,
+            23 => EnvironmentNotInGroup,
+            24 => PackageNameInvalid,
+            25 => StarlarkEvalError,
+            26 => LicenseParseFailure,
+            27 => DistributionsParseFailure,
+            28 => LabelCrossesPackageBoundary,
+            29 => BuiltinsInjectionFailure,
+            30 => SymlinkCycleOrInfiniteExpansion,
+            31 => OtherIoException,
+            32 => BadRepoFile,
+            33 => BadIgnoredDirectories,
+            _ => return None,
+        })
+    }
+}
+
 /// The category-specific code of a failure detail.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum FailureCode {
@@ -100,6 +149,71 @@ impl DetailedExitCode {
                 self.code
             )
         })
+    }
+
+    /// The reduced form of a lib/util `DetailedExitCode`: the message of its `FailureDetail`, a
+    /// `PackageLoading` code as [`FailureCode::PackageLoading`] and any other category and code by
+    /// name as [`FailureCode::Other`] (`<Category>.<CODE>`). The inverse of [`Self::to_util`].
+    ///
+    /// PORT: no Java counterpart: Java passes the `DetailedExitCode` on whole. The reduced form
+    /// keeps a message and a category code only, so this panics where Java's object holds more:
+    /// - no `FailureDetail` (`DetailedExitCode.success()`), or a `FailureDetail` without a
+    ///   category;
+    /// - a category field besides `code` set (`Spawn.catastrophic`, `Spawn.spawn_exit_code`,
+    ///   `Crash.causes`, `Crash.oom_cause_category`, `IncludeScanning.package_loading_code`).
+    ///   This is a limit of the reduced form, not Java behaviour. The caller, the
+    ///   `TargetParsingException` cause of blaze_sky_analysis dependency_resolver.rs
+    ///   `toolchain_exception_detailed_exit_code`, passes `TargetPatterns` or `PackageLoading`
+    ///   codes and never such a field; a caller that could must extend the reduced form first;
+    /// - a code number that is no value of its category's `Code` enum. This arm is a guard, not
+    ///   an error of valid input: blaze_util `DetailedExitCode::of` panics on such a number (it
+    ///   has no metadata), so only `DetailedExitCode::of_exit_code` of a hand-built
+    ///   `FailureDetail` can carry one.
+    pub fn from_util(detailed_exit_code: &blaze_util::DetailedExitCode) -> DetailedExitCode {
+        use blaze_protos::failure_details::failure_detail::Category;
+        let failure_detail = detailed_exit_code
+            .get_failure_detail()
+            .unwrap_or_else(|| panic!("DetailedExitCode::from_util: no FailureDetail (a success)"));
+        let category = failure_detail.category.as_ref().unwrap_or_else(|| {
+            panic!(
+                "DetailedExitCode::from_util: a FailureDetail without a category: {:?}",
+                failure_detail
+            )
+        });
+        let (category_name, code_name) =
+            blaze_util::DetailedExitCode::category_and_code_names(category);
+        let other_field = match category {
+            Category::Spawn(s) if s.catastrophic => Some("catastrophic"),
+            Category::Spawn(s) if s.spawn_exit_code != 0 => Some("spawn_exit_code"),
+            Category::Crash(c) if !c.causes.is_empty() => Some("causes"),
+            Category::Crash(c) if c.oom_cause_category != 0 => Some("oom_cause_category"),
+            Category::IncludeScanning(i) if i.package_loading_code != 0 => {
+                Some("package_loading_code")
+            }
+            _ => None,
+        };
+        if let Some(field) = other_field {
+            panic!(
+                "DetailedExitCode::from_util: {category_name}.{field} is set, which the reduced \
+                 form does not keep: {failure_detail:?}"
+            );
+        }
+        let code = match category {
+            Category::PackageLoading(p) => {
+                PackageLoadingCode::from_number(p.code).map(FailureCode::PackageLoading)
+            }
+            _ => code_name.map(|code| FailureCode::Other(format!("{category_name}.{code}"))),
+        }
+        .unwrap_or_else(|| {
+            panic!(
+                "DetailedExitCode::from_util: the code of {category:?} is no value of \
+                 {category_name}.Code"
+            )
+        });
+        DetailedExitCode {
+            message: failure_detail.message.clone(),
+            code,
+        }
     }
 }
 
@@ -551,5 +665,203 @@ impl NoSuchThingException {
                 DetailedExitCode::package_loading(message.clone(), PackageLoadingCode::NoSuchThing)
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DetailedExitCode, FailureCode, PackageLoadingCode};
+    use blaze_protos::failure_details as fd;
+    use blaze_protos::failure_details::failure_detail::Category;
+
+    /// The proto's `SCREAMING_SNAKE` value name in the enum's `CamelCase`.
+    fn camel(proto_name: &str) -> String {
+        proto_name
+            .split('_')
+            .map(|part| {
+                let lower = part.to_ascii_lowercase();
+                let mut chars = lower.chars();
+                match chars.next() {
+                    Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+                    None => String::new(),
+                }
+            })
+            .collect()
+    }
+
+    // PORT: Blaze-only: checks the port's PackageLoadingCode against every value of the proto
+    // enum it stands for (failure_details.proto PackageLoading.Code), read from the descriptor
+    // pool, so a value the enum lacks or names differently fails here.
+    #[test]
+    fn blaze_only_package_loading_code_from_number_agrees_with_failure_details_proto() {
+        let code = blaze_protos::descriptors::pool()
+            .find_enum_type_by_name("failure_details.PackageLoading.Code")
+            .expect("failure_details.PackageLoading.Code in the descriptor pool");
+        assert!(!code.values.is_empty());
+        for value in &code.values {
+            let c = PackageLoadingCode::from_number(value.number).unwrap_or_else(|| {
+                panic!(
+                    "no PackageLoadingCode for {} = {}",
+                    value.name, value.number
+                )
+            });
+            assert_eq!(c as i32, value.number, "{}", value.name);
+            assert_eq!(format!("{c:?}"), camel(&value.name), "{}", value.name);
+        }
+        for number in -1..=64 {
+            if code.values.iter().all(|v| v.number != number) {
+                assert_eq!(PackageLoadingCode::from_number(number), None, "{number}");
+            }
+        }
+    }
+
+    // PORT: Blaze-only: every category of failure_details.FailureDetail and every value of its
+    // Code enum, read from the descriptor pool, survives lib/util DetailedExitCode -> from_util
+    // -> to_util unchanged, with a PackageLoading code as FailureCode::PackageLoading.
+    #[test]
+    fn blaze_only_from_util_round_trips_every_category_and_code() {
+        let pool = blaze_protos::descriptors::pool();
+        let failure_detail = pool
+            .find_message_type_by_name("failure_details.FailureDetail")
+            .expect("failure_details.FailureDetail in the descriptor pool");
+        let mut categories = 0;
+        let mut package_loading_codes = 0;
+        for field in &failure_detail.fields {
+            if field.get_real_containing_oneof().map(|o| o.name.as_str()) != Some("category") {
+                continue;
+            }
+            categories += 1;
+            let category = field.get_message_type();
+            let code = pool
+                .find_enum_type_by_name(&format!("{}.Code", category.full_name))
+                .unwrap_or_else(|| panic!("{}.Code in the descriptor pool", category.full_name));
+            assert!(!code.values.is_empty(), "{}", category.full_name);
+            for value in &code.values {
+                let util = blaze_util::DetailedExitCode::of_category_value(
+                    "a message",
+                    &category.name,
+                    value.number,
+                )
+                .unwrap_or_else(|| panic!("{}.{}", category.name, value.name));
+                let reduced = DetailedExitCode::from_util(&util);
+                assert_eq!(reduced.message, "a message");
+                if category.name == "PackageLoading" {
+                    package_loading_codes += 1;
+                    match reduced.code {
+                        FailureCode::PackageLoading(c) => {
+                            assert_eq!(c as i32, value.number, "{}", value.name)
+                        }
+                        ref other => panic!("{}: {other:?}", value.name),
+                    }
+                } else {
+                    assert_eq!(
+                        reduced.code,
+                        FailureCode::Other(format!("{}.{}", category.name, value.name))
+                    );
+                }
+                assert_eq!(reduced.to_util(), util, "{}.{}", category.name, value.name);
+            }
+        }
+        assert!(categories > 0);
+        assert!(package_loading_codes > 0);
+    }
+
+    /// Runs `f`, which must panic with a message that contains `expected`.
+    fn assert_panics_with(expected: &str, f: impl FnOnce()) {
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+            .expect_err("from_util did not panic");
+        let message = payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_default();
+        assert!(
+            message.contains(expected),
+            "{expected:?} not in {message:?}"
+        );
+    }
+
+    fn util_of(category: Option<Category>) -> blaze_util::DetailedExitCode {
+        blaze_util::DetailedExitCode::of_exit_code(
+            blaze_util::ExitCode::BUILD_FAILURE,
+            fd::FailureDetail {
+                message: "a message".to_owned(),
+                category,
+            },
+        )
+    }
+
+    // PORT: Blaze-only: what the reduced form cannot hold panics (from_util's doc): a success, a
+    // FailureDetail without a category, and each category field besides `code`.
+    #[test]
+    fn blaze_only_from_util_panics_on_what_the_reduced_form_does_not_keep() {
+        assert_panics_with("no FailureDetail (a success)", || {
+            DetailedExitCode::from_util(&blaze_util::DetailedExitCode::success());
+        });
+        assert_panics_with("a FailureDetail without a category", || {
+            DetailedExitCode::from_util(&util_of(None));
+        });
+        let cases = [
+            (
+                "Spawn.catastrophic is set",
+                Category::Spawn(fd::Spawn {
+                    catastrophic: true,
+                    ..Default::default()
+                }),
+            ),
+            (
+                "Spawn.spawn_exit_code is set",
+                Category::Spawn(fd::Spawn {
+                    spawn_exit_code: 1,
+                    ..Default::default()
+                }),
+            ),
+            (
+                "Crash.causes is set",
+                Category::Crash(fd::Crash {
+                    causes: vec![fd::Throwable::default()],
+                    ..Default::default()
+                }),
+            ),
+            (
+                "Crash.oom_cause_category is set",
+                Category::Crash(fd::Crash {
+                    oom_cause_category: 1,
+                    ..Default::default()
+                }),
+            ),
+            (
+                "IncludeScanning.package_loading_code is set",
+                Category::IncludeScanning(fd::IncludeScanning {
+                    package_loading_code: 1,
+                    ..Default::default()
+                }),
+            ),
+        ];
+        for (expected, category) in cases {
+            assert_panics_with(expected, || {
+                DetailedExitCode::from_util(&util_of(Some(category)));
+            });
+        }
+    }
+
+    // PORT: Blaze-only: the guard of a code number that is no value of its Code enum, reachable
+    // only through of_exit_code of a hand-built FailureDetail (8 is a gap of PackageLoading.Code).
+    #[test]
+    fn blaze_only_from_util_guards_a_code_that_is_no_value_of_its_enum() {
+        assert_panics_with("is no value of PackageLoading.Code", || {
+            DetailedExitCode::from_util(&util_of(Some(Category::PackageLoading(
+                fd::PackageLoading {
+                    code: 8,
+                    ..Default::default()
+                },
+            ))));
+        });
+        assert_panics_with("is no value of Query.Code", || {
+            DetailedExitCode::from_util(&util_of(Some(Category::Query(fd::Query {
+                code: 1_000_000,
+                ..Default::default()
+            }))));
+        });
     }
 }

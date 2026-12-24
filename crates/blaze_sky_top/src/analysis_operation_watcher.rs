@@ -10,7 +10,8 @@ use parking_lot::Mutex;
 
 /// A callback to be called when all the expected keys have been analyzed.
 // Java: com/google/devtools/build/lib/analysis/AnalysisOperationWatcher.java:100 AnalysisOperationWatcher.AnalysisOperationWatcherFinisher
-pub type AnalysisOperationWatcherFinisher = Box<dyn FnOnce() + Send>;
+pub type AnalysisOperationWatcherFinisher =
+    Box<dyn FnOnce() -> Result<(), blaze_skyframe::Interrupted> + Send>;
 
 /// A callback to signal that the delayed execution tasks can now go ahead.
 // Java: com/google/devtools/build/lib/analysis/AnalysisOperationWatcher.java:106 AnalysisOperationWatcher.ExecutionGoAheadCallback
@@ -79,7 +80,12 @@ impl AnalysisOperationWatcher {
         };
 
         if now_empty && let Some(finisher) = self.finisher.lock().take() {
-            finisher();
+            // Java: com/google/devtools/build/lib/analysis/AnalysisOperationWatcher.java:85 AnalysisOperationWatcher.handleTopLevelEntityAnalysisConcluded
+            if finisher().is_err() {
+                // Subscribers in general shouldn't throw exceptions. We therefore try to preserve
+                // the interrupted status here.
+                blaze_shell::thread_interrupt::interrupt_current();
+            }
         }
     }
 }
@@ -132,6 +138,10 @@ mod tests {
         )
     }
 
+    fn failing_finisher() -> AnalysisOperationWatcherFinisher {
+        Box::new(|| Err(blaze_skyframe::Interrupted))
+    }
+
     fn concluded(key: &BuildDriverKey) -> Arc<dyn Postable> {
         Arc::new(TopLevelEntityAnalysisConcludedEvent {
             analyzed_top_level_key: key.clone(),
@@ -154,6 +164,7 @@ mod tests {
                 /* lower_threshold_to_signal_for_execution= */ 0.0,
                 Box::new(move || {
                     finished.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
                 }),
                 Box::new(move || {
                     go_ahead.fetch_add(1, Ordering::SeqCst);
@@ -186,7 +197,7 @@ mod tests {
                 Arc::new(StoredEventHandler::new()),
                 // 3 keys at 100%.
                 3.0,
-                Box::new(|| {}),
+                Box::new(|| Ok(())),
                 Box::new(move || {
                     go_ahead.fetch_add(1, Ordering::SeqCst);
                 }),
@@ -196,5 +207,22 @@ mod tests {
         assert_eq!(go_ahead.load(Ordering::SeqCst), 1);
         watcher.post(concluded(&keys[1]));
         assert_eq!(go_ahead.load(Ordering::SeqCst), 1);
+    }
+
+    /// An interrupted finisher (Java's `InterruptedException` out of `analysisFinishedCallback`)
+    /// leaves the interrupt set on the posting thread.
+    // Java: com/google/devtools/build/lib/analysis/AnalysisOperationWatcher.java:85 AnalysisOperationWatcher.handleTopLevelEntityAnalysisConcluded
+    #[test]
+    fn blaze_only_an_interrupted_finisher_keeps_the_interrupt() {
+        let a = key("//p:a");
+        let watcher = AnalysisOperationWatcher::create_and_register_with_event_bus(
+            [a.clone()].into_iter().collect(),
+            Arc::new(StoredEventHandler::new()),
+            /* lower_threshold_to_signal_for_execution= */ 0.0,
+            failing_finisher(),
+            Box::new(|| {}),
+        );
+        watcher.post(concluded(&a));
+        assert!(blaze_shell::thread_interrupt::interrupted());
     }
 }

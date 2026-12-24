@@ -738,6 +738,7 @@ dependencies = [
  "blaze_events",
  "blaze_optdefs",
  "blaze_packages",
+ "blaze_protos",
  "blaze_query_engine",
  "blaze_shell",
  "blaze_sky_top",
@@ -775,7 +776,6 @@ dependencies = [
 name = "blaze_query"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "base64",
  "blaze_cmdline",
  "blaze_events",
@@ -783,7 +783,6 @@ dependencies = [
  "blaze_options",
  "blaze_packages",
  "blaze_protos",
- "blaze_query",
  "blaze_query_engine",
  "blaze_sky_loading",
  "blaze_skyframe",
@@ -794,7 +793,6 @@ dependencies = [
  "indexmap",
  "num-bigint",
  "parking_lot",
- "serde_json",
  "starlark",
  "thiserror",
 ]

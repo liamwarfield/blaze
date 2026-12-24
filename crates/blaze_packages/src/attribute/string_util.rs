@@ -1,6 +1,7 @@
 //! Ports of the string helpers attribute and rule-class code needs: `lib/util/StringUtil`
 //! (`joinEnglishList`) and `net/starlark/java/spelling/SpellChecker` (`didYouMean`).
 // PORT: move to blaze_util / blaze_starlark when shared more widely.
+// PORT: skipped (dead-at-pin): no caller at the pin: StringUtil.ordinal
 
 /// Java `StringUtil.joinEnglishList(choices, lastSeparator, quote, oxfordComma)`.
 // Java: com/google/devtools/build/lib/util/StringUtil.java:54 StringUtil.joinEnglishList

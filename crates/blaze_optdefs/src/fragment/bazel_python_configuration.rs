@@ -1,4 +1,4 @@
-//! The options of `bazel/rules/python/BazelPythonConfiguration.java` (`BazelPythonConfiguration.Options`). The fragment itself is not ported here.
+//! The options of `bazel/rules/python/BazelPythonConfiguration.java` (`BazelPythonConfiguration.Options`). The fragment is in blaze_build_config `fragments/bazel_python_configuration.rs`.
 
 use blaze_options::options;
 

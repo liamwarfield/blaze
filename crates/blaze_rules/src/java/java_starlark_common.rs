@@ -88,7 +88,8 @@ impl<'v> StarlarkValue<'v> for JavaStarlarkCommon {
             // Java: the default methods of JavaCommonApi throw UnsupportedOperationException
             // (they exist solely for documentation).
             "JavaToolchainInfo" | "JavaRuntimeInfo" | "BootClassPathInfo" => {
-                panic!("UnsupportedOperationException: java_common.{attribute}")
+                // Which of the three getters it was is in `attribute`.
+                panic!("UnsupportedOperationException")
             }
             _ => None,
         }
@@ -527,8 +528,8 @@ fn java_common_methods(builder: &mut MethodsBuilder) {
         #[starlark(require = pos)] providers: Value<'v>,
     ) -> anyhow::Result<NoneType> {
         let _ = (this, providers);
-        // Java: default method; throws UnsupportedOperationException.
-        panic!("UnsupportedOperationException: java_common.merge")
+        // The documentation-only default of JavaCommonApi.mergeJavaProviders (java_common.merge).
+        panic!("UnsupportedOperationException")
     }
 
     // Java: com/google/devtools/build/lib/starlarkbuildapi/java/JavaCommonApi.java:109 JavaCommonApi.packSources
@@ -548,7 +549,8 @@ fn java_common_methods(builder: &mut MethodsBuilder) {
             source_jars,
             java_toolchain,
         );
-        panic!("UnsupportedOperationException: java_common.pack_sources")
+        // The documentation-only default of JavaCommonApi.packSources (java_common.pack_sources).
+        panic!("UnsupportedOperationException")
     }
 
     // Java: com/google/devtools/build/lib/starlarkbuildapi/java/JavaCommonApi.java:150 JavaCommonApi.stampJar
@@ -560,7 +562,8 @@ fn java_common_methods(builder: &mut MethodsBuilder) {
         #[starlark(require = named)] java_toolchain: Value<'v>,
     ) -> anyhow::Result<NoneType> {
         let _ = (this, actions, jar, target_label, java_toolchain);
-        panic!("UnsupportedOperationException: java_common.stamp_jar")
+        // The documentation-only default of JavaCommonApi.stampJar (java_common.stamp_jar).
+        panic!("UnsupportedOperationException")
     }
 
     // Java: com/google/devtools/build/lib/starlarkbuildapi/java/JavaCommonApi.java:186 JavaCommonApi.runIjar
@@ -572,7 +575,8 @@ fn java_common_methods(builder: &mut MethodsBuilder) {
         #[starlark(require = named)] java_toolchain: Value<'v>,
     ) -> anyhow::Result<NoneType> {
         let _ = (this, actions, jar, target_label, java_toolchain);
-        panic!("UnsupportedOperationException: java_common.run_ijar")
+        // The documentation-only default of JavaCommonApi.runIjar (java_common.run_ijar).
+        panic!("UnsupportedOperationException")
     }
 
     // Java: com/google/devtools/build/lib/starlarkbuildapi/java/JavaCommonApi.java:409 JavaCommonApi.createJavaCompileAction
@@ -582,7 +586,8 @@ fn java_common_methods(builder: &mut MethodsBuilder) {
         #[starlark(kwargs)] kwargs: Value<'v>,
     ) -> anyhow::Result<NoneType> {
         let _ = (this, ctx, kwargs);
-        panic!("UnsupportedOperationException: java_common.compile")
+        // The documentation-only default of JavaCommonApi.createJavaCompileAction (java_common.compile).
+        panic!("UnsupportedOperationException")
     }
 
     // Java: com/google/devtools/build/lib/rules/java/JavaStarlarkCommon.java:117 JavaStarlarkCommon.createHeaderCompilationAction
@@ -713,8 +718,8 @@ fn java_common_methods(builder: &mut MethodsBuilder) {
         #[starlark(require = named, default = false)] as_depset: bool,
     ) -> anyhow::Result<NoneType> {
         let _ = (this, java_toolchain, as_depset);
-        // method exists solely for documentation
-        panic!("UnsupportedOperationException: java_common.default_javac_opts")
+        // The documentation-only default of JavaCommonApi.getDefaultJavacOpts (java_common.default_javac_opts).
+        panic!("UnsupportedOperationException")
     }
 
     // Java: com/google/devtools/build/lib/rules/java/JavaStarlarkCommon.java:277 JavaStarlarkCommon.getTargetKind

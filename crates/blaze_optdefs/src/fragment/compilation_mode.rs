@@ -2,6 +2,7 @@
 
 blaze_options::option_enum! {
     #[starlark_value]
+    #[java_class = "com.google.devtools.build.lib.analysis.config.CompilationMode"]
     // Java: com/google/devtools/build/lib/analysis/config/CompilationMode.java:24 CompilationMode
     /// This class represents the debug/optimization mode the binaries will be built for.
     pub enum CompilationMode {

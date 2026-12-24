@@ -351,6 +351,7 @@ impl ProjectValue {
 }
 
 /// The key of a `ProjectValue`: the project file.
+// PORT: skipped (rust-idiom): the derived PartialEq compares project_file as Java does: ProjectValue.Key.equals
 // Java: com/google/devtools/build/lib/skyframe/ProjectValue.java:155 ProjectValue.Key
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ProjectKey {

@@ -485,10 +485,10 @@ impl RemoteExternalOverlayFileSystem {
                 DirentType::Directory => {
                     self.collect_and_create_directories(&child, files, symlinks, visited_dirs)?;
                 }
+                // RemoteExternalOverlayFileSystem.java:528: the dirent as Dirent.toString gives it
+                // (Dirent.java:68), blaze_vfs's Display.
                 _ => {
-                    return Err(io::Error::other(format!(
-                        "Unsupported file type: {dirent:?}"
-                    )));
+                    return Err(io::Error::other(format!("Unsupported file type: {dirent}")));
                 }
             }
         }

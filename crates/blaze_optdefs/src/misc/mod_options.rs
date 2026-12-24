@@ -187,6 +187,7 @@ options! {
 // Java: com/google/devtools/build/lib/bazel/bzlmod/modcommand/ModOptions.java:219 ModOptions.ModSubcommand.toString
 // Java: com/google/devtools/build/lib/bazel/bzlmod/modcommand/ModOptions.java:201 ModOptions.ModSubcommand
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModOptions$ModSubcommand"]
     /// Possible subcommands that can be specified for the `mod` command.
     pub enum ModSubcommand {
         DEPS = "deps",
@@ -235,6 +236,7 @@ enum_converter!(pub ModSubcommandConverter, ModSubcommand, "mod subcommand");
 
 // Java: com/google/devtools/build/lib/bazel/bzlmod/modcommand/ModOptions.java:240 ModOptions.ExtensionShow
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModOptions$ExtensionShow"]
     pub enum ExtensionShow { HIDDEN, USAGES, REPOS, ALL }
 }
 
@@ -243,6 +245,7 @@ enum_converter!(pub ExtensionShowConverter, ExtensionShow, "extension show");
 
 // Java: com/google/devtools/build/lib/bazel/bzlmod/modcommand/ModOptions.java:255 ModOptions.Charset
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModOptions$Charset"]
     /// Charset to be used in outputting the `mod` command result.
     pub enum Charset { UTF8, ASCII }
 }
@@ -253,6 +256,7 @@ enum_converter!(pub CharsetConverter, Charset, "output charset");
 // Java: com/google/devtools/build/lib/bazel/bzlmod/modcommand/ModOptions.java:280 ModOptions.OutputFormat.toString
 // Java: com/google/devtools/build/lib/bazel/bzlmod/modcommand/ModOptions.java:268 ModOptions.OutputFormat
 option_enum! {
+    #[java_class = "com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModOptions$OutputFormat"]
     /// Possible formats of the `mod` command result.
     pub enum OutputFormat {
         // Default

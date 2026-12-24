@@ -1,17 +1,22 @@
 //! `BugReport.sendBugReport` for the code below the runtime: an unexpected state that is not a
 //! crash is reported and the program continues.
 //!
-//! PORT: Bazel reports to a remote logging service only from a Google-internal release; in a
-//! Bazel release (a binary with a build label, `BlazeVersionInfo.isReleasedBlaze`) the report is
-//! the server log records of `logException`, and in a binary without one a single INFO record.
-//! In a test (`TestType.isInTest`, unless `ENABLE_BUG_REPORT_LOGGING_IN_TEST` is set) a bug
-//! report crashes: Java rethrows the exception, Blaze panics with its text.
+//! PORT: in a Bazel release (a binary with a build label, `BlazeVersionInfo.isReleasedBlaze`)
+//! the report is the server log records of `logException` and a record to the remote logger
+//! ([`crate::logging_util`], which Bazel installs only inside a test); in a binary without a
+//! build label it is a single INFO record. In a test (`TestType.isInTest`, unless
+//! `ENABLE_BUG_REPORT_LOGGING_IN_TEST` is set) a bug report crashes: Java rethrows the
+//! exception, Blaze panics with its text.
 
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use crate::server_logger;
 
 static RELEASED: OnceLock<bool> = OnceLock::new();
+
+/// `runtime.getProductName()` of the runtime last given to `BugReport.setRuntime`; `None` before
+/// one is set.
+static PRODUCT_NAME: Mutex<Option<String>> = Mutex::new(None);
 
 /// `SHOULD_NOT_SEND_BUG_REPORT_BECAUSE_IN_TEST`.
 // Java: com/google/devtools/build/lib/bugreport/BugReport.java:78 BugReport.SHOULD_NOT_SEND_BUG_REPORT_BECAUSE_IN_TEST
@@ -28,27 +33,52 @@ pub fn set_released(released: bool) {
     let _ = RELEASED.set(released);
 }
 
+/// Records the product name of the runtime `BugReport.setRuntime` sets; `None` for no runtime.
+///
+/// PORT: not ported yet: the caller, blaze_runtime bugreport.rs `BugReport::set_runtime`
+/// (BugReport.java:99-104), does not call this yet, so the product name is "<unknown>" until it
+/// does.
+pub fn set_product_name(name: Option<String>) {
+    *PRODUCT_NAME.lock().unwrap_or_else(|e| e.into_inner()) = name;
+}
+
+// Java: com/google/devtools/build/lib/bugreport/BugReport.java:106 BugReport.getProductName
+fn get_product_name() -> String {
+    PRODUCT_NAME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_else(|| "<unknown>".to_owned())
+}
+
 const CLASS: &str = "com.google.devtools.build.lib.bugreport.BugReport";
 
 /// `BugReport.sendBugReport(String message, Object... args)`: reports a new
 /// `IllegalStateException(message)`.
 // Java: com/google/devtools/build/lib/bugreport/BugReport.java:195 BugReport.sendBugReport
 pub fn send_bug_report(message: &str) {
-    send_bug_report_internal(&format!("java.lang.IllegalStateException: {message}"));
+    send_bug_report_throwable(&format!("java.lang.IllegalStateException: {message}"));
 }
 
 /// `BugReport.sendBugReport(Throwable)` of an exception whose `toString()` is `exception`.
 // Java: com/google/devtools/build/lib/bugreport/BugReport.java:203 BugReport.sendBugReport
 pub fn send_bug_report_throwable(exception: &str) {
-    send_bug_report_internal(exception);
+    send_bug_report_with_args(exception, &[], &[]);
+}
+
+/// `BugReport.sendBugReport(Throwable, List<String> args, String... values)` of an exception
+/// whose `toString()` is `exception`: a crash report with the command's arguments and extra
+/// values.
+// Java: com/google/devtools/build/lib/bugreport/BugReport.java:214 BugReport.sendBugReport
+pub fn send_bug_report_with_args(exception: &str, args: &[String], values: &[&str]) {
+    send_bug_report_internal(exception, true, &filter_args(args), values);
 }
 
 /// `BugReport.sendNonFatalBugReport(Throwable)` of an exception whose `toString()` is
-/// `exception`. PORT: the fatal flag only sets the level of the remote log record, which Bazel
-/// does not send (see `log_exception`).
+/// `exception`.
 // Java: com/google/devtools/build/lib/bugreport/BugReport.java:219 BugReport.sendNonFatalBugReport
 pub fn send_non_fatal_bug_report(exception: &str) {
-    send_bug_report_internal(exception);
+    send_bug_report_internal(exception, false, &[], &[]);
 }
 
 /// `BugReport.logUnexpected(message)`: a bug report in tests, a warning otherwise, logged
@@ -107,7 +137,7 @@ static LOG_UNEXPECTED_WITH_CAUSE_RATE_LIMIT: crate::rate_limit::RateLimitPeriod 
     crate::rate_limit::RateLimitPeriod::new(50, crate::rate_limit::TimeUnit::MILLISECONDS);
 
 // Java: com/google/devtools/build/lib/bugreport/BugReport.java:223 BugReport.sendBugReportInternal
-fn send_bug_report_internal(exception: &str) {
+fn send_bug_report_internal(exception: &str, is_fatal: bool, args: &[String], values: &[&str]) {
     if should_not_send_bug_report_because_in_test() {
         // `Throwables.throwIfUnchecked(exception)`: the exception (an IllegalStateException) is
         // rethrown. PORT: a panic with its text.
@@ -121,15 +151,47 @@ fn send_bug_report_internal(exception: &str) {
         );
         return;
     }
-    log_exception(exception);
+    log_exception(exception, is_fatal, &filter_args(args), values);
 }
 
-/// PORT: `LoggingUtil.logToRemote` has no remote logger in Bazel (`installRemoteLogger` is
-/// called only by Google-internal modules), so only the local records remain.
+/// Removes the arguments a report leaves out: the client's environment (`--client_env=`, which
+/// may hold secrets) and `--default_override=`. PORT: a Rust slice is never null and holds no
+/// null element, so Java's two null checks have nothing to test.
+// Java: com/google/devtools/build/lib/bugreport/BugReport.java:423 BugReport.filterArgs
+fn filter_args(args: &[String]) -> Vec<String> {
+    args.iter()
+        .filter(|arg| !arg.starts_with("--client_env=") && !arg.starts_with("--default_override="))
+        .cloned()
+        .collect()
+}
+
+/// Logs the exception to the server log, then sends it to the remote logger
+/// ([`crate::logging_util`]) at SEVERE for a crash and WARNING otherwise, with the product name,
+/// the kind of report and the arguments as its message and `values` as its parameters.
 // Java: com/google/devtools/build/lib/bugreport/BugReport.java:447 BugReport.logException
-fn log_exception(exception: &str) {
+fn log_exception(exception: &str, is_crash: bool, args: &[String], values: &[&str]) {
     server_logger::severe(CLASS, "logException", "Exception", Some(exception));
+    // PORT: skipped, Rust has no OOM detector (blaze_runtime bugreport.rs:716), so the "While OOMing, " preamble (:451) is never chosen: CrashFailureDetails.oomDetected
+    let mut preamble = get_product_name();
+    let level = if is_crash {
+        server_logger::Level::Severe
+    } else {
+        server_logger::Level::Warning
+    };
+    if !is_crash {
+        preamble.push_str(" had a non fatal error with args: ");
+    } else {
+        // PORT: skipped, Rust has no OutOfMemoryError (blaze_runtime bugreport.rs:716), so the " OOMError: " branch (:455-456) is never taken: BugReport.logException
+        preamble.push_str(" crashed with args: ");
+    }
+
     server_logger::info(CLASS, "logException", "Calling logToRemote");
+    crate::logging_util::log_to_remote_with_values(
+        level,
+        &format!("{preamble}{}", args.join(" ")),
+        Some(exception),
+        values,
+    );
     server_logger::info(CLASS, "logException", "Call to logToRemote complete");
 }
 
@@ -237,6 +299,70 @@ mod log_unexpected_with_cause_tests {
         assert_eq!(
             records[1].3,
             "Unexpected state: Unexpected cause: //a:d [CONTEXT ratelimit_period=\"50 MILLISECONDS [skipped: 1]\" ]"
+        );
+    }
+}
+
+#[cfg(test)]
+mod log_exception_tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::logging_util::capture::Capture;
+    use crate::logging_util::install_remote_logger_for_testing;
+
+    // The cases of BugReportTest.logException with oomDetectorOverride=true, and the
+    // ExceptionType.OOM case, are not ported: Rust has no OOM detector or OutOfMemoryError
+    // (docs/not-ported.md).
+
+    // Java: com/google/devtools/build/lib/bugreport/BugReportTest.java:191 BugReportTest.logException
+    fn log_exception_case(
+        exception: &str,
+        is_fatal: bool,
+        level: server_logger::Level,
+        expected_message: &str,
+    ) {
+        let _guard = crate::logging_util::TEST_SLOT_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let capture = Arc::new(Capture::default());
+        install_remote_logger_for_testing(Some(capture.clone()));
+        set_product_name(Some("myProductName".to_owned()));
+
+        log_exception(
+            exception,
+            is_fatal,
+            &["arg".to_owned(), "foo".to_owned()],
+            &[],
+        );
+        install_remote_logger_for_testing(None);
+        set_product_name(None);
+
+        let got = capture.0.lock().unwrap()[0].clone();
+        assert_eq!(got.message, expected_message);
+        assert_eq!(got.thrown.as_deref(), Some(exception));
+        assert_eq!(got.level, level);
+    }
+
+    /// `logException[FATAL]`.
+    #[test]
+    fn log_exception_fatal() {
+        log_exception_case(
+            "java.lang.RuntimeException: fatal exception",
+            true,
+            server_logger::Level::Severe,
+            "myProductName crashed with args: arg foo",
+        );
+    }
+
+    /// `logException[NONFATAL]`.
+    #[test]
+    fn log_exception_nonfatal() {
+        log_exception_case(
+            "java.lang.IllegalStateException: bug report",
+            false,
+            server_logger::Level::Warning,
+            "myProductName had a non fatal error with args: arg foo",
         );
     }
 }

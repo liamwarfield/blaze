@@ -892,9 +892,8 @@ impl<'a> RecursivePackageProviderBackedTargetPatternResolver<'a> {
     //
     // Java: com/google/devtools/build/lib/skyframe/RecursivePackageProviderBackedTargetPatternResolver.java:244 RecursivePackageProviderBackedTargetPatternResolver.findTargetsBeneathDirectoryAsync
     // Java: com/google/devtools/build/lib/skyframe/RecursivePackageProviderBackedTargetPatternResolver.java:408 RecursivePackageProviderBackedTargetPatternResolver.isSuccessful
-    // PORT: skipped (rust-idiom): the futures. Java's only asynchronous caller is SkyQueryEnvironment's
-    // parallel pattern evaluation (TargetPattern.evalAsync), which this port runs synchronously
-    // through `find_targets_beneath_directory`. The two differ only for exceptions that cannot
+    // PORT: skipped (rust-idiom): the futures; Java's only asynchronous caller is SkyQueryEnvironment's parallel pattern evaluation (evalAsync of TargetPattern), which this port runs synchronously through `find_targets_beneath_directory`: TargetPatternResolver.findTargetsBeneathDirectoryAsync
+    // The two differ only for exceptions that cannot
     // reach a SkyQuery (ProcessPackageDirectoryException and NoSuchPackageException from a
     // graph-backed provider, where Java throws IllegalStateException) and for an interrupt
     // (a cancelled future against InterruptedException; both end the query interrupted).

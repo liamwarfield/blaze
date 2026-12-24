@@ -18,11 +18,15 @@
 //! - `shutdown`: queued tasks still run, no new task is accepted, idle threads are interrupted
 //!   so that they stop waiting for a task; once the queue is empty every thread ends and the
 //!   pool is terminated.
+//! - `shutdownNow` (JDK 25.0.1 src.zip, ThreadPoolExecutor.java:1368): no new task is accepted,
+//!   every started thread is interrupted, the queued tasks are taken out and returned in queue
+//!   order, a thread takes no task after it, and a task a thread starts after it starts with its
+//!   interrupt set; once every thread has ended the pool is terminated.
 //! - `awaitTermination`, `isShutdown`, `isTerminated`, `getActiveCount`.
 //!
-//! Left out: `shutdownNow`, `maximumPoolSize > corePoolSize` (no caller passes it: `unreachable!`), keep-alive timeouts
-//! (they apply only to threads above the core size, or with `allowCoreThreadTimeOut`, which
-//! Bazel does not set here), bounded queues, `prestartCoreThread`, the `beforeExecute` /
+//! Left out: `maximumPoolSize > corePoolSize` (no caller passes it: `unreachable!`), keep-alive
+//! timeouts (they apply only to threads above the core size, or with `allowCoreThreadTimeOut`,
+//! which Bazel does not set here), bounded queues, `prestartCoreThread`, the `beforeExecute` /
 //! `afterExecute` / `terminated` hooks, the other rejection policies, and the statistics other
 //! than `getActiveCount`.
 
@@ -121,6 +125,8 @@ impl ThreadFactory for NameFormatThreadFactory {
 enum RunState {
     Running,
     Shutdown,
+    /// After `shutdownNow` (the JDK's `STOP`).
+    Stop,
     Terminated,
 }
 
@@ -258,9 +264,18 @@ impl Pool {
                 },
             };
             let running = worker.running.lock();
-            // An interrupt of the idle thread is not the task's.
+            // An interrupt of the idle thread is not the task's; under a stop the task starts
+            // with the interrupt set. The state is read after the clear, so that a stop during
+            // the clear is not lost (JDK 25.0.1 src.zip, ThreadPoolExecutor.java:1082-1086
+            // `runWorker`).
             thread_interrupt::interrupted();
-            self.state.lock().active += 1;
+            {
+                let mut st = self.state.lock();
+                if st.run_state >= RunState::Stop {
+                    thread_interrupt::interrupt_current();
+                }
+                st.active += 1;
+            }
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task));
             self.state.lock().active -= 1;
             drop(running);
@@ -276,10 +291,14 @@ impl Pool {
         self.worker_exit(&worker, false);
     }
 
-    /// Takes a task from the queue; `None` when the queue is drained after `shutdown`.
+    /// Takes a task from the queue; `None` when the queue is drained after `shutdown`, and at
+    /// once after `shutdownNow` (JDK 25.0.1 src.zip, ThreadPoolExecutor.java:995-996 `getTask`).
     fn get_task(&self) -> Option<Runnable> {
         loop {
-            if self.state.lock().run_state >= RunState::Shutdown && self.queue.is_empty() {
+            let run_state = self.state.lock().run_state;
+            if run_state >= RunState::Stop
+                || (run_state >= RunState::Shutdown && self.queue.is_empty())
+            {
                 return None;
             }
             match self.queue.take() {
@@ -302,8 +321,12 @@ impl Pool {
         self.try_terminate(&mut st);
     }
 
+    /// Terminates a pool with no thread left that is shut down with an empty queue, or stopped
+    /// (JDK 25.0.1 src.zip, ThreadPoolExecutor.java:687-691 `tryTerminate`).
     fn try_terminate(&self, st: &mut PoolState) {
-        if st.run_state == RunState::Shutdown && st.workers.is_empty() && self.queue.is_empty() {
+        let queue_done = st.run_state == RunState::Stop
+            || (st.run_state == RunState::Shutdown && self.queue.is_empty());
+        if queue_done && st.workers.is_empty() {
             st.run_state = RunState::Terminated;
             self.state.signal_all();
         }
@@ -346,6 +369,29 @@ impl ExecutorService for ThreadPoolExecutor {
             }
         }
         pool.try_terminate(&mut st);
+    }
+
+    // Java (JDK 25.0.1): java.base java/util/concurrent/ThreadPoolExecutor.java:1368 ThreadPoolExecutor.shutdownNow
+    // Java (JDK 25.0.1): java.base java/util/concurrent/ThreadPoolExecutor.java:723 ThreadPoolExecutor.interruptWorkers
+    // Java (JDK 25.0.1): java.base java/util/concurrent/ThreadPoolExecutor.java:804 ThreadPoolExecutor.drainQueue
+    fn shutdown_now(&self) -> Vec<Runnable> {
+        let pool = &self.pool;
+        let mut st = pool.state.lock();
+        // The state only moves forward (`advanceRunState`, :1373, :664).
+        if st.run_state < RunState::Stop {
+            st.run_state = RunState::Stop;
+        }
+        // Every started thread is interrupted, whether it runs a task or waits for one (:1374).
+        for worker in &st.workers {
+            if let Some(interrupt) = worker.interrupt.get() {
+                interrupt.interrupt();
+            }
+        }
+        // The queued tasks are taken out, in queue order, and returned (:1375).
+        let mut tasks = Vec::new();
+        pool.queue.drain_to(&mut tasks);
+        pool.try_terminate(&mut st);
+        tasks
     }
 
     fn is_shutdown(&self) -> bool {

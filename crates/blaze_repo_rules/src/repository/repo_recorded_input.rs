@@ -69,6 +69,7 @@ const UNDECIDED: &str = "values missing";
 /// same reason are equal. The only sentinel Java creates is `PARSE_FAILURE`, a singleton, so the
 /// two agree.
 // Java: com/google/devtools/build/lib/rules/repository/RepoRecordedInput.java:75 RepoRecordedInput
+// PORT: skipped (rust-idiom): the derived PartialEq of the RecordedRepoMapping variant compares source_repo and apparent_name: RepoRecordedInput.RecordedRepoMapping.equals
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum RepoRecordedInput {
     /// Represents a file input accessed during the repo fetch. Despite being named just "file",

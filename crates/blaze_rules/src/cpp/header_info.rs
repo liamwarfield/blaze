@@ -147,6 +147,7 @@ impl HeaderInfoData {
     /// (by identity), in Java's iteration order: the largest dependency's collection is reused
     /// and the others are appended depth-first.
     // Java: com/google/devtools/build/lib/rules/cpp/CcCompilationContext.java:738 HeaderInfo.getTransitiveCollection
+    // PORT: skipped (rust-idiom): the memoized flattening and its iterator are computed here in the iterator's order (this, the additional deps, then the largest dep's own), without the memo: CcCompilationContext.HeaderInfo.flatten, CcCompilationContext.HeaderInfo.TransitiveHeaderIterator.next
     pub fn get_transitive_collection(self: &Arc<HeaderInfoData>) -> Vec<Arc<HeaderInfoData>> {
         if self.deps.is_empty() {
             return vec![self.clone()];

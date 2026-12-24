@@ -140,12 +140,12 @@ mod tests {
 
     /// The bytes `printStream` writes for `s`.
     fn print_stream_bytes(s: &str) -> Vec<u8> {
-        let bytes = Rc::new(RefCell::new(Vec::<u8>::new()));
+        let bytes = Arc::new(parking_lot::Mutex::new(Vec::<u8>::new()));
         let out: OutputStream = bytes.clone();
         let print_stream = TextWriter::new(out);
         print_stream.append(s).unwrap();
         print_stream.flush().unwrap();
-        bytes.take()
+        std::mem::take(&mut *bytes.lock())
     }
 
     // The oracle's `cquery //:all --output=jsonproto` on the byte-strings workspace

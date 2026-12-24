@@ -173,6 +173,18 @@ impl OptionDefinition {
         self.field_name
     }
 
+    // PORT: skipped (rust-idiom): callers look the declaring class up by declaring_class_id(), and the types make the assignability check unneeded (below): FieldOptionDefinition.getDeclaringClass
+    // Java checks that the class is assignable to the requested base (IllegalStateException);
+    // every Java caller passes options from parsers built from FragmentOptions classes
+    // (BuildOptions.java:340, ParsedFlagsValue.java:174; HtmlUtils.java:68 asks for OptionsBase;
+    // the parsers come from ParsedFlagsFunction.java:46). In the port the check has nothing to
+    // catch: a FragmentOptionsClassInfo can be made only for a type that implements
+    // FragmentOptions (fragment_options_class.rs:51 and the macro at :129-139), a
+    // ParsedFlagsValue's parser is built only from those (parsed_flags.rs:146-153; its only
+    // constructor is parse_and_create, :303), BuildOptions.matches' one caller passes that parser
+    // (skyframe.rs:293), and the option-diff predicate receives its class from the diff of two
+    // BuildOptions, already typed (incremental.rs:2635-2644). The misses at parsed_flags.rs:359-364
+    // and build_options.rs:871-882 therefore only skip trimmed fragments, as in Java.
     /// Name of the declaring options class.
     pub fn declaring_class_name(&self) -> &'static str {
         self.class_name

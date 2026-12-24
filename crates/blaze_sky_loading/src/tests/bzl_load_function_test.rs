@@ -18,8 +18,9 @@
 //! - External repositories: Java declares them in MODULE.bazel (`bazel_dep` +
 //!   `local_path_override`, or the test registry) and Bzlmod computes the repository mappings.
 //!   Bzlmod is not in this crate, so [`set_external_repos`] supplies the mappings and the
-//!   repository directories Bzlmod would compute (through `OracleRepos`, which symlinks
-//!   `<output_base>/external/<name>` to the directory as Bazel does for a local override).
+//!   repository directories Bzlmod would compute (through [`FakeRepos`]; a directory is the
+//!   repository root itself, where Bazel symlinks `<output_base>/external/<name>` to it for a
+//!   local override; no test here reads that path).
 
 use std::sync::Arc;
 
@@ -30,9 +31,8 @@ use blaze_util::Fingerprint;
 use blaze_vfs::{DigestHashFunction, Path, Root};
 
 use crate::bzl_load::{BzlLoadFailedException, BzlLoadKey};
-use crate::repos::OracleRepos;
 use crate::starlark_builtins::{StarlarkBuiltinsKey, exports_entrypoint_key};
-use crate::test_util::{FakeRepos, TestSetup, evaluate};
+use crate::test_util::{FakeRepoMapping, FakeRepos, TestSetup, evaluate};
 use crate::tests::package_loading_test_case::{
     PackageLoadingTestCase, assert_contains_event, event_strings,
 };
@@ -151,28 +151,28 @@ struct Repo<'a> {
 
 /// Replaces the external repositories of `setup` (see the module comment).
 fn set_external_repos(setup: &mut TestSetup, repos: &[Repo<'_>]) {
-    let mut repos_json = serde_json::Map::new();
+    let output_base = setup.config.directories.get_output_base().clone();
+    let mut fake = FakeRepos::default();
     for repo in repos {
-        let mapping: Vec<Vec<&str>> = repo
-            .mapping
-            .iter()
-            .map(|(apparent, canonical)| vec![*apparent, *canonical])
-            .collect();
-        repos_json.insert(
+        fake.mappings.insert(
             repo.name.to_owned(),
-            serde_json::json!({
-                "found": true,
-                "module_name": repo.module_name,
-                "module_version": "",
-                "mapping": mapping,
-                "directory": repo.directory,
-            }),
+            FakeRepoMapping {
+                module_name: repo.module_name.to_owned(),
+                entries: repo
+                    .mapping
+                    .iter()
+                    .map(|(apparent, canonical)| ((*apparent).to_owned(), (*canonical).to_owned()))
+                    .collect(),
+            },
         );
+        if let Some(directory) = &repo.directory {
+            fake.dirs.insert(
+                repo.name.to_owned(),
+                Path::create_from_str(directory, output_base.get_file_system()),
+            );
+        }
     }
-    let json = serde_json::json!({"format": 1, "repos": repos_json}).to_string();
-    let repos =
-        OracleRepos::parse(&json, setup.config.directories.clone()).expect("the repos JSON");
-    setup.config.external_repos = Arc::new(repos);
+    setup.config.external_repos = Arc::new(fake);
 }
 
 /// The `@bazel_tools` entry every repository set carries (nothing fetches it).
@@ -200,6 +200,51 @@ fn make_unreadable(path: &Path) {
 }
 
 // Java: BzlLoadFunctionTest.testBzlLoadLabels
+// Not a Java test: BZL_LOAD hands the rule class provider's tools repository to the
+// BzlInitThreadContext as it is, null included (BzlLoadFunction.java:901-908), and
+// configuration_field's late-bound default uses it (StarlarkLateBoundDefault.java:230-232, its
+// CacheKey hashes it at :164), so a provider without one fails there instead of defaulting to
+// @bazel_tools.
+#[test]
+#[should_panic(expected = "NullPointerException: toolsRepository is null")]
+fn blaze_only_configuration_field_without_tools_repository_fails() {
+    let mut t = PackageLoadingTestCase::new();
+    // No builtins injection, so that only the file under test reads the tools repository.
+    t.setup.semantics.experimental_builtins_bzl_path = String::new();
+    t.setup.config.tools_repository = None;
+    t.scratch_file("pkg/BUILD", &["load(':a.bzl', 'x')"]);
+    t.scratch_file(
+        "pkg/a.bzl",
+        &["x = configuration_field(fragment = 'coverage', name = 'output_generator')"],
+    );
+    let _ = t.evaluate_package("pkg");
+}
+
+// Not a Java test: as above, through rule(test = True), whose base rule reads the tools
+// repository (StarlarkRuleClassFunctions.java:258-259 getTestBaseRule). Java's failure on this
+// path is not this text: it concatenates the null into "null//tools/test:test_wrapper" and fails
+// in the label cache (:296, an IllegalArgumentException). The text pinned here is the port's
+// read-failure helper, a recorded deviation (the PORT comment at blaze_packages
+// `null_tools_repository`).
+#[test]
+#[should_panic(expected = "NullPointerException: toolsRepository is null")]
+fn blaze_only_test_rule_without_tools_repository_fails() {
+    let mut t = PackageLoadingTestCase::new();
+    // No builtins injection, so that only the file under test reads the tools repository.
+    t.setup.semantics.experimental_builtins_bzl_path = String::new();
+    t.setup.config.tools_repository = None;
+    t.scratch_file("pkg/BUILD", &["load(':a.bzl', 'my_test')"]);
+    t.scratch_file(
+        "pkg/a.bzl",
+        &[
+            "def _impl(ctx):",
+            "    return []",
+            "my_test = rule(implementation = _impl, test = True)",
+        ],
+    );
+    let _ = t.evaluate_package("pkg");
+}
+
 #[test]
 fn test_bzl_load_labels() {
     let s = setup();

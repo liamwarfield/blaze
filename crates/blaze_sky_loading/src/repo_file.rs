@@ -99,11 +99,29 @@ impl Key for RepoFileKey {
     const FUNCTION: SkyFunctionName = sky_functions::REPO_FILE;
     // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:153 SkyFunctions.REPO_FILE (createHermetic)
     const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
-    // Default `values_equal` (never equal). PORT: Java's record compares the `repo()` keyword
-    // arguments (`ImmutableMap.equals` over Starlark values' `equals`) and the ignored directories;
-    // the map is a frozen Starlark dict here, and Java's `equals` on Starlark values is not ported
-    // as one function. REPO_PACKAGE_ARGS above it compares by value, so its readers still prune.
+    /// The record's `equals`: the `repo()` keyword arguments, then the ignored directories.
     // Java: com/google/devtools/build/lib/skyframe/RepoFileValue.java:29 RepoFileValue
+    fn values_equal(old: &RepoFileValue, new: &RepoFileValue) -> bool {
+        package_args_maps_equal(old.package_args_map(), new.package_args_map())
+            && old.ignored_directories == new.ignored_directories
+    }
+}
+
+/// `ImmutableMap.equals` of two `repo()` keyword-argument maps, `None` standing for Java's empty
+/// map. `repo()` refuses a call without arguments (RepoFileGlobals.java:88), so a dict is never
+/// empty and `None` equals only `None`.
+///
+/// PORT: rust-idiom: the values compare with the interpreter's equality. For the values a call
+/// can pass it gives Java's `equals`: a dict ignores order (Dict.java:209), a list equals only a
+/// list and a tuple only a tuple (StarlarkList.java:244, Tuple.java:129), an int equals a float
+/// of its value and NaN equals NaN (StarlarkInt.java:220, StarlarkFloat.java:108). A comparison
+/// that fails (too deep a nesting) counts as unequal, so the readers re-run.
+fn package_args_maps_equal(old: Option<&OwnedFrozenValue>, new: Option<&OwnedFrozenValue>) -> bool {
+    match (old, new) {
+        (None, None) => true,
+        (Some(old), Some(new)) => old.value().equals(new.value()).unwrap_or(false),
+        _ => false,
+    }
 }
 
 /// Thrown when something is wrong with the contents of the REPO.bazel file of a certain repo.

@@ -590,6 +590,14 @@ pub fn toolchain_exception_as_configured_value_creation_exception(
     ConfiguredValueCreationException::for_target_full(
         target_and_configuration.get_target(),
         configuration_id(configuration.map(|c| &**c)),
+        // Java formats the `TargetAndConfiguration` itself (its `toString`, label + " (" +
+        // configuration.shortId() + ")"). A null configuration cannot reach here at the pin:
+        // without one the toolchain inputs are empty (DependencyResolver.java:820), so no
+        // toolchain or platform lookup runs that could raise a ToolchainException
+        // (DependencyContextProducerWithCompatibilityCheck.java:83,
+        // UnloadedToolchainContextsProducer.java:91) and ConfiguredTargetFunction.java:350 loads
+        // no toolchains. The "null" branch is never taken.
+        // Java: com/google/devtools/build/lib/analysis/TargetAndConfiguration.java:57 TargetAndConfiguration.toString
         format!(
             "While resolving toolchains for target {} ({}): {}",
             target_and_configuration.get_label(),
@@ -608,6 +616,18 @@ pub fn toolchain_exception_as_configured_value_creation_exception(
 pub fn toolchain_exception_detailed_exit_code(
     e: &blaze_analysis::toolchains::ToolchainException,
 ) -> DetailedExitCode {
+    // The one subclass that overrides getDetailedExitCode: its own message with
+    // Analysis.INVALID_EXECUTION_PLATFORM, the cause not consulted.
+    // Java: com/google/devtools/build/lib/skyframe/toolchains/RegisteredExecutionPlatformsFunction.java:276 RegisteredExecutionPlatformsFunction.InvalidExecutionPlatformLabelException.getDetailedExitCode
+    if e.kind() == blaze_analysis::toolchains::ToolchainExceptionKind::InvalidExecutionPlatformLabel
+    {
+        return DetailedExitCode {
+            message: e.get_message().to_owned(),
+            code: blaze_packages::exceptions::FailureCode::Other(
+                "Analysis.INVALID_EXECUTION_PLATFORM".to_owned(),
+            ),
+        };
+    }
     if let Some(cause) = e.get_cause() {
         // `getCause() instanceof DetailedException`.
         let cause: &(dyn std::error::Error + 'static) = &**cause;
@@ -624,12 +644,97 @@ pub fn toolchain_exception_detailed_exit_code(
         if let Some(c) = cause.downcast_ref::<ConfiguredValueCreationException>() {
             return c.get_detailed_exit_code().clone();
         }
+        if let Some(c) = cause.downcast_ref::<blaze_cmdline::TargetParsingException>() {
+            return DetailedExitCode::from_util(&c.get_detailed_exit_code());
+        }
+        if let Some(c) =
+            cause.downcast_ref::<blaze_build_config::fragment::InvalidConfigurationException>()
+        {
+            return invalid_configuration_detailed_exit_code(c);
+        }
+        // The lookups keep the ConfiguredTargetFunctionException that holds the
+        // ActionConflictException as the cause (toolchains/lookup_error.rs).
+        if let Some(c) = cause
+            .downcast_ref::<crate::producers::errors::ConfiguredTargetFunctionException>()
+            .and_then(|x| x.as_action_conflict())
+        {
+            return action_conflict_detailed_exit_code(c);
+        }
     }
     DetailedExitCode {
         message: e.get_message().to_owned(),
         code: blaze_packages::exceptions::FailureCode::Other(format!(
             "Toolchain.{}",
             e.get_detailed_code()
+        )),
+    }
+}
+
+/// `InvalidConfigurationException.getDetailedExitCode()` in blaze_packages' form: the detailed
+/// exit code given to the constructor if any, else `BuildConfiguration.<code>` with the
+/// exception's message (`INVALID_CONFIGURATION` for the constructors without a code).
+///
+/// A wrapped `PackageLoading` code (kept as its proto number) comes out as
+/// `FailureCode::PackageLoading`.
+// Java: com/google/devtools/build/lib/analysis/config/InvalidConfigurationException.java:68 InvalidConfigurationException.getDetailedExitCode
+fn invalid_configuration_detailed_exit_code(
+    e: &blaze_build_config::fragment::InvalidConfigurationException,
+) -> DetailedExitCode {
+    if let Some(number) = e.package_loading_code {
+        let code = blaze_packages::exceptions::PackageLoadingCode::from_number(number)
+            .unwrap_or_else(|| {
+                panic!(
+                    "IllegalStateException: PackageLoading code {number} of an \
+                     InvalidConfigurationException is no value of PackageLoading.Code"
+                )
+            });
+        return DetailedExitCode {
+            message: e
+                .detail_message
+                .as_deref()
+                .unwrap_or(e.get_message())
+                .to_owned(),
+            code: blaze_packages::exceptions::FailureCode::PackageLoading(code),
+        };
+    }
+    if let Some(name) = &e.wrapped_failure_code {
+        return DetailedExitCode {
+            message: e
+                .detail_message
+                .as_deref()
+                .unwrap_or(e.get_message())
+                .to_owned(),
+            code: blaze_packages::exceptions::FailureCode::Other(name.clone()),
+        };
+    }
+    DetailedExitCode {
+        message: e.get_message().to_owned(),
+        code: blaze_packages::exceptions::FailureCode::Other(format!(
+            "BuildConfiguration.{}",
+            e.code
+        )),
+    }
+}
+
+/// `ActionConflictException.getDetailedExitCode()` in blaze_packages' form: an `Analysis` code
+/// (`ACTION_CONFLICT` or `ARTIFACT_PREFIX_CONFLICT`) with the exception's message.
+// Java: com/google/devtools/build/lib/actions/ActionConflictException.java:140 ActionConflictException.getDetailedExitCode
+fn action_conflict_detailed_exit_code(
+    e: &blaze_analysis::rule::action_conflict_exception::ActionConflictException,
+) -> DetailedExitCode {
+    let failure_detail = e.get_failure_detail();
+    let Some(blaze_protos::failure_details::failure_detail::Category::Analysis(analysis)) =
+        &failure_detail.category
+    else {
+        panic!("an ActionConflictException's FailureDetail has an Analysis code");
+    };
+    let code = blaze_protos::failure_details::analysis::Code::try_from(analysis.code)
+        .expect("an ActionConflictException's Analysis code is a value of Analysis.Code");
+    DetailedExitCode {
+        message: failure_detail.message,
+        code: blaze_packages::exceptions::FailureCode::Other(format!(
+            "Analysis.{}",
+            code.as_str_name()
         )),
     }
 }
@@ -1051,4 +1156,214 @@ pub fn target_of(state: &DependencyResolverState) -> Option<&Target> {
         .target_and_configuration
         .as_ref()
         .map(|t| t.get_target())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use blaze_analysis::toolchains::{ToolchainException, ToolchainExceptionKind};
+    use blaze_cmdline::Label;
+    use blaze_packages::exceptions::{
+        DetailedExitCode, FailureCode, NoSuchPackageException, PackageLoadingCode,
+    };
+
+    use super::toolchain_exception_detailed_exit_code;
+
+    /// A cause that is a DetailedException, with a code of its own.
+    fn detailed_cause() -> blaze_skyframe::SkyError {
+        Arc::new(NoSuchPackageException::with_detailed_exit_code(
+            Label::parse_canonical_unchecked("//test:p")
+                .get_package_identifier()
+                .clone(),
+            "no such package 'test'",
+            DetailedExitCode::package_loading(
+                "no such package 'test'",
+                PackageLoadingCode::TargetMissing,
+            ),
+        ))
+    }
+
+    /// `InvalidExecutionPlatformLabelException.getDetailedExitCode` gives its own message with
+    /// `Analysis.INVALID_EXECUTION_PLATFORM`, also when the cause has a detailed exit code.
+    // Java: com/google/devtools/build/lib/skyframe/toolchains/RegisteredExecutionPlatformsFunction.java:276 RegisteredExecutionPlatformsFunction.InvalidExecutionPlatformLabelException.getDetailedExitCode
+    #[test]
+    fn blaze_only_invalid_execution_platform_label_has_its_own_analysis_code() {
+        let message = "invalid registered execution platform '//test:p': no such package 'test'";
+        let with_cause = ToolchainException::with_cause(
+            ToolchainExceptionKind::InvalidExecutionPlatformLabel,
+            message,
+            detailed_cause(),
+        );
+        let without_cause = ToolchainException::new(
+            ToolchainExceptionKind::InvalidExecutionPlatformLabel,
+            message,
+        );
+        for e in [&with_cause, &without_cause] {
+            let detailed = toolchain_exception_detailed_exit_code(e);
+            assert_eq!(detailed.message, message);
+            assert_eq!(
+                detailed.code,
+                FailureCode::Other("Analysis.INVALID_EXECUTION_PLATFORM".to_owned())
+            );
+            // The code names a FailureDetail of failure_details.proto.
+            let _ = detailed.to_util();
+        }
+    }
+
+    /// The other subclasses keep `ToolchainException.getDetailedExitCode`: the cause's code when
+    /// the cause is a DetailedException.
+    // Java: com/google/devtools/build/lib/skyframe/toolchains/ToolchainException.java:51 ToolchainException.getDetailedExitCode
+    #[test]
+    fn blaze_only_invalid_platform_keeps_the_cause_code() {
+        let e = ToolchainException::with_cause(
+            ToolchainExceptionKind::InvalidPlatform,
+            "invalid platform",
+            detailed_cause(),
+        );
+        assert_eq!(
+            toolchain_exception_detailed_exit_code(&e).code,
+            FailureCode::PackageLoading(PackageLoadingCode::TargetMissing)
+        );
+    }
+
+    /// A cause `InvalidConfigurationException` gives its own detailed exit code: without a code
+    /// of its own `BuildConfiguration.INVALID_CONFIGURATION` with its message (the case of
+    /// `ConfigMatchingUtil.validate`), with one that code, and a wrapped detailed exit code
+    /// with that code's message.
+    // Java: com/google/devtools/build/lib/skyframe/toolchains/ToolchainException.java:51 ToolchainException.getDetailedExitCode
+    // Java: com/google/devtools/build/lib/analysis/config/InvalidConfigurationException.java:68 InvalidConfigurationException.getDetailedExitCode
+    #[test]
+    fn blaze_only_invalid_configuration_cause_gives_its_own_code() {
+        use blaze_build_config::fragment::InvalidConfigurationException;
+        let wrap = |cause: InvalidConfigurationException| {
+            ToolchainException::with_cause(
+                ToolchainExceptionKind::InvalidToolchainLabel,
+                "invalid registered toolchain '//t:t': bad config_setting",
+                Arc::new(cause),
+            )
+        };
+        let plain =
+            toolchain_exception_detailed_exit_code(&wrap(InvalidConfigurationException::new(
+                "Unrecoverable errors resolving config_setting associated with //t:t: x",
+            )));
+        assert_eq!(
+            plain.message,
+            "Unrecoverable errors resolving config_setting associated with //t:t: x"
+        );
+        assert_eq!(
+            plain.code,
+            FailureCode::Other("BuildConfiguration.INVALID_CONFIGURATION".to_owned())
+        );
+        let _ = plain.to_util();
+
+        let coded = toolchain_exception_detailed_exit_code(&wrap(
+            InvalidConfigurationException::with_code("coded", "INVALID_BUILD_OPTIONS"),
+        ));
+        assert_eq!(coded.message, "coded");
+        assert_eq!(
+            coded.code,
+            FailureCode::Other("BuildConfiguration.INVALID_BUILD_OPTIONS".to_owned())
+        );
+
+        let wrapped = toolchain_exception_detailed_exit_code(&wrap(
+            InvalidConfigurationException::with_wrapped_failure_code(
+                "outer",
+                "Toolchain.INVALID_PLATFORM_VALUE",
+            )
+            .with_detail_message("inner"),
+        ));
+        assert_eq!(wrapped.message, "inner");
+        assert_eq!(
+            wrapped.code,
+            FailureCode::Other("Toolchain.INVALID_PLATFORM_VALUE".to_owned())
+        );
+    }
+
+    /// A cause `ActionConflictException` (kept inside the `ConfiguredTargetFunctionException`
+    /// that carries it) gives `Analysis.ACTION_CONFLICT` with its message.
+    // Java: com/google/devtools/build/lib/skyframe/toolchains/ToolchainException.java:51 ToolchainException.getDetailedExitCode
+    // Java: com/google/devtools/build/lib/actions/ActionConflictException.java:140 ActionConflictException.getDetailedExitCode
+    #[test]
+    fn blaze_only_action_conflict_cause_gives_its_own_code() {
+        let e = ToolchainException::with_cause(
+            ToolchainExceptionKind::InvalidPlatform,
+            "Target //p:p was referenced as a platform, but does not provide PlatformInfo",
+            Arc::new(crate::producers::errors::action_conflict_for_testing(
+                "conflicting actions",
+            )),
+        );
+        let detailed = toolchain_exception_detailed_exit_code(&e);
+        assert_eq!(detailed.message, "conflicting actions");
+        assert_eq!(
+            detailed.code,
+            FailureCode::Other("Analysis.ACTION_CONFLICT".to_owned())
+        );
+        let _ = detailed.to_util();
+    }
+
+    /// A cause `TargetParsingException` gives its own detailed exit code: its `TargetPatterns`
+    /// code with its message, or the detailed exit code it was built with (a package's
+    /// `PackageLoading` code comes out as `FailureCode::PackageLoading`).
+    // Java: com/google/devtools/build/lib/skyframe/toolchains/ToolchainException.java:51 ToolchainException.getDetailedExitCode
+    // Java: com/google/devtools/build/lib/cmdline/TargetParsingException.java:76 TargetParsingException.getDetailedExitCode
+    #[test]
+    fn blaze_only_target_parsing_cause_gives_its_own_code() {
+        use blaze_cmdline::{TargetParsingException, TargetPatternsCode};
+        let wrap = |cause: TargetParsingException| {
+            ToolchainException::with_cause(
+                ToolchainExceptionKind::InvalidToolchainLabel,
+                "invalid registered toolchain '//:': bad pattern",
+                Arc::new(cause),
+            )
+        };
+        let own = toolchain_exception_detailed_exit_code(&wrap(TargetParsingException::new(
+            "invalid target name",
+            TargetPatternsCode::LabelSyntaxError,
+        )));
+        assert_eq!(own.message, "invalid target name");
+        assert_eq!(
+            own.code,
+            FailureCode::Other("TargetPatterns.LABEL_SYNTAX_ERROR".to_owned())
+        );
+        let _ = own.to_util();
+
+        let package = toolchain_exception_detailed_exit_code(&wrap(
+            TargetParsingException::with_detailed_exit_code(
+                "no such package 'p'",
+                DetailedExitCode::package_loading(
+                    "no such package 'p': BUILD file not found",
+                    PackageLoadingCode::PackageMissing,
+                )
+                .to_util(),
+            ),
+        ));
+        assert_eq!(package.message, "no such package 'p': BUILD file not found");
+        assert_eq!(
+            package.code,
+            FailureCode::PackageLoading(PackageLoadingCode::PackageMissing)
+        );
+    }
+
+    /// An `InvalidConfigurationException` that wraps a `PackageLoading` code (its number) gives
+    /// that code as `FailureCode::PackageLoading`.
+    // Java: com/google/devtools/build/lib/analysis/config/InvalidConfigurationException.java:68 InvalidConfigurationException.getDetailedExitCode
+    #[test]
+    fn blaze_only_invalid_configuration_cause_keeps_a_package_loading_code() {
+        use blaze_build_config::fragment::InvalidConfigurationException;
+        let e = ToolchainException::with_cause(
+            ToolchainExceptionKind::InvalidToolchainLabel,
+            "invalid registered toolchain '//t:t': no such package",
+            Arc::new(InvalidConfigurationException::with_package_loading_code(
+                "no such package 't'",
+                PackageLoadingCode::PackageMissing as i32,
+            )),
+        );
+        let detailed = toolchain_exception_detailed_exit_code(&e);
+        assert_eq!(detailed.message, "no such package 't'");
+        assert_eq!(
+            detailed.code,
+            FailureCode::PackageLoading(PackageLoadingCode::PackageMissing)
+        );
+    }
 }

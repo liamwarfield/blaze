@@ -117,13 +117,26 @@ fn class_cast_text(class: &str, in_java_base: bool, target: &str) -> String {
 pub(crate) struct JavaRuntimeException {
     /// The Java class (`Throwable.toString()` starts with it).
     pub(crate) class: &'static str,
-    /// `getMessage()`.
-    pub(crate) message: String,
+    /// `getMessage()`: `None` for an exception made without a message (a bare `checkNotNull`).
+    pub(crate) message: Option<String>,
 }
 
+impl JavaRuntimeException {
+    /// `Throwable.toString()`: the class name, followed by ": " and the message when there is
+    /// one.
+    // Java (JDK): java/lang/Throwable.java Throwable.toString
+    pub(crate) fn to_java_string(&self) -> String {
+        match &self.message {
+            Some(message) => format!("{}: {message}", self.class),
+            None => self.class.to_string(),
+        }
+    }
+}
+
+/// The message, as a string concatenation shows `getMessage()`: "null" when there is none.
 impl std::fmt::Display for JavaRuntimeException {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
+        f.write_str(self.message.as_deref().unwrap_or("null"))
     }
 }
 
@@ -142,7 +155,15 @@ pub(crate) const STRING_INDEX_OUT_OF_BOUNDS_EXCEPTION: &str =
 pub(crate) fn runtime_exception(class: &'static str, message: impl Into<String>) -> io::Error {
     io::Error::other(JavaRuntimeException {
         class,
-        message: message.into(),
+        message: Some(message.into()),
+    })
+}
+
+/// An `io::Error` carrying a [`JavaRuntimeException`] of `class` made without a message.
+pub(crate) fn runtime_exception_without_message(class: &'static str) -> io::Error {
+    io::Error::other(JavaRuntimeException {
+        class,
+        message: None,
     })
 }
 
@@ -1462,5 +1483,27 @@ mod tests {
             class_cast_message(&serde_json::Value::Null, "java.lang.String"),
             "class java.lang.Object cannot be cast to class java.lang.String (java.lang.Object and java.lang.String are in module java.base of loader 'bootstrap')"
         );
+    }
+}
+
+#[cfg(test)]
+mod message_tests {
+    use super::*;
+
+    /// Not in the Java tests: an exception made without a message prints as its class alone
+    /// (`Throwable.toString()`), and as "null" where its message is concatenated.
+    #[test]
+    fn blaze_only_runtime_exception_without_message_prints_its_class_alone() {
+        let e = runtime_exception_without_message(NULL_POINTER_EXCEPTION);
+        let runtime = as_runtime_exception(&e).unwrap();
+        assert_eq!(runtime.message, None);
+        assert_eq!(runtime.to_java_string(), "java.lang.NullPointerException");
+        assert_eq!(e.to_string(), "null");
+        let e = runtime_exception(NULL_POINTER_EXCEPTION, "m");
+        assert_eq!(
+            as_runtime_exception(&e).unwrap().to_java_string(),
+            "java.lang.NullPointerException: m"
+        );
+        assert_eq!(e.to_string(), "m");
     }
 }

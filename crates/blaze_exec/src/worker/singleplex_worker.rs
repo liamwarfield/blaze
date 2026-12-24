@@ -444,9 +444,15 @@ impl SingleplexWorker {
                 status.set_killed();
                 if let Some(work_dir) = &sandboxed_work_dir {
                     // Java: com/google/devtools/build/lib/worker/SandboxedWorker.java:225 SandboxedWorker.destroy
-                    // Caught IOException while deleting workdir (logged).
-                    if work_dir.delete_tree().is_ok() && hardened {
-                        let _ = sandbox_helpers::get_tmp_dir_path(work_dir).delete_tree();
+                    let deleted = work_dir.delete_tree().and_then(|()| {
+                        if hardened {
+                            sandbox_helpers::get_tmp_dir_path(work_dir).delete_tree()
+                        } else {
+                            Ok(())
+                        }
+                    });
+                    if let Err(e) = deleted {
+                        log_deleting_workdir_failure(&e);
                     }
                 }
             }
@@ -543,7 +549,16 @@ impl Worker for SingleplexWorker {
             if st.process.is_none() {
                 self.add_shutdown_hook(&mut st);
                 let process = self.create_process(client_env)?;
-                // Created worker process %s for worker id %d (logged).
+                // Java: com/google/devtools/build/lib/worker/SingleplexWorker.java:136 SingleplexWorker.prepareExecution
+                blaze_util::server_logger::info(
+                    "com.google.devtools.build.lib.worker.SingleplexWorker",
+                    "prepareExecution",
+                    &format!(
+                        "Created worker process {} for worker id {}",
+                        process.get_process_id(),
+                        self.base.worker_id
+                    ),
+                );
                 self.base.status.maybe_update_status(Status::Alive);
                 let stdout = process.get_input_stream().expect("worker stdout is a pipe");
                 st.recording_input_stream = Some(Arc::new(Mutex::new(RecordingInputStream::new(
@@ -577,7 +592,8 @@ impl Worker for SingleplexWorker {
         Ok(())
     }
 
-    /// PORT: the JDK's process reaper is not ported. Once a worker process has exited, the JDK
+    /// PORT: the JDK's process reaper is skipped (docs/not-ported.md, 2026-12-23, the JDK process
+    /// reaper's effect on a dead worker's stdin). Once a worker process has exited, the JDK
     /// replaces its stdin with `ProcessBuilder.NullOutputStream`, so Java's write fails with
     /// `java.io.IOException: Stream closed`; here the write reaches the closed pipe and fails with
     /// `Broken pipe`. Which of the two Java reports depends on whether the reaper ran before the
@@ -657,9 +673,17 @@ impl Worker for SingleplexWorker {
     fn destroy(&self) {
         {
             let mut protocol = self.shared.worker_protocol.lock();
-            if let Some(p) = protocol.take() {
-                // Caught IOException while closing worker protocol (logged).
-                let _ = p.close();
+            if let Some(p) = protocol.take()
+                && let Err(e) = p.close()
+            {
+                // The protocols close the process's streams: Java's exception is an IOException.
+                // Java: com/google/devtools/build/lib/worker/SingleplexWorker.java:214 SingleplexWorker.destroy
+                blaze_util::server_logger::warning(
+                    "com.google.devtools.build.lib.worker.SingleplexWorker",
+                    "destroy",
+                    "Caught IOException while closing worker protocol.",
+                    Some(&blaze_shell::java_process::java_io_exception_to_string(&e)),
+                );
             }
         }
         let process = {
@@ -682,16 +706,18 @@ impl Worker for SingleplexWorker {
         self.base.status.set_killed();
         if let Some(sandboxed) = &self.sandboxed {
             // SandboxedWorker.destroy: the inaccessible helpers, the cgroup, the work dir and
-            // the hardened sandbox's tmp dir. An IOException ends the cleanup (logged).
+            // the hardened sandbox's tmp dir. An IOException ends the cleanup and is logged.
             let helpers = sandboxed.inaccessible_helpers.lock();
             if let Some(file) = &helpers.file
-                && file.delete().is_err()
+                && let Err(e) = file.delete()
             {
+                log_deleting_workdir_failure(&e);
                 return;
             }
             if let Some(dir) = &helpers.dir
-                && dir.delete().is_err()
+                && let Err(e) = dir.delete()
             {
+                log_deleting_workdir_failure(&e);
                 return;
             }
             drop(helpers);
@@ -702,12 +728,14 @@ impl Worker for SingleplexWorker {
                 // This is only to not leave too much behind in the cgroups tree, can ignore errors.
                 cgroup.destroy();
             }
-            // Caught IOException while deleting workdir (logged).
-            if self.work_dir.delete_tree().is_err() {
+            if let Err(e) = self.work_dir.delete_tree() {
+                log_deleting_workdir_failure(&e);
                 return;
             }
-            if sandboxed.hardened_sandbox_options.is_some() {
-                let _ = sandbox_helpers::get_tmp_dir_path(&self.work_dir).delete_tree();
+            if sandboxed.hardened_sandbox_options.is_some()
+                && let Err(e) = sandbox_helpers::get_tmp_dir_path(&self.work_dir).delete_tree()
+            {
+                log_deleting_workdir_failure(&e);
             }
         }
     }
@@ -763,4 +791,17 @@ impl fmt::Display for SingleplexWorker {
             self.base.worker_id
         )
     }
+}
+
+/// The catch of `SandboxedWorker.destroy`: a file system error while deleting the inaccessible
+/// helpers, the work dir or the hardened sandbox's tmp dir, with the exception the native layer
+/// throws for it as the cause.
+// Java: com/google/devtools/build/lib/worker/SandboxedWorker.java:242 SandboxedWorker.destroy
+fn log_deleting_workdir_failure(e: &io::Error) {
+    blaze_util::server_logger::warning(
+        "com.google.devtools.build.lib.worker.SandboxedWorker",
+        "destroy",
+        "Caught IOException while deleting workdir.",
+        Some(&blaze_vfs::java_exception_class::vfs_exception_to_string(e)),
+    );
 }

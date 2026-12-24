@@ -247,8 +247,7 @@ impl JsonTraceFileWriter {
             self.queue
                 .send(QueuedTraceData::Other(Box::new(ThreadMetadata::current())));
         }
-        // PORT: the bounded queue is the semaphore of event slots and the condition the
-        // consumer waits on.
+        // PORT: skipped (rust-idiom): the bounded queue is the semaphore of event slots and the condition the consumer waits on: JsonTraceFileWriter.notifyConsumer
         self.queue.send(data);
     }
 }

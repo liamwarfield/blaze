@@ -13,6 +13,9 @@ use super::worker_factory::WorkerFactoryApi;
 use super::worker_key::WorkerKey;
 use super::worker_process_status::Status;
 
+/// The source class of the key pools' server-log records.
+const WORKER_KEY_POOL: &str = "com.google.devtools.build.lib.worker.WorkerPoolImpl$WorkerKeyPool";
+
 /// What `borrowWorker` throws: `IOException` or `InterruptedException`.
 #[derive(Debug)]
 pub enum BorrowError {
@@ -356,8 +359,6 @@ struct KeyPoolState {
 /// of a single worker key.
 // Java: com/google/devtools/build/lib/worker/WorkerPoolImpl.java:209 WorkerPoolImpl.WorkerKeyPool
 struct WorkerKeyPool {
-    /// Read only by Java's logging, which is skipped.
-    #[allow(dead_code)]
     key: Arc<WorkerKey>,
     max: i32,
     factory: Arc<dyn WorkerFactoryApi>,
@@ -397,7 +398,17 @@ impl WorkerKeyPool {
                 );
                 st.idle_workers
                     .retain(|w| w.get_worker_id() != worker.get_worker_id());
-                // Evicted %s worker (id %d, key hash %d). (logged)
+                // Java: com/google/devtools/build/lib/worker/WorkerPoolImpl.java:236 WorkerPoolImpl.WorkerKeyPool.evictWorkers
+                blaze_util::server_logger::info(
+                    WORKER_KEY_POOL,
+                    "evictWorkers",
+                    &format!(
+                        "Evicted {} worker (id {}, key hash {}).",
+                        worker.get_worker_key().get_mnemonic(),
+                        worker.get_worker_id(),
+                        worker.get_worker_key().hash_code()
+                    ),
+                );
             }
             // TODO(b/323880131): Move postponing of invalidation from {@code
             // WorkerLifecycleManager} here, since all we need to do is to update the statuses. We
@@ -578,10 +589,19 @@ impl WorkerKeyPool {
             .collect()
     }
 
-    // Java: com/google/devtools/build/lib/worker/WorkerPoolImpl.java:402 WorkerPoolImpl.WorkerKeyPool.reset
+    // Java: com/google/devtools/build/lib/worker/WorkerPoolImpl.java:386 WorkerPoolImpl.WorkerKeyPool.reset
     fn reset(&self) {
         self.state.lock().shrunk = 0;
-        // PORT: skipped, logging ("clearing shrunk values for %s (key hash %d) worker pool").
+        // Java: com/google/devtools/build/lib/worker/WorkerPoolImpl.java:388 WorkerPoolImpl.WorkerKeyPool.reset
+        blaze_util::server_logger::info(
+            WORKER_KEY_POOL,
+            "reset",
+            &format!(
+                "clearing shrunk values for {} (key hash {}) worker pool",
+                self.key.get_mnemonic(),
+                self.key.hash_code()
+            ),
+        );
     }
 
     /// Destroys all workers created in this pool.
@@ -592,8 +612,16 @@ impl WorkerKeyPool {
             self.factory.destroy_worker(worker.get_worker_key(), worker);
         }
         for worker in st.active_set.values() {
-            // Interrupting and shutting down active worker %s (id %d) due to pool shutdown
-            // (logged).
+            // Java: com/google/devtools/build/lib/worker/WorkerPoolImpl.java:399 WorkerPoolImpl.WorkerKeyPool.close
+            blaze_util::server_logger::info(
+                WORKER_KEY_POOL,
+                "close",
+                &format!(
+                    "Interrupting and shutting down active worker {} (id {}) due to pool shutdown",
+                    self.key.get_mnemonic(),
+                    worker.get_worker_id()
+                ),
+            );
             self.factory.destroy_worker(worker.get_worker_key(), worker);
         }
     }

@@ -706,12 +706,9 @@ impl Element {
 // Java: (JDK 25.0.1 sources; the oracle runs 25.0.2) java.xml com/sun/org/apache/xalan/internal/xsltc/trax/TransformerImpl.java:732 TransformerImpl.transform, :846 TransformerImpl.postErrorToListener; java.xml jdk/xml/internal/TransformErrorListener.java:60 TransformErrorListener.error
 fn transform(root: &Element, out: &OutputStream) {
     let text = serialize_document(root);
-    let mut out = out.borrow_mut();
-    if out
-        .write_all(text.as_bytes())
-        .and_then(|()| out.flush())
-        .is_err()
-    {
+    // Two calls into the stream, each under its own lock (see `OutputStream`).
+    let written = out.lock().write_all(text.as_bytes());
+    if written.and_then(|()| out.lock().flush()).is_err() {
         panic!("java.lang.IllegalStateException: XML output failed");
     }
 }
@@ -785,7 +782,7 @@ fn escape_attribute_value(value: &str, out: &mut String) {
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
+    use parking_lot::Mutex;
 
     use super::*;
 
@@ -839,8 +836,8 @@ mod tests {
         }
     }
 
-    fn recording(fail_write: bool, fail_flush: bool) -> Rc<RefCell<RecordingStream>> {
-        Rc::new(RefCell::new(RecordingStream {
+    fn recording(fail_write: bool, fail_flush: bool) -> Arc<Mutex<RecordingStream>> {
+        Arc::new(Mutex::new(RecordingStream {
             bytes: Vec::new(),
             flushes: 0,
             fail_write,
@@ -855,7 +852,7 @@ mod tests {
         let stream = recording(false, false);
         let out: OutputStream = stream.clone();
         transform(&Element::new("query"), &out);
-        let stream = stream.borrow();
+        let stream = stream.lock();
         assert_eq!(
             String::from_utf8(stream.bytes.clone()).unwrap(),
             "<?xml version=\"1.1\" encoding=\"UTF-8\" standalone=\"no\"?>\n<query/>\n"

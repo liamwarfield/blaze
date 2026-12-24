@@ -84,6 +84,7 @@ pub fn get_all_rdeps_unbounded_parallel(
 ) -> QueryTaskFuture<()> {
     let valid_rdep_uniquifier = env.create_sky_key_uniquifier();
     let unfiltered_universe = |_: &SkyKey| true;
+    // PORT: skipped (rust-idiom): the visitor is a struct literal made where Java calls its factory, and the shared uniquifier is made once before it, as the factory's constructor does: RdepsUnboundedVisitor.Factory.<init>
     eval_with_parallel_visitor_callback(env, expression, context, &|| RdepsUnboundedVisitor {
         env,
         valid_rdep_uniquifier: &valid_rdep_uniquifier,
@@ -165,6 +166,7 @@ pub fn get_rdeps_in_universe_bounded_parallel(
     callback: &dyn Callback<Target>,
 ) -> QueryTaskFuture<()> {
     let valid_rdep_min_depth_uniquifier = env.create_min_depth_sky_key_uniquifier();
+    // PORT: skipped (rust-idiom): the visitor is a struct literal made where Java calls its factory, and the shared uniquifier is made once before it, as the factory's constructor does: RdepsBoundedVisitor.Factory.<init>
     eval_with_parallel_visitor_callback(env, expression, context, &|| RdepsBoundedVisitor {
         env,
         depth,
@@ -196,6 +198,7 @@ pub fn get_deps_unbounded_parallel(
     caller: &QueryExpression,
 ) -> QueryTaskFuture<()> {
     let valid_dep_uniquifier = env.create_sky_key_uniquifier();
+    // PORT: skipped (rust-idiom): the visitor is a struct literal made where Java calls its factory, and the shared uniquifier is made once before it, as the factory's constructor does: DepsUnboundedVisitor.Factory.<init>
     eval_with_parallel_visitor_callback(env, expression, context, &|| DepsUnboundedVisitor {
         env,
         valid_dep_uniquifier: &valid_dep_uniquifier,

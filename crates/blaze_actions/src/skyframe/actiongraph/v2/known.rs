@@ -7,6 +7,8 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::hash::Hash;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use blaze_collect::{NestedSet, NestedSetNode};
 use blaze_protos::analysis;
@@ -17,30 +19,40 @@ use crate::actions::artifact::Artifact;
 
 use super::aquery_output_handler::AqueryOutputHandler;
 
-/// `BaseCache`: the id table (`cache` + `nextId`).
+/// `BaseCache`: the id table (`cache` + `nextId`), shared by the parallel tasks of aquery's
+/// streamed outputs.
 // Java: com/google/devtools/build/lib/skyframe/actiongraph/v2/BaseCache.java:24 BaseCache
 pub struct BaseCache<K> {
-    cache: HashMap<K, u32>,
-    next_id: u32,
+    // Java: com/google/devtools/build/lib/skyframe/actiongraph/v2/BaseCache.java:25 BaseCache.cache
+    cache: Mutex<HashMap<K, u32>>,
+    // Java: com/google/devtools/build/lib/skyframe/actiongraph/v2/BaseCache.java:29 BaseCache.nextId
+    next_id: AtomicU32,
 }
 
 impl<K: Eq + Hash> BaseCache<K> {
+    // Java: com/google/devtools/build/lib/skyframe/actiongraph/v2/BaseCache.java:31 BaseCache.<init>
     pub fn new() -> Self {
         BaseCache {
-            cache: HashMap::new(),
-            next_id: 1,
+            cache: Mutex::new(HashMap::new()),
+            next_id: AtomicU32::new(1),
         }
     }
 
     /// Returns `(id, is_new)`: the existing id, or a fresh id the caller must emit a proto for.
+    ///
+    /// PORT: Java reads its concurrent map, and on a miss takes the cache's monitor, reads again,
+    /// and takes the next id and stores it under the monitor; the proto is created and emitted
+    /// after the monitor is released. Here one mutex covers the read and the store, and the
+    /// caller creates and emits the proto after it returns, so an id is taken and stored once per
+    /// key and the proto is made outside the lock, as in Java.
     // Java: com/google/devtools/build/lib/skyframe/actiongraph/v2/BaseCache.java:46 BaseCache.dataToIdAndStreamOutputProto
-    fn id_for(&mut self, key: K) -> (u32, bool) {
-        if let Some(id) = self.cache.get(&key) {
+    fn id_for(&self, key: K) -> (u32, bool) {
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(id) = cache.get(&key) {
             return (*id, false);
         }
-        let id = self.next_id;
-        self.next_id += 1;
-        self.cache.insert(key, id);
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        cache.insert(key, id);
         (id, true)
     }
 }
@@ -59,9 +71,9 @@ impl KnownPathFragments {
     }
 
     pub fn data_to_id_and_stream_output_proto(
-        &mut self,
+        &self,
         path_fragment: &PathFragment,
-        out: &mut dyn AqueryOutputHandler,
+        out: &dyn AqueryOutputHandler,
     ) -> u32 {
         let (id, is_new) = self.base.id_for(path_fragment.clone());
         if is_new {
@@ -105,9 +117,9 @@ impl KnownArtifacts {
     }
 
     pub fn data_to_id_and_stream_output_proto(
-        &mut self,
+        &self,
         artifact: &Artifact,
-        out: &mut dyn AqueryOutputHandler,
+        out: &dyn AqueryOutputHandler,
     ) -> u32 {
         let (id, is_new) = self.base.id_for(artifact.clone());
         if is_new {
@@ -134,7 +146,7 @@ pub struct KnownNestedSets {
 impl KnownNestedSets {
     // Java: com/google/devtools/build/lib/skyframe/actiongraph/v2/KnownNestedSets.java:28 KnownNestedSets.<init>
     // PORT: the output handler and KnownArtifacts are arguments of
-    // `data_to_id_and_stream_output_proto` (the caches are borrowed mutably one at a time).
+    // `data_to_id_and_stream_output_proto` (the dump owns the caches side by side).
     pub fn new() -> Self {
         KnownNestedSets {
             base: BaseCache::new(),
@@ -142,10 +154,10 @@ impl KnownNestedSets {
     }
 
     pub fn data_to_id_and_stream_output_proto(
-        &mut self,
+        &self,
         nested_set: &NestedSet<Artifact>,
-        known_artifacts: &mut KnownArtifacts,
-        out: &mut dyn AqueryOutputHandler,
+        known_artifacts: &KnownArtifacts,
+        out: &dyn AqueryOutputHandler,
     ) -> u32 {
         // Java: com/google/devtools/build/lib/skyframe/actiongraph/v2/KnownNestedSets.java:33 KnownNestedSets.transformToKey
         let (id, is_new) = self.base.id_for(nested_set.to_node());
@@ -193,9 +205,9 @@ impl KnownConfigurations {
     }
 
     pub fn data_to_id_and_stream_output_proto(
-        &mut self,
+        &self,
         config: &BuildConfigurationEvent,
-        out: &mut dyn AqueryOutputHandler,
+        out: &dyn AqueryOutputHandler,
     ) -> u32 {
         use blaze_protos::JavaMessage;
         let key = (
@@ -233,9 +245,9 @@ impl KnownAspectDescriptors {
     }
 
     pub fn data_to_id_and_stream_output_proto(
-        &mut self,
+        &self,
         aspect_descriptor: &AspectDescriptor,
-        out: &mut dyn AqueryOutputHandler,
+        out: &dyn AqueryOutputHandler,
     ) -> u32 {
         let (id, is_new) = self.base.id_for(aspect_descriptor.clone());
         if is_new {
@@ -271,9 +283,9 @@ impl KnownRuleClassStrings {
     }
 
     pub fn data_to_id_and_stream_output_proto(
-        &mut self,
+        &self,
         rule_class_string: &str,
-        out: &mut dyn AqueryOutputHandler,
+        out: &dyn AqueryOutputHandler,
     ) -> u32 {
         let (id, is_new) = self.base.id_for(rule_class_string.to_string());
         if is_new {
@@ -303,9 +315,9 @@ impl KnownTargets {
     }
 
     pub fn data_to_id_and_stream_output_proto(
-        &mut self,
+        &self,
         target_identifier: (&str, Option<&str>),
-        out: &mut dyn AqueryOutputHandler,
+        out: &dyn AqueryOutputHandler,
     ) -> u32 {
         let key = (
             target_identifier.0.to_string(),

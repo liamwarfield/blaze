@@ -2108,4 +2108,21 @@ mod param_file_write_action_test {
         execute(&context, &action).unwrap();
         assert!(f.output_artifact.get_path().is_executable().unwrap());
     }
+
+    // Java: com/google/devtools/build/lib/analysis/actions/ParamFileWriteActionTest.java:113 ParamFileWriteActionTest.testWriteCommandLineWithoutTreeArtifactExpansion
+    #[test]
+    fn test_write_command_line_without_tree_artifact_expansion() {
+        let f = create_artifacts();
+        let action = f.create_parameter_file_write_action(
+            NestedSetBuilder::empty_set(Order::STABLE_ORDER),
+            create_normal_command_line(),
+            false,
+        );
+        let context = f.action_execution_context();
+        let action_result = execute(&context, &action).unwrap();
+        assert!(action_result.spawn_results().is_empty());
+        let output_path = f.output_artifact.get_path();
+        let content = blaze_vfs::file_system_utils::read_content_as_latin1(&output_path).unwrap();
+        assert_eq!(content.trim(), "--flag1\n--flag2\n--flag3\nvalue1\nvalue2");
+    }
 }

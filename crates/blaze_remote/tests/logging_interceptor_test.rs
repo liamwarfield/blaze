@@ -20,6 +20,8 @@ use async_trait::async_trait;
 use blaze_events::ui::Clock;
 use blaze_protos::JavaMessage;
 use blaze_protos::google::protobuf::{Any, Timestamp};
+use blaze_remote::authandtls::google_auth_utils::GoogleAuthLibraryCallCredentials;
+use blaze_remote::authandtls::google_credentials::{self, GoogleAuthException};
 use blaze_remote::grpc::channel::ResponseStream;
 use blaze_remote::grpc::channel::testing::channel_to;
 use blaze_remote::grpc::stubs::action_cache_server::{ActionCache, ActionCacheServer};
@@ -30,7 +32,7 @@ use blaze_remote::grpc::stubs::content_addressable_storage_server::{
 };
 use blaze_remote::grpc::stubs::execution_server::{Execution, ExecutionServer};
 use blaze_remote::grpc::{
-    CallOptions, ClientInterceptor, Method, ReferenceCountedChannel, methods,
+    CallCredentials, CallOptions, ClientInterceptor, Method, ReferenceCountedChannel, methods,
 };
 use blaze_remote::logging::{
     InMemoryLogEntrySink, LoggingHandler, LoggingInterceptor, RawLoggingHandler, raw,
@@ -1621,4 +1623,150 @@ fn test_query_write_status_call_ok() {
         ..Default::default()
     };
     t.verify_log_stream_write(expected_entry);
+}
+
+/// Call credentials whose every `getRequestMetadata` fails with what `error` makes.
+struct FailingCallCredentials(Box<dyn Fn() -> std::io::Error + Send + Sync>);
+
+#[async_trait]
+impl CallCredentials for FailingCallCredentials {
+    async fn get_request_metadata(
+        &self,
+        _uri: &str,
+    ) -> std::io::Result<Vec<(String, Vec<String>)>> {
+        Err((self.0)())
+    }
+}
+
+/// The status of the one entry the log holds for a `Read` whose call credentials fail with what
+/// `error` makes (the call never reaches the server).
+fn status_logged_for_failing_credentials(
+    error: impl Fn() -> std::io::Error + Send + Sync + 'static,
+) -> blaze_remote::reapi::rpc::Status {
+    status_logged_for_call_credentials(Arc::new(FailingCallCredentials(Box::new(error))))
+}
+
+/// The status of the one entry the log holds for a `Read` whose call credentials, `credentials`,
+/// fail (the call never reaches the server).
+fn status_logged_for_call_credentials(
+    credentials: Arc<dyn CallCredentials>,
+) -> blaze_remote::reapi::rpc::Status {
+    let t = LoggingInterceptorTest::set_up();
+    let service = ByteStreamServer::new(ByteStreamImplBase::new());
+    let handler: MockLoggingHandler<ReadRequest, ReadResponse> =
+        MockLoggingHandler::new(RpcCallDetails::default());
+    let interceptor = t.get_interceptor_with_always_this_handler(&handler, t.log_stream.clone());
+    let channel = t.channel(service, interceptor);
+    let request = ReadRequest {
+        resource_name: "test".to_string(),
+        ..Default::default()
+    };
+    let (replies, end) = block_on(async {
+        read_all(
+            channel
+                .server_streaming::<ReadRequest, ReadResponse>(
+                    methods::READ,
+                    request,
+                    CallOptions::new().with_call_credentials(Some(credentials)),
+                )
+                .await,
+        )
+        .await
+    });
+    assert!(replies.is_empty());
+    end.unwrap_err();
+    let entries = t.log_stream.entries();
+    assert_eq!(entries.len(), 1);
+    entries[0].status.clone().unwrap()
+}
+
+/// Not in the Java tests: a retryable google-auth failure of the call credentials is logged with
+/// code 14 and the exception's `toString()`. The text is that of the oracle's record
+/// `~/.cache/blaze/work/remote-9/cred-probe-oracle-1223.out` (case `token-500`, the
+/// `--remote_grpc_log` entry of its first GetCapabilities call, port and account as recorded).
+#[test]
+fn blaze_only_retryable_google_auth_failure_is_logged_with_its_class() {
+    let message = "Error getting access token for service account: 500 Internal Server Error\nPOST http://127.0.0.1:35461/token\n{\"error\":\"probe_failure\"}, iss: probe@probe-project.iam.gserviceaccount.com";
+    let status = status_logged_for_failing_credentials(move || {
+        GoogleAuthException::create_with_token_endpoint_response_exception(500, message).into()
+    });
+    assert_eq!(status.code, 14);
+    assert_eq!(
+        status.message,
+        format!("com.google.auth.oauth2.GoogleAuthException: {message}")
+    );
+}
+
+/// Not in the Java tests: a google-auth failure that is not retryable is logged with code 16 and
+/// the exception's `toString()`. The text is that of the oracle's record
+/// `~/.cache/blaze/work/remote-9/cred-probe-oracle-1223-400.out` (case `token-400`, port and
+/// account as recorded).
+#[test]
+fn blaze_only_google_auth_failure_not_retryable_is_logged_with_its_class() {
+    let message = "Error getting access token for service account: 400 Bad Request\nPOST http://127.0.0.1:56341/token\n{\"error\":\"invalid_grant\"}, iss: probe@probe-project.iam.gserviceaccount.com";
+    let status = status_logged_for_failing_credentials(move || {
+        GoogleAuthException::create_with_token_endpoint_response_exception(400, message).into()
+    });
+    assert_eq!(status.code, 16);
+    assert_eq!(
+        status.message,
+        format!("com.google.auth.oauth2.GoogleAuthException: {message}")
+    );
+}
+
+/// Not in the Java tests, and not oracle-checked (no record holds a credential helper's failure
+/// in the gRPC log): a credential helper that exits with code 1 fails the call credentials with
+/// its `CredentialHelperException` (CredentialHelper.getCredentials, rethrown as is by
+/// CredentialHelperCredentials.getRequestMetadata), which grpc-auth logs as UNAUTHENTICATED with
+/// the exception's `toString()`. The class name is the one blaze_repo_fetch's
+/// `IoException::to_java_string` gives for that kind (`IoExceptionKind::java_class_name`).
+#[test]
+fn blaze_only_credential_helper_failure_is_logged_with_its_class() {
+    let message = "Failed to get credentials for 'https://127.0.0.1/' from helper '/fake/credential-helper': process exited with code 1. stderr: ";
+    let status = status_logged_for_failing_credentials(move || {
+        std::io::Error::other(
+            blaze_repo_fetch::authandtls::credentialhelper::credential_helper_exception(message),
+        )
+    });
+    assert_eq!(status.code, 16);
+    assert_eq!(
+        status.message,
+        format!(
+            "com.google.devtools.build.lib.authandtls.credentialhelper.CredentialHelperException: {message}"
+        )
+    );
+}
+
+/// Not in the Java tests: a GDCH service account (no audience given) fails its refresh with a
+/// `NullPointerException`, which grpc-auth logs as UNAUTHENTICATED with the exception's
+/// `toString()`. Code and text are those of the oracle's record
+/// `~/.cache/blaze/work/remote-9/transport-probe-oracle-1223-gdch.out` (case `gdch`, the
+/// `--remote_grpc_log` entry of its GetCapabilities call). The key is the made-up RSA key of the
+/// certificate fixtures; the token URI, a closed port on 127.0.0.1, is not reached (the refresh
+/// fails before any request).
+#[test]
+fn blaze_only_gdch_credentials_failure_is_logged_as_its_null_pointer_exception() {
+    let key = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/data/jdk_cert_fixtures/keys/ca.key"
+    ))
+    .unwrap();
+    let json = serde_json::json!({
+        "type": "gdch_service_account",
+        "format_version": "1",
+        "project": "p",
+        "private_key_id": "k",
+        "private_key": key,
+        "name": "n",
+        "token_uri": "http://127.0.0.1:1/token",
+    });
+    let credentials = google_credentials::from_stream(json.to_string().as_bytes()).unwrap();
+    let status = status_logged_for_call_credentials(Arc::new(
+        GoogleAuthLibraryCallCredentials::new(credentials),
+    ));
+    assert_eq!(status.code, 16);
+    assert_eq!(
+        status.message,
+        "java.lang.NullPointerException: Audience are not configured for GDCH service account. Specify the audience by calling createWithGDCHAudience."
+    );
 }

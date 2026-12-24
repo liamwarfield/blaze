@@ -148,14 +148,18 @@ pub struct ExternalFilesHelper {
     /// `numExternalFilesLogged`: a fresh helper (a fresh `ExternalFilesHelper` in Java, also from
     /// `cloneWithFreshExternalFilesKnowledge`) starts at 0.
     num_external_files_logged: std::sync::atomic::AtomicI32,
+    max_num_external_files_to_log: i32,
 }
 
-/// `maxNumExternalFilesToLog` of `ExternalFilesHelper.create` outside tests.
-///
-/// PORT: Java uses 0 under `TestType.isInTest()` ("mostly spam during unit and integration
-/// tests"); Blaze's tests have no server log sink, so the records go nowhere there.
-// Java: com/google/devtools/build/lib/skyframe/ExternalFilesHelper.java:93 ExternalFilesHelper.create
-const MAX_NUM_EXTERNAL_FILES_TO_LOG: i32 = 100;
+/// The `maxNumExternalFilesToLog` that `ExternalFilesHelper.create` passes: the
+/// `createForTesting` value 0 when `in_test` (`TestType.isInTest()`, a server started inside a
+/// test), 100 otherwise. `in_test` is an argument because `TestType` caches its answer.
+// Java: com/google/devtools/build/lib/skyframe/ExternalFilesHelper.java:85 ExternalFilesHelper.create
+// Java: com/google/devtools/build/lib/skyframe/ExternalFilesHelper.java:96 ExternalFilesHelper.createForTesting
+// Java: com/google/devtools/build/lib/skyframe/ExternalFilesHelper.java:107 ExternalFilesHelper.createForTesting
+fn max_num_external_files_to_log(in_test: bool) -> i32 {
+    if in_test { 0 } else { 100 }
+}
 
 impl ExternalFilesHelper {
     // Java: com/google/devtools/build/lib/skyframe/ExternalFilesHelper.java:80 ExternalFilesHelper.create
@@ -184,6 +188,25 @@ impl ExternalFilesHelper {
         repo_contents_cache_path: Option<Path>,
         knowledge: Arc<ExternalFilesKnowledgeState>,
     ) -> ExternalFilesHelper {
+        Self::new(
+            pkg_locator,
+            external_file_action,
+            directories,
+            repo_contents_cache_path,
+            knowledge,
+            max_num_external_files_to_log(blaze_util::test_type::TestType::is_in_test()),
+        )
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/ExternalFilesHelper.java:67 ExternalFilesHelper.<init>
+    fn new(
+        pkg_locator: Arc<RwLock<PathPackageLocator>>,
+        external_file_action: ExternalFileAction,
+        directories: LoadingDirectories,
+        repo_contents_cache_path: Option<Path>,
+        knowledge: Arc<ExternalFilesKnowledgeState>,
+        max_num_external_files_to_log: i32,
+    ) -> ExternalFilesHelper {
         ExternalFilesHelper {
             pkg_locator,
             external_file_action,
@@ -191,6 +214,7 @@ impl ExternalFilesHelper {
             repo_contents_cache_path,
             knowledge,
             num_external_files_logged: std::sync::atomic::AtomicI32::new(0),
+            max_num_external_files_to_log,
         }
     }
 
@@ -230,12 +254,13 @@ impl ExternalFilesHelper {
 
     // Java: com/google/devtools/build/lib/skyframe/ExternalFilesHelper.java:250 ExternalFilesHelper.cloneWithFreshExternalFilesKnowledge
     pub fn clone_with_fresh_external_files_knowledge(&self) -> ExternalFilesHelper {
-        Self::create_with_knowledge(
+        Self::new(
             self.pkg_locator.clone(),
             self.external_file_action,
             self.directories.clone(),
             self.repo_contents_cache_path.clone(),
             Arc::default(),
+            self.max_num_external_files_to_log,
         )
     }
 
@@ -333,7 +358,7 @@ impl ExternalFilesHelper {
                         .num_external_files_logged
                         .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
                         + 1
-                        < MAX_NUM_EXTERNAL_FILES_TO_LOG
+                        < self.max_num_external_files_to_log
                 {
                     blaze_util::server_logger::info(
                         "com.google.devtools.build.lib.skyframe.ExternalFilesHelper",
@@ -523,5 +548,18 @@ impl FileStateFunction {
             Ok(v) => Ok(Some(v)),
             Err(e) => Err(file_state_function_exception(e).into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // No Java test: ExternalFilesHelper.java:85-93 (create: 100 outside a test) and :107-118
+    // (createForTesting: 0).
+    #[test]
+    fn blaze_only_create_logs_no_external_files_in_a_test() {
+        assert_eq!(max_num_external_files_to_log(true), 0);
+        assert_eq!(max_num_external_files_to_log(false), 100);
     }
 }

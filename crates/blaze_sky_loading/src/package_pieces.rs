@@ -654,7 +654,9 @@ impl EvalMacroFunction {
             }
         }
 
-        // PORT: the load time metric is not ported (profiling only).
+        // No load time: Java computes one (EvalMacroFunction.java:190) only for `Metrics`, which
+        // afterDoneLoadingPackagePiece never reads at the pin (PackageFactory.java:415; the TODO
+        // at :448).
         if let Err(e) = package_piece_builder.build_partial() {
             return Err(PieceException::Package(e).rethrow());
         }

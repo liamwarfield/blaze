@@ -96,6 +96,7 @@ pub struct CompletedTargetData {
 
 /// This event is fired as soon as a top-level target is completed.
 // Java: com/google/devtools/build/lib/analysis/TargetCompleteEvent.java:76 TargetCompleteEvent
+// PORT: skipped (dead-at-pin): the executable data is built and has a getter, but nothing reads it: TargetCompleteEvent.ExecutableTargetData.<init>
 #[derive(Debug)]
 pub struct TargetCompleteEvent {
     label: Label,
@@ -353,6 +354,7 @@ fn make_output_group_proto(
 }
 
 // Java: com/google/devtools/build/lib/analysis/TargetCompleteEvent.java:293 TargetCompleteEvent.addFilesDirectlyToProtoField
+// Java: com/google/devtools/build/lib/analysis/TargetCompleteEvent.java:302 TargetCompleteEvent.addFilesDirectlyToProtoField
 fn add_files_directly_to_proto_field<'a>(
     completion_context: &CompletionContext,
     add_file: &mut Vec<bes::File>,
@@ -390,7 +392,7 @@ fn add_files_directly_to_proto_field<'a>(
     );
 }
 
-// Java: com/google/devtools/build/lib/analysis/TargetCompleteEvent.java:308 TargetCompleteEvent.filterFilesets
+// Java: com/google/devtools/build/lib/analysis/TargetCompleteEvent.java:328 TargetCompleteEvent.filterFilesets
 fn filter_filesets<'a>(
     artifacts: impl Iterator<Item = &'a Artifact>,
 ) -> impl Iterator<Item = &'a Artifact> {
@@ -413,7 +415,7 @@ pub fn new_file(
 }
 
 /// Creates a `File` proto for a path under a root.
-// Java: com/google/devtools/build/lib/analysis/TargetCompleteEvent.java:339 TargetCompleteEvent.newFile
+// Java: com/google/devtools/build/lib/analysis/TargetCompleteEvent.java:368 TargetCompleteEvent.newFile
 pub fn new_file_for_path(
     root: &ArtifactRoot,
     root_relative_path: &PathFragment,
@@ -690,6 +692,7 @@ impl blaze_events::Postable for AspectConfiguredBuildEvent {}
 /// The build event half of `AspectCompleteEvent` (posted by `blaze_sky_exec`): fired as soon as a
 /// top-level aspect is either built or fails.
 // Java: com/google/devtools/build/lib/analysis/AspectCompleteEvent.java:42 AspectCompleteEvent
+// PORT: skipped (dead-at-pin): no caller (TargetCompleteEvent has its own of that name): AspectCompleteEvent.getLegacyFilteredImportantArtifacts
 #[derive(Clone, Debug)]
 pub struct AspectCompleteBuildEvent {
     label: Label,

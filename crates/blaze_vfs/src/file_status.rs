@@ -135,6 +135,7 @@ impl FileStatus {
 
     /// The dirent type for this status.
     // Java: com/google/devtools/build/lib/unix/UnixFileStatus.java:55 UnixFileStatus.getDirentType
+    // PORT: skipped (rust-idiom): the mode test of the static helper is inlined here, its only caller: UnixFileStatus.getDirentTypeFromMode
     pub fn get_dirent_type(&self) -> DirentType {
         if self.is_special_file() {
             DirentType::Unknown

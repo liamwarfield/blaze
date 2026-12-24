@@ -15,8 +15,7 @@
 //! - [`actions`]: `actions/FileStateValue`, `actions/FileValue`, `FileContentsProxy`.
 //! - [`file_state`] (FILE_STATE, `ExternalFilesHelper`), [`file`] (FILE),
 //!   [`directory_listing`] (DIRECTORY_LISTING_STATE, DIRECTORY_LISTING).
-//! - [`repos`]: REPOSITORY_MAPPING, REPOSITORY_DIRECTORY, the [`repos::ExternalRepos`] seam and
-//!   [`repos::OracleRepos`].
+//! - [`repos`]: REPOSITORY_MAPPING, REPOSITORY_DIRECTORY and the [`repos::ExternalRepos`] seam.
 //! - [`build_file_name`], [`exceptions`], [`package_lookup`] (PACKAGE_LOOKUP),
 //!   [`local_repository_lookup`], [`containing_package_lookup`],
 //!   [`ignored_subdirectories`] (IGNORED_SUBDIRECTORIES, `cmdline/IgnoredSubdirectories`),

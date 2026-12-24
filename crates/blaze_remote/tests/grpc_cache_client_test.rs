@@ -10,11 +10,12 @@
 //! of a test are registered first and the server is started (`fake_server.start()`) before the
 //! first call.
 //!
-//! Java creates the client with `GoogleCredentials` read from a JSON file and removes them from
-//! the calls again in a `CallCredentialsInterceptor` ("to allow testing with dummy ones").
-//! `GoogleAuthUtils.newGoogleCredentialsFromFile` is not ported, so the client gets dummy call
-//! credentials that add one marker header, and the port of the interceptor checks that every
-//! call carries the marker and removes it.
+//! As in Java, the client gets `GoogleCredentials` read from a JSON key file that holds only the
+//! Java test's made-up values (`GoogleAuthUtils.newGoogleCredentialsFromFile`), and a
+//! `CallCredentialsInterceptor` checks that every call carries them and removes them from the
+//! call's options before the call credentials are applied, so that no token is ever requested.
+//! No test makes the fake server answer UNAUTHENTICATED or PERMISSION_DENIED, so the provider's
+//! `refresh` is never called.
 //!
 //! Java futures are eager; where a test starts a transfer and cancels it, the port drives the
 //! future until the server has the call and cancels it by dropping it.
@@ -41,8 +42,12 @@ use blaze_exec::actions::{
     VirtualActionInput,
 };
 use blaze_exec::util::FileOutErr;
+use blaze_optdefs::misc::auth_and_tls_options::AuthAndTLSOptions;
 use blaze_optdefs::misc::remote_options::RemoteOptions;
 use blaze_protos::JavaMessage;
+use blaze_remote::authandtls::google_auth_utils::{
+    new_call_credentials_provider, new_google_credentials_from_file,
+};
 use blaze_remote::authandtls::{CallCredentialsProvider, new_cache_headers_interceptor};
 use blaze_remote::chunker::Chunker;
 use blaze_remote::combined_cache::CombinedCache;
@@ -55,7 +60,7 @@ use blaze_remote::common::{
 };
 use blaze_remote::grpc::channel::CapabilitiesFetcher;
 use blaze_remote::grpc::{
-    CallCredentials, CallListener, ClientInterceptor, Method, ReferenceCountedChannel,
+    CallCredentials, CallListener, CallOptions, ClientInterceptor, Method, ReferenceCountedChannel,
 };
 use blaze_remote::grpc_cache_client::GrpcCacheClient;
 use blaze_remote::merkletree::{BlobPolicy, MerkleTree, MerkleTreeComputer, MerkleTreeUploader};
@@ -191,55 +196,34 @@ impl Backoff for MockBackoff {
     }
 }
 
-/// The header the dummy call credentials add.
-const DUMMY_CREDENTIALS_HEADER: &str = "x-dummy-call-credentials";
-
-/// The dummy call credentials of the test client.
-struct DummyCallCredentials;
-
-#[async_trait]
-impl CallCredentials for DummyCallCredentials {
-    async fn get_request_metadata(&self, _uri: &str) -> io::Result<Vec<(String, Vec<String>)>> {
-        Ok(vec![(
-            DUMMY_CREDENTIALS_HEADER.to_string(),
-            vec!["dummy".to_string()],
-        )])
-    }
+// Java: com/google/devtools/build/lib/remote/GrpcCacheClientTest.java:252 GrpcCacheClientTest.CallCredentialsInterceptor
+struct CallCredentialsInterceptor {
+    credentials: Option<Arc<dyn CallCredentials>>,
 }
-
-struct DummyCallCredentialsProvider {
-    credentials: Arc<dyn CallCredentials>,
-}
-
-impl CallCredentialsProvider for DummyCallCredentialsProvider {
-    fn get_call_credentials(&self) -> Option<Arc<dyn CallCredentials>> {
-        Some(self.credentials.clone())
-    }
-
-    fn refresh(&self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-// Java: com/google/devtools/build/lib/remote/GrpcCacheClientTest.java:262 GrpcCacheClientTest.CallCredentialsInterceptor
-struct CallCredentialsInterceptor;
 
 impl ClientInterceptor for CallCredentialsInterceptor {
     fn intercept_call(
         &self,
         _method: &Method,
-        headers: &mut MetadataMap,
+        _headers: &mut MetadataMap,
     ) -> Option<Box<dyn CallListener>> {
+        None
+    }
+
+    // Java: com/google/devtools/build/lib/remote/GrpcCacheClientTest.java:260 GrpcCacheClientTest.CallCredentialsInterceptor.interceptCall
+    fn intercept_call_options(&self, _method: &Method, options: &mut CallOptions) {
         // assertThat(callOptions.getCredentials()).isEqualTo(credentials);
-        assert_eq!(
-            headers
-                .get(DUMMY_CREDENTIALS_HEADER)
-                .map(|v| v.to_str().unwrap()),
-            Some("dummy")
+        let same = match (&options.call_credentials, &self.credentials) {
+            (Some(call), Some(client)) => Arc::ptr_eq(call, client),
+            (None, None) => true,
+            _ => false,
+        };
+        assert!(
+            same,
+            "the call does not carry the client's call credentials"
         );
         // Remove the call credentials to allow testing with dummy ones.
-        headers.remove(DUMMY_CREDENTIALS_HEADER);
-        None
+        options.call_credentials = None;
     }
 }
 
@@ -466,11 +450,38 @@ impl Fixture {
         backoff_supplier: BackoffSupplier,
         max_outbound_message_size: i32,
     ) -> Arc<GrpcCacheClient> {
-        // PORT: see the file comment for the credentials.
+        let mut auth_tls_options = AuthAndTLSOptions::default();
+        auth_tls_options.use_google_default_credentials = true;
+        // `new Scratch()`: a file system of its own in Java, so the key file is kept out of the
+        // test's exec root here (a sibling tree under the test's directory).
+        let creds_file = self
+            .exec_root
+            .get_parent_directory()
+            .and_then(|execroot| execroot.get_parent_directory())
+            .unwrap()
+            .get_relative_str("scratch/execroot/main/creds.json");
+        creds_file
+            .get_parent_directory()
+            .unwrap()
+            .create_directory_and_parents()
+            .unwrap();
+        auth_tls_options.google_credentials = Some(creds_file.get_path_string().to_string());
+        auth_tls_options.google_auth_scopes = vec!["dummy.scope".to_string()];
+
+        // The Java test's made-up values (`JsonObject.toString()`); nothing here is a real key.
+        let json = r#"{"type":"authorized_user","client_id":"some_client","client_secret":"foo","refresh_token":"bar"}"#;
+        fs_utils::write_content(&creds_file, json.as_bytes()).unwrap();
+
+        let contents = fs_utils::read_content(&creds_file).unwrap();
         let call_credentials_provider: Arc<dyn CallCredentialsProvider> =
-            Arc::new(DummyCallCredentialsProvider {
-                credentials: Arc::new(DummyCallCredentials),
-            });
+            new_call_credentials_provider(Some(
+                new_google_credentials_from_file(
+                    Some(&contents),
+                    &auth_tls_options.google_auth_scopes,
+                )
+                .unwrap(),
+            ));
+        let creds = call_credentials_provider.get_call_credentials();
 
         let retrier = new_remote_retrier(
             backoff_supplier,
@@ -482,7 +493,7 @@ impl Fixture {
         // The interceptor added last runs first.
         let interceptors: Vec<Arc<dyn ClientInterceptor>> = vec![
             Arc::new(new_cache_headers_interceptor(remote_options)),
-            Arc::new(CallCredentialsInterceptor),
+            Arc::new(CallCredentialsInterceptor { credentials: creds }),
         ];
         // Single.just(ServerCapabilities.getDefaultInstance())
         let capabilities_fetcher: CapabilitiesFetcher = Arc::new(

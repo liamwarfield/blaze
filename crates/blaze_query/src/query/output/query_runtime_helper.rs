@@ -4,8 +4,9 @@
 //! PORT: the Java interface lives in `lib/runtime`; `blaze_runtime` sits above the query crates
 //! that use it, so it is ported next to the query output types.
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::Arc;
+
+use parking_lot::Mutex;
 
 use blaze_protos::failure_details::{self, FailureDetail, failure_detail::Category};
 use blaze_vfs::Path;
@@ -71,7 +72,7 @@ pub fn create(
     let path = working_directory.get_relative_str(output_file);
     // Java: com/google/devtools/build/lib/runtime/QueryRuntimeHelper.java:116 FileQueryRuntimeHelper.<init>
     match path.get_output_stream() {
-        Ok(file) => Ok(Rc::new(RefCell::new(file))),
+        Ok(file) => Ok(Arc::new(Mutex::new(file))),
         Err(_) => Err(QueryRuntimeHelperException {
             message: format!(
                 "Could not open query output file {}",
@@ -88,7 +89,7 @@ mod tests {
     use blaze_vfs::{DigestHashFunction, FileSystemExt, UnixFileSystem};
 
     fn stdout() -> OutputStream {
-        Rc::new(RefCell::new(Vec::<u8>::new()))
+        Arc::new(Mutex::new(Vec::<u8>::new()))
     }
 
     // QueryRuntimeHelper has no JUnit test at the pin; these check the factory's two branches.
@@ -97,7 +98,7 @@ mod tests {
         let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
         let out = stdout();
         let got = create(&out, &fs.get_path("/tmp"), "").unwrap();
-        assert!(Rc::ptr_eq(&out, &got));
+        assert!(Arc::ptr_eq(&out, &got));
     }
 
     #[test]
@@ -107,7 +108,7 @@ mod tests {
         let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
         let wd = fs.get_path(dir.to_str().unwrap());
         let out = create(&stdout(), &wd, "out.txt").unwrap();
-        std::io::Write::write_all(&mut *out.borrow_mut(), b"//x:y\n").unwrap();
+        std::io::Write::write_all(&mut *out.lock(), b"//x:y\n").unwrap();
         drop(out);
         assert_eq!(std::fs::read(dir.join("out.txt")).unwrap(), b"//x:y\n");
         let Err(err) = create(&stdout(), &wd, "missing-dir/out.txt") else {
@@ -132,7 +133,7 @@ mod tests {
         let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
         let wd = fs.get_path(dir.to_str().unwrap());
         let out = create(&stdout(), &wd, "\u{c3}\u{a9}\u{ff}.txt").unwrap();
-        std::io::Write::write_all(&mut *out.borrow_mut(), b"x\n").unwrap();
+        std::io::Write::write_all(&mut *out.lock(), b"x\n").unwrap();
         drop(out);
         use std::os::unix::ffi::OsStrExt;
         let name = std::ffi::OsStr::from_bytes(b"\xc3\xa9\xff.txt");

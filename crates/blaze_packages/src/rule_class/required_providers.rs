@@ -21,6 +21,7 @@ pub enum RequiredProvidersConstraint {
 
 /// Providers a dependency must advertise: a disjunction of conjunctive sets of builtin
 /// (named by Java class simple name) and Starlark providers (Java `RequiredProviders`).
+// PORT: skipped (rust-idiom): the derived PartialEq compares constraint, builtin_providers and starlark_providers as Java does: RequiredProviders.equals
 // Java: com/google/devtools/build/lib/packages/RequiredProviders.java:44 RequiredProviders
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequiredProviders {

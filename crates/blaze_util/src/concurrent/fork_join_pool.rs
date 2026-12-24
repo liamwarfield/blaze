@@ -38,10 +38,17 @@
 //!   from outside the pool is rejected with a `RejectedExecutionException` (message left empty:
 //!   the JDK constructs it without one); once no task is queued or running the pool is
 //!   terminated and its workers end. `awaitTermination`, `isShutdown`, `isTerminated`.
+//! - `shutdownNow` ([`ForkJoinPool::shutdown_now`]; JDK 25.0.1 src.zip, ForkJoinPool.java:4075,
+//!   :2746 `tryTerminate`): the pool stops. `execute` from outside the pool is rejected as after
+//!   `shutdown`; the workers other than the calling thread are interrupted; every queued task is
+//!   taken out and cancelled, so a future of `submit` reports its cancellation; a worker takes no
+//!   task after the stop, and an interruptible task it took before is cancelled instead of run;
+//!   the pool terminates once its workers have ended. It returns an empty list, and does nothing
+//!   on a terminated pool.
 //!
 //! Left out: `asyncMode` true (no caller passes it: `unreachable!`), `submit` / `invoke` / joins
 //! and results, the common pool (no caller forks from a thread outside every pool:
-//! `unreachable!`), `shutdownNow`, `close`,
+//! `unreachable!`), `close`,
 //! `awaitQuiescence`, the statistics (`getStealCount`, ...), custom uncaught exception handlers,
 //! `getParallelism` and the other accessors, saturation and minimum-runnable settings.
 //!
@@ -76,7 +83,7 @@
 use std::any::Any;
 use std::cell::RefCell;
 use std::collections::VecDeque;
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
@@ -86,7 +93,7 @@ use parking_lot::{Condvar, Mutex, MutexGuard, RwLock};
 
 use super::executor::{Executor, ExecutorService, RejectedExecutionException, Runnable};
 use super::interruptible_wait::Monitor;
-use crate::thread_interrupt::{self, InterruptedException};
+use crate::thread_interrupt::{self, InterruptedException, ThreadInterrupt};
 
 /// The JDK's documented default keep-alive time of a worker that finds no work.
 const KEEP_ALIVE: Duration = Duration::from_secs(60);
@@ -219,6 +226,8 @@ struct ParkedDeque {
 enum RunState {
     Running,
     Shutdown,
+    /// Stopped by [`ForkJoinPool::shutdown_now`] (the JDK's `STOP` bit); terminated next.
+    Stop,
     Terminated,
 }
 
@@ -245,6 +254,10 @@ struct State {
     lent_slots: usize,
     /// The deques of parks with the continue flag, the latest park last.
     parked: Vec<ParkedDeque>,
+    /// The threads of the live workers, by worker id, for the interrupts of
+    /// [`ForkJoinPool::shutdown_now`] (the owners of the worker queues, JDK 25.0.1 src.zip,
+    /// ForkJoinPool.java:2848 `interruptAll`).
+    worker_threads: Vec<(u64, std::thread::ThreadId, ThreadInterrupt)>,
 }
 
 struct Inner {
@@ -273,6 +286,10 @@ struct Inner {
     execute_calls: AtomicUsize,
     #[cfg(test)]
     test_hooks: TestHooks,
+    /// Makes the next thread start fail, as a thread factory that refuses a thread
+    /// ([`ForkJoinPool::fail_next_worker_spawn_for_testing`]).
+    #[cfg(any(test, feature = "testing"))]
+    fail_next_spawn: AtomicBool,
 }
 
 /// Points where a test makes a worker fail or waits on it.
@@ -288,8 +305,6 @@ pub(crate) struct TestHooks {
     /// Runs on the next worker that leaves, after it has decided to leave and before the pool
     /// stops counting it.
     pub(crate) before_deregister: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    /// Makes the next thread start fail, as a thread factory that refuses a thread.
-    pub(crate) fail_next_spawn: AtomicBool,
     /// Runs on the next parked frame that finds its slot lent, before it takes the slot, with
     /// the pool's lock released.
     pub(crate) before_take_lent: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -523,6 +538,7 @@ impl ForkJoinPool {
                     forced_blocks: 0,
                     lent_slots: 0,
                     parked: Vec::new(),
+                    worker_threads: Vec::new(),
                 }),
                 budget: RwLock::new(None),
                 work: Condvar::new(),
@@ -531,6 +547,8 @@ impl ForkJoinPool {
                 execute_calls: AtomicUsize::new(0),
                 #[cfg(test)]
                 test_hooks: TestHooks::default(),
+                #[cfg(any(test, feature = "testing"))]
+                fail_next_spawn: AtomicBool::new(false),
             }),
         }
     }
@@ -544,6 +562,13 @@ impl ForkJoinPool {
                 .as_ref()
                 .is_some_and(|stack| stack.pool.id == self.inner.id)
         })
+    }
+
+    /// Whether the calling thread is a worker thread of any pool, the thread-class test that
+    /// picks `submit`'s adapter (ForkJoinPool.java:3211). A thread that stands for a worker
+    /// ([`WorkerSlot::hold_as_worker`]) counts, as in [`ForkJoinPool::is_current_worker_pool`].
+    fn is_current_thread_a_worker() -> bool {
+        STACK.with(|s| s.borrow().is_some())
     }
 
     #[cfg(test)]
@@ -572,7 +597,7 @@ impl ForkJoinPool {
             && st.idle == 0
             && inner.slot_free(&st)
             && st.live < inner.worker_limit(&st)
-            && st.run_state != RunState::Terminated
+            && st.run_state < RunState::Stop
         {
             inner.add_worker(&mut st, true);
         }
@@ -609,6 +634,16 @@ impl ForkJoinPool {
         (st.lent_slots, st.parked.len())
     }
 
+    /// Makes the next worker start of this pool fail, as a thread factory that refuses a thread:
+    /// the start panics with Java's `OutOfMemoryError` ("unable to create native thread").
+    ///
+    /// PORT: no Java counterpart; a test hook, public for blaze_skyframe's engine tests (the
+    /// `testing` feature).
+    #[cfg(any(test, feature = "testing"))]
+    pub fn fail_next_worker_spawn_for_testing(&self) {
+        self.inner.fail_next_spawn.store(true, Ordering::SeqCst);
+    }
+
     #[cfg(test)]
     pub(crate) fn test_hooks(&self) -> &TestHooks {
         &self.inner.test_hooks
@@ -624,6 +659,336 @@ impl ForkJoinPool {
 impl Default for ForkJoinPool {
     fn default() -> Self {
         ForkJoinPool::new()
+    }
+}
+
+/// What [`ForkJoinPool::submit`] and [`ForkJoinPool::invoke_all`] run: Java's `Callable`. It
+/// throws by panicking (see the `throwable` module).
+pub type Callable<T> = Box<dyn FnOnce() -> T + Send + 'static>;
+
+impl ForkJoinPool {
+    /// `submit(task)` from a thread that is not a worker of any pool: the callable as an
+    /// interruptible task ([`InterruptibleTask`]), queued as `execute` queues a task (so after
+    /// `shutdown` it is rejected the same way).
+    // Java (JDK 25.0.2): java.base java/util/concurrent/ForkJoinPool.java:3208 ForkJoinPool.submit
+    pub fn submit<T: Send + 'static>(&self, task: Callable<T>) -> Arc<InterruptibleTask<T>> {
+        // PORT: skipped (dead-at-pin): every caller of submit(Callable) on a ForkJoinPool at the pin (ActionGraphProtoOutputFormatterCallback.java:163, SequencedSkyframeExecutor.java:605) runs on the command thread and makes the pool a few lines before (:159-160, :601-603), so none is a worker thread of any pool; Java gives a worker of any pool a ForkJoinTask.AdaptedCallable instead (ForkJoinPool.java:3211-3212), and pushes a worker of this pool's task onto its own queue (poolSubmit :2616-2617): ForkJoinPool.submit (from a worker of any pool)
+        crate::check_state!(
+            !Self::is_current_thread_a_worker(),
+            "ForkJoinPool.submit called from a worker of a pool"
+        );
+        let f = InterruptibleTask::adapt(task);
+        self.pool_submit(&f);
+        f
+    }
+
+    /// `invokeAll(tasks)`: each callable as an interruptible task, all queued, then joined from
+    /// the last to the first; the tasks, all done, in their order. If the joining thread is
+    /// interrupted (or anything else is thrown), every task is cancelled with an interrupt of
+    /// its runner and the exception leaves.
+    // Java (JDK 25.0.2): java.base java/util/concurrent/ForkJoinPool.java:3387 ForkJoinPool.invokeAll
+    // Java (JDK 25.0.2): java.base java/util/concurrent/ForkJoinPool.java:3365 ForkJoinPool.invokeAll
+    pub fn invoke_all<T: Send + 'static>(
+        &self,
+        tasks: Vec<Callable<T>>,
+    ) -> Result<Vec<Arc<InterruptibleTask<T>>>, InterruptedException> {
+        // PORT: skipped (dead-at-pin): every caller of invokeAll on a ForkJoinPool at the pin (ActionGraphProtoOutputFormatterCallback.java:164, SequencedSkyframeExecutor.java:606) runs on the command thread and makes the pool a few lines before (:159-160, :601-603), so none is a worker thread of any pool; Java adapts every task as interruptible whatever the thread (ForkJoinPool.java:3371), pushes a worker of this pool's tasks onto its own queue (poolSubmit :2616-2617), and the join on a worker thread of any pool helps and compensates in its own pool (ForkJoinTask.java:488-491, :497-499): ForkJoinPool.invokeAll (from a worker of any pool)
+        crate::check_state!(
+            !Self::is_current_thread_a_worker(),
+            "ForkJoinPool.invokeAll called from a worker of a pool"
+        );
+        let mut futures: Vec<Arc<InterruptibleTask<T>>> = Vec::with_capacity(tasks.len());
+        // Whatever is thrown while the tasks are submitted or joined cancels every future made
+        // so far, with an interrupt of its runner, and then leaves (:3379-3383): here a panic of
+        // a submission (a rejection) and the join's InterruptedException.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            for t in tasks {
+                let f = InterruptibleTask::adapt(t);
+                futures.push(f.clone());
+                self.pool_submit(&f);
+            }
+            for f in futures.iter().rev() {
+                f.quietly_join_pool_invoke_all_task()?;
+            }
+            Ok::<(), InterruptedException>(())
+        }));
+        match outcome {
+            Ok(Ok(())) => Ok(futures),
+            Ok(Err(e)) => {
+                for f in &futures {
+                    f.cancel(true);
+                }
+                Err(e)
+            }
+            Err(payload) => {
+                for f in &futures {
+                    f.cancel(true);
+                }
+                std::panic::resume_unwind(payload)
+            }
+        }
+    }
+
+    /// The pool's submission of a task, here from outside the pool: the task's run, queued as
+    /// `execute` queues one.
+    // Java (JDK 25.0.2): java.base java/util/concurrent/ForkJoinPool.java:2614 ForkJoinPool.poolSubmit
+    fn pool_submit<T: Send + 'static>(&self, f: &Arc<InterruptibleTask<T>>) {
+        // A queued task the pool drops without running it is cancelled, as the JDK's pool
+        // cancels each task it takes out of a queue unrun (JDK 25.0.1 src.zip,
+        // ForkJoinPool.java:2830 `cleanQueues` under `shutdownNow`, and `WorkQueue.cancelTasks`
+        // at :1862, `deregisterWorker`, for the deque of a worker that died).
+        let mut unrun = CancelUnrun(Some(f.clone()));
+        self.execute(Box::new(move || {
+            if let Some(f) = unrun.0.take() {
+                f.run();
+            }
+        }));
+    }
+}
+
+/// The future of a queued submission, cancelled (`cancel(false)`) if its task is dropped before
+/// it runs.
+// Java (JDK 25.0.1): java.base java/util/concurrent/ForkJoinPool.java:2830 ForkJoinPool.cleanQueues
+struct CancelUnrun<T: Send + 'static>(Option<Arc<InterruptibleTask<T>>>);
+
+impl<T: Send + 'static> Drop for CancelUnrun<T> {
+    fn drop(&mut self) {
+        if let Some(f) = self.0.take() {
+            f.cancel(false);
+        }
+    }
+}
+
+/// The outcome of an [`InterruptibleTask`] as `get` reports it: Java's `ExecutionException`
+/// over the task's exception, or over a `CancellationException` (an `InterruptibleTask` wraps
+/// that one too, ForkJoinTask.java:543-546).
+#[derive(Clone, Debug)]
+pub struct ExecutionException {
+    /// `getCause()`.
+    pub cause: ExecutionCause,
+}
+
+/// The cause of an [`ExecutionException`].
+///
+/// PORT: when the task threw on another thread, Java's `getCause()` is a new instance of the
+/// thrown exception's class that wraps the original, made by reflection (ForkJoinTask.java:545-566,
+/// JDK 25.0.2); Rust cannot make one, so the cause is the original. `Throwables.getRootCause`, the
+/// only reader at the pin (ActionGraphProtoOutputFormatterCallback.java:171,
+/// SequencedSkyframeExecutor.java:613), finds the same exception either way.
+#[derive(Clone, Debug)]
+pub enum ExecutionCause {
+    /// `java.util.concurrent.CancellationException`.
+    Cancellation,
+    /// What the task threw (the payload of its panic).
+    Thrown(Arc<Mutex<super::throwable::Throwable>>),
+}
+
+/// What `Future.get` throws.
+#[derive(Clone, Debug)]
+pub enum GetError {
+    /// The waiting thread was interrupted.
+    Interrupted(InterruptedException),
+    /// The task completed abnormally.
+    Execution(ExecutionException),
+}
+
+/// The state of an [`InterruptibleTask`]: Java's `status`, its result or exception, and
+/// `runner`.
+struct TaskState<T> {
+    /// `callable`, until the task runs.
+    callable: Option<Callable<T>>,
+    outcome: TaskOutcome<T>,
+    /// `runner`: the thread running the callable.
+    runner: Option<ThreadInterrupt>,
+}
+
+enum TaskOutcome<T> {
+    Pending,
+    Normal(T),
+    Thrown(Arc<Mutex<super::throwable::Throwable>>),
+    Cancelled,
+}
+
+/// `ForkJoinTask.adaptInterruptible(callable)`: an `AdaptedInterruptibleCallable`, the future
+/// [`ForkJoinPool::submit`] and [`ForkJoinPool::invoke_all`] give back. Its run records the
+/// running thread, so that `cancel(true)` interrupts it; a caller waiting in `get` never runs
+/// the task itself (`setNoUserHelp`, ForkJoinTask.java:1646).
+// Java (JDK 25.0.2): java.base java/util/concurrent/ForkJoinTask.java:1705 ForkJoinTask.AdaptedInterruptibleCallable
+// Java (JDK 25.0.2): java.base java/util/concurrent/ForkJoinTask.java:1642 ForkJoinTask.InterruptibleTask
+pub struct InterruptibleTask<T> {
+    monitor: Arc<Monitor<TaskState<T>>>,
+}
+
+impl<T: Send + 'static> InterruptibleTask<T> {
+    // Java (JDK 25.0.2): java.base java/util/concurrent/ForkJoinTask.java:1468 ForkJoinTask.adaptInterruptible
+    fn adapt(callable: Callable<T>) -> Arc<InterruptibleTask<T>> {
+        Arc::new(InterruptibleTask {
+            monitor: Monitor::new(TaskState {
+                callable: Some(callable),
+                outcome: TaskOutcome::Pending,
+                runner: None,
+            }),
+        })
+    }
+
+    /// Runs the callable on the calling worker, unless the task is already done (cancelled);
+    /// whatever it throws becomes the task's exception, `Error`s included. On a worker of a pool
+    /// that is stopping ([`ForkJoinPool::shutdown_now`]) the task is cancelled instead, with an
+    /// interrupt of its runner, the calling thread.
+    // Java (JDK 25.0.2): java.base java/util/concurrent/ForkJoinTask.java:507 ForkJoinTask.doExec
+    // Java (JDK 25.0.2): java.base java/util/concurrent/ForkJoinTask.java:1649 ForkJoinTask.InterruptibleTask.exec
+    fn run(&self) {
+        {
+            let mut st = self.monitor.lock();
+            // doExec: only a task not yet done runs (:508).
+            if !matches!(st.outcome, TaskOutcome::Pending) {
+                return;
+            }
+            // The flag is cleared and this thread recorded as the runner (:1650-1651).
+            thread_interrupt::interrupted();
+            st.runner = Some(ThreadInterrupt::current());
+        }
+        // A worker thread whose pool is stopping cancels the task, which interrupts this thread as
+        // its runner, and does not run it (JDK 25.0.1 src.zip, ForkJoinTask.java:1653-1655). The
+        // pool's state is read with the task's lock released: no pool lock is taken under it.
+        let stopping = CURRENT_WORKER.with(|c| {
+            c.borrow()
+                .as_ref()
+                .is_some_and(|(pool, _)| pool.state.lock().run_state == RunState::Stop)
+        });
+        if stopping {
+            self.cancel(true);
+            self.monitor.lock().runner = None;
+            return;
+        }
+        let callable = {
+            let mut st = self.monitor.lock();
+            // The callable runs only if the task is still not done; the runner is forgotten
+            // however the run ends (JDK 25.0.1 src.zip, ForkJoinTask.java:1658, :1666).
+            if !matches!(st.outcome, TaskOutcome::Pending) {
+                st.runner = None;
+                return;
+            }
+            st.callable.take().expect("an interruptible task runs once")
+        };
+        // The callable's value is the result; whatever it throws, an Error included, is the
+        // task's exception (:1657-1661, :511-513).
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(callable));
+        let mut st = self.monitor.lock();
+        // The runner is forgotten when the run ends, however it ends (:1665).
+        st.runner = None;
+        // A cancel that came first stays the outcome (setDone and trySetThrown leave a done
+        // status alone, :339-345, :358).
+        if matches!(st.outcome, TaskOutcome::Pending) {
+            st.outcome = match result {
+                Ok(value) => TaskOutcome::Normal(value),
+                Err(payload) => TaskOutcome::Thrown(Arc::new(Mutex::new(
+                    super::throwable::Throwable::from_panic(payload),
+                ))),
+            };
+        }
+        drop(st);
+        self.monitor.signal_all();
+    }
+
+    /// `cancel(mayInterruptIfRunning)`: marks the task cancelled unless it is done, wakes its
+    /// waiters, and with `true` interrupts the thread running it. `true` if the task is now
+    /// cancelled (also when it already was), `false` if it had completed.
+    // Java (JDK 25.0.2): java.base java/util/concurrent/ForkJoinTask.java:1684 ForkJoinTask.InterruptibleTask.cancel
+    // Java (JDK 25.0.2): java.base java/util/concurrent/ForkJoinTask.java:1672 ForkJoinTask.InterruptibleTask.interruptIfRunning
+    // Java (JDK 25.0.2): java.base java/util/concurrent/ForkJoinTask.java:339 ForkJoinTask.trySetCancelled
+    pub fn cancel(&self, may_interrupt_if_running: bool) -> bool {
+        let mut st = self.monitor.lock();
+        match st.outcome {
+            TaskOutcome::Pending => {}
+            // A task cancelled before answers true (:1687).
+            TaskOutcome::Cancelled => return true,
+            TaskOutcome::Normal(_) | TaskOutcome::Thrown(_) => return false,
+        }
+        st.outcome = TaskOutcome::Cancelled;
+        let runner = st.runner.clone();
+        drop(st);
+        self.monitor.signal_all();
+        if may_interrupt_if_running && let Some(runner) = runner {
+            runner.interrupt();
+        }
+        true
+    }
+
+    /// Runs the task on the calling thread, as a worker that took it runs it (for tests).
+    #[cfg(test)]
+    pub(crate) fn run_for_testing(&self) {
+        self.run();
+    }
+
+    /// `isDone()`.
+    pub fn is_done(&self) -> bool {
+        !matches!(self.monitor.lock().outcome, TaskOutcome::Pending)
+    }
+
+    /// `isCancelled()`.
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self.monitor.lock().outcome, TaskOutcome::Cancelled)
+    }
+
+    /// `get()`: waits for the task; its value, or an [`ExecutionException`] over what it threw or
+    /// over its cancellation. A waiting thread that is interrupted (before the wait, if the task
+    /// is not done, or during it) gets [`GetError::Interrupted`], its flag cleared.
+    // Java (JDK 25.0.2): java.base java/util/concurrent/ForkJoinTask.java:1011 ForkJoinTask.get
+    // Java (JDK 25.0.2): java.base java/util/concurrent/ForkJoinTask.java:537 ForkJoinTask.getException
+    pub fn get(&self) -> Result<T, GetError>
+    where
+        T: Clone,
+    {
+        // PORT: skipped (dead-at-pin): every caller of get on these futures at the pin (ActionGraphProtoOutputFormatterCallback.java:166 and :170, SequencedSkyframeExecutor.java:608 and :612) runs on the command thread, so none is a worker thread of any pool; Java's wait on a worker thread helps and compensates in that worker's pool (ForkJoinTask.awaitDone, ForkJoinTask.java:488-491, :497-499), where this wait on the task's monitor would hold the worker's slot: ForkJoinTask.get (from a worker of any pool)
+        crate::check_state!(
+            !ForkJoinPool::is_current_thread_a_worker(),
+            "ForkJoinTask.get called from a worker of a pool"
+        );
+        let mut st = self.monitor.lock();
+        if matches!(st.outcome, TaskOutcome::Pending) {
+            // An interrupt already set ends the call; else the wait is interruptible
+            // (:1015-1016).
+            if thread_interrupt::interrupted() {
+                return Err(GetError::Interrupted(InterruptedException));
+            }
+            self.monitor
+                .wait_while_interruptibly(
+                    &mut st,
+                    |st| matches!(st.outcome, TaskOutcome::Pending),
+                    None,
+                )
+                .map_err(GetError::Interrupted)?;
+        }
+        match &st.outcome {
+            TaskOutcome::Normal(value) => Ok(value.clone()),
+            TaskOutcome::Thrown(t) => Err(GetError::Execution(ExecutionException {
+                cause: ExecutionCause::Thrown(t.clone()),
+            })),
+            TaskOutcome::Cancelled => Err(GetError::Execution(ExecutionException {
+                cause: ExecutionCause::Cancellation,
+            })),
+            TaskOutcome::Pending => unreachable!("the wait ends only when the task is done"),
+        }
+    }
+
+    /// `quietlyJoinPoolInvokeAllTask(0L)`: waits for the task without reporting its outcome;
+    /// `Err` if the waiting thread is interrupted before the wait (the task not done) or during
+    /// it.
+    // Java (JDK 25.0.2): java.base java/util/concurrent/ForkJoinTask.java:1122 ForkJoinTask.quietlyJoinPoolInvokeAllTask
+    fn quietly_join_pool_invoke_all_task(&self) -> Result<(), InterruptedException> {
+        let mut st = self.monitor.lock();
+        if matches!(st.outcome, TaskOutcome::Pending) {
+            if thread_interrupt::interrupted() {
+                return Err(InterruptedException);
+            }
+            self.monitor.wait_while_interruptibly(
+                &mut st,
+                |st| matches!(st.outcome, TaskOutcome::Pending),
+                None,
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -735,7 +1100,9 @@ pub fn fork(runnable: Runnable) {
 /// queued tasks: under the pool's [`SpareThreadBudget`], or whatever its cap when `force`. On a
 /// thread with no slot, or inside another `managed_block`, `f` just runs.
 ///
-/// PORT: no Java counterpart (blocking engine, deleted in stage 7; see the module note).
+/// PORT: no Java counterpart (blocking engine, deleted in stage 7; see the module note). It also
+/// stands for the JDK's `ForkJoinPool.managedBlock` under the untimed waits of the queue and the
+/// stack (blocking_queue.rs, `Elements::wait_untimed`), so stage 7 keeps it or a reduced form.
 /// Invariants it keeps, which the engine relies on: (1) the pool's threads that run a task and
 /// are not blocked stay at most `parallelism`; (2) its live workers stay at most `parallelism`
 /// plus its blocked threads; (3) a block gives its slot back before it waits for anything, so
@@ -909,11 +1276,13 @@ impl Inner {
     }
 
     fn signal_work_locked(self: &Arc<Inner>, st: &mut State) {
+        // A stopping pool starts no worker (JDK 25.0.1 src.zip, ForkJoinPool.java:1751
+        // `createWorker`).
         if st.idle > 0 {
             self.work.notify_all();
         } else if self.slot_free(st)
             && st.live < self.worker_limit(st)
-            && st.run_state != RunState::Terminated
+            && st.run_state < RunState::Stop
         {
             let force = st.forced_blocks > 0;
             self.add_worker(st, force);
@@ -1255,12 +1624,9 @@ impl Inner {
             builder = builder.stack_size(stack_size);
         }
         let worker_budget = budget.clone();
-        #[cfg(test)]
-        let refused = self
-            .test_hooks
-            .fail_next_spawn
-            .swap(false, Ordering::SeqCst);
-        #[cfg(not(test))]
+        #[cfg(any(test, feature = "testing"))]
+        let refused = self.fail_next_spawn.swap(false, Ordering::SeqCst);
+        #[cfg(not(any(test, feature = "testing")))]
         let refused = false;
         let spawned = if refused {
             Err(std::io::Error::other(
@@ -1308,6 +1674,11 @@ impl Inner {
             lent: Mutex::new(None),
         });
         STACK.with(|s| *s.borrow_mut() = Some(Arc::clone(&stack)));
+        self.state.lock().worker_threads.push((
+            stack.worker,
+            std::thread::current().id(),
+            ThreadInterrupt::current(),
+        ));
         let mut slot_held = false;
         let mut counted_out = false;
         let uncaught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1346,6 +1717,11 @@ impl Inner {
             let task = {
                 let mut st = self.state.lock();
                 loop {
+                    // A stopping pool: the worker ends before it takes another task (JDK 25.0.1
+                    // src.zip, ForkJoinPool.java:1982 `runWorker`).
+                    if st.run_state == RunState::Stop {
+                        return;
+                    }
                     // A spare beyond the limit (its block has ended) ends here.
                     if st.live > self.worker_limit(&st) {
                         return;
@@ -1585,9 +1961,10 @@ impl Inner {
             } else {
                 self.workers.write().retain(|q| !Arc::ptr_eq(q, &queue));
                 let left = std::mem::take(&mut *queue.tasks.lock());
-                if abruptly {
+                if abruptly || st.run_state == RunState::Stop {
                     // The tasks left on the deque of a worker that died are cancelled (only its
-                    // own deque: the parked deques it continued keep theirs).
+                    // own deque: the parked deques it continued keep theirs); so are they under a
+                    // stop, with every other queue below.
                     if !left.is_empty() {
                         self.queued.fetch_sub(left.len(), Ordering::SeqCst);
                     }
@@ -1598,8 +1975,8 @@ impl Inner {
                     // stay queued for the other workers: on top of the latest parked deque it
                     // continues, oldest first, so that the newest stays newest (restart plan r9
                     // section 6, state 1, "Hand-on"), else as submissions. Invariant: every task
-                    // the pool accepts is run, except when the thread that holds it dies
-                    // (`shutdownNow`, which drops queued tasks, is not ported).
+                    // the pool accepts is run, except when the thread that holds it dies or the
+                    // pool stops ([`ForkJoinPool::shutdown_now`]).
                     let worker = stack.worker;
                     match st.parked.iter().rev().find(|r| r.continuer == Some(worker)) {
                         Some(record) => record.deque.tasks.lock().extend(left),
@@ -1613,6 +1990,13 @@ impl Inner {
                     record.continuer = None;
                 }
             }
+            // Under a stop every queue is cleaned again as a worker leaves (JDK 25.0.1 src.zip,
+            // ForkJoinPool.java:1859 `deregisterWorker` calls `tryTerminate`, :2776-2780 cleans).
+            // Invariant: a task pushed after the stop is pushed by a thread on the stack of a live
+            // worker (submissions are rejected), so the cleaning at that worker's exit takes it.
+            if st.run_state == RunState::Stop {
+                self.take_all_queued(&mut cancelled);
+            }
         }
         // Dropped without the state's lock: a resume task's drop takes it.
         drop(cancelled);
@@ -1621,6 +2005,8 @@ impl Inner {
             hook();
         }
         let mut st = self.state.lock();
+        st.worker_threads
+            .retain(|(worker, _, _)| *worker != stack.worker);
         if !counted_out {
             st.live -= 1;
         }
@@ -1631,11 +2017,11 @@ impl Inner {
         // PORT: JDK class ForkJoinPool, `deregisterWorker`, which ends with `signalWork` (a worker
         // woken, or started in place of the one that left) unless the pool terminates; behaviour
         // from its documented contract, not a port of its source (JDK 25.0.1 src.zip:
-        // ForkJoinPool.java:1859-1863; the oracle's JDK is 25.0.2, which ships no source).
-        // Every exit, abrupt or not: a task queued while this worker was leaving (it had found
-        // nothing queued, and the signal of that task saw it still live and started no worker)
-        // is not left without a worker.
-        if self.queued.load(Ordering::SeqCst) > 0 && st.run_state != RunState::Terminated {
+        // ForkJoinPool.java:1859-1863; the oracle's JDK is 25.0.2, which ships no source), and
+        // gives no signal under a stop (:1859). Every exit, abrupt or not: a task queued while
+        // this worker was leaving (it had found nothing queued, and the signal of that task saw
+        // it still live and started no worker) is not left without a worker.
+        if self.queued.load(Ordering::SeqCst) > 0 && st.run_state < RunState::Stop {
             // A thread that cannot start here is outside `run_worker`'s catch: the failure goes
             // to the same handler (restart plan r9 N-33, erratum 10 E4).
             let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1654,10 +2040,26 @@ impl Inner {
         self.try_terminate(&mut st);
     }
 
-    /// Terminates a shut-down pool with no task queued or running and no worker left, with the
-    /// state's lock held (the JDK's pool terminates once its worker count is zero).
+    /// Takes every task out of the submission queue and the deques (parked deques included),
+    /// with the state's lock held, into `out`. The caller drops them after it releases the lock
+    /// (a resume task's drop takes it); a dropped task is cancelled.
+    // Java (JDK 25.0.1): java.base java/util/concurrent/ForkJoinPool.java:2812 ForkJoinPool.cleanQueues
+    fn take_all_queued(&self, out: &mut VecDeque<Task>) {
+        let before = out.len();
+        out.extend(self.submissions.lock().drain(..));
+        for queue in self.workers.read().iter() {
+            out.extend(queue.tasks.lock().drain(..));
+        }
+        let taken = out.len() - before;
+        if taken > 0 {
+            self.queued.fetch_sub(taken, Ordering::SeqCst);
+        }
+    }
+
+    /// Terminates a shut-down or stopped pool with no task queued or running and no worker left,
+    /// with the state's lock held (the JDK's pool terminates once its worker count is zero).
     fn try_terminate(&self, st: &mut State) {
-        if st.run_state == RunState::Shutdown
+        if matches!(st.run_state, RunState::Shutdown | RunState::Stop)
             && self.queued.load(Ordering::SeqCst) == 0
             && st.running == 0
             && st.blocked == 0
@@ -1729,6 +2131,54 @@ impl ExecutorService for ForkJoinPool {
         // Idle workers look again: they end once the pool terminates.
         self.inner.work.notify_all();
         self.inner.try_terminate(&mut st);
+    }
+
+    /// `shutdownNow()`: stops the pool (see the module note) and returns an empty list. The
+    /// first call on a pool that is not terminated interrupts its workers but the calling
+    /// thread; every call before termination takes out and cancels the queued tasks.
+    ///
+    /// PORT: a thread that holds a worker's slot in its place ([`WorkerSlot::hold`]) is not a
+    /// worker and is not interrupted, and a thread blocked in [`managed_block`] returns when its
+    /// wait ends, where the JDK's `managedBlock` throws `InterruptedException` under a stop
+    /// (ForkJoinPool.java:4322-4323); both belong to the blocking engine (no Java counterpart),
+    /// which never stops a pool.
+    // Java (JDK 25.0.1): java.base java/util/concurrent/ForkJoinPool.java:4075 ForkJoinPool.shutdownNow
+    // Java (JDK 25.0.1): java.base java/util/concurrent/ForkJoinPool.java:2746 ForkJoinPool.tryTerminate
+    // Java (JDK 25.0.1): java.base java/util/concurrent/ForkJoinPool.java:2848 ForkJoinPool.interruptAll
+    fn shutdown_now(&self) -> Vec<Runnable> {
+        let inner = &self.inner;
+        let mut cancelled = VecDeque::new();
+        let mut to_interrupt = Vec::new();
+        {
+            let mut st = inner.state.lock();
+            // A terminated pool: no effect (:2748-2749).
+            if st.run_state == RunState::Terminated {
+                return Vec::new();
+            }
+            // The first stop interrupts every worker but the calling thread (:2752-2758).
+            if st.run_state != RunState::Stop {
+                st.run_state = RunState::Stop;
+                let current = std::thread::current().id();
+                to_interrupt = st
+                    .worker_threads
+                    .iter()
+                    .filter(|(_, thread, _)| *thread != current)
+                    .map(|(_, _, interrupt)| interrupt.clone())
+                    .collect();
+            }
+            // Idle workers and threads waiting for a slot look again (`releaseWaiters`, :2773),
+            // and the queued tasks are taken out (`cleanQueues`, :2778).
+            inner.work.notify_all();
+            inner.take_all_queued(&mut cancelled);
+        }
+        for interrupt in to_interrupt {
+            interrupt.interrupt();
+        }
+        // Dropped without the state's lock (a resume task's drop takes it).
+        drop(cancelled);
+        let mut st = inner.state.lock();
+        inner.try_terminate(&mut st);
+        Vec::new()
     }
 
     fn is_shutdown(&self) -> bool {

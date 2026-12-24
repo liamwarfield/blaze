@@ -9,8 +9,6 @@
 //! (`PackageProgressReceiver.reset`, `LoadingPhaseStartedEvent`,
 //! `switchToAnsiAllowingHandler`) are not ported here: they belong to the UI.
 
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use blaze_cmdline::{RepositoryMapping, TargetPatternParser};
@@ -30,6 +28,7 @@ use blaze_query_engine::{
 use blaze_starlark::StarlarkSemantics;
 use blaze_util::string_encoding::latin1_decode;
 use blaze_vfs::{DigestHashFunction, Path, PathFragment};
+use parking_lot::Mutex;
 
 use crate::common::abstract_blaze_query_environment::{
     AbstractBlazeQueryEnvironment, EvaluateQueryError, LabelFilter,
@@ -426,7 +425,7 @@ pub fn do_query(
     // gRPC buffer size. We mainly don't want to send each label individually because the output
     // stream is connected to gRPC, and every write gets converted to one gRPC call.
     let out: OutputStream = if formatter.can_be_buffered() {
-        Rc::new(RefCell::new(BufferedOutputStream::new(
+        Arc::new(Mutex::new(BufferedOutputStream::new(
             env.output.clone(),
             16384,
         )))
@@ -496,7 +495,8 @@ pub fn do_query(
         }
     };
     // Java: com/google/devtools/build/lib/runtime/commands/QueryCommand.java:176 QueryCommand.doQuery
-    if let Err(e) = out.borrow_mut().flush() {
+    let flushed = out.lock().flush();
+    if let Err(e) = flushed {
         return Err(report_and_create_flush_failure_result(
             env,
             &blaze_util::io::io_exception_message(&e),
@@ -536,7 +536,8 @@ pub fn do_query(
         };
         // finally { out.flush(); }: an IOException of the flush replaces the outcome above.
         // Java: com/google/devtools/build/lib/runtime/commands/QueryCommand.java:199 QueryCommand.doQuery
-        if let Err(e) = out.borrow_mut().flush() {
+        let flushed = out.lock().flush();
+        if let Err(e) = flushed {
             return Err(report_and_create_flush_failure_result(
                 env,
                 &blaze_util::io::io_exception_message(&e),
@@ -648,7 +649,7 @@ impl BufferedOutputStream {
     // Java (JDK): java/io/BufferedOutputStream.java BufferedOutputStream.flushBuffer
     fn flush_buffer(&mut self) -> std::io::Result<()> {
         if !self.buf.is_empty() {
-            self.out.borrow_mut().write_all(&self.buf)?;
+            self.out.lock().write_all(&self.buf)?;
             self.buf.clear();
         }
         Ok(())
@@ -662,7 +663,7 @@ impl std::io::Write for BufferedOutputStream {
             // One write of at least the buffer's size: empty the buffer, then pass the bytes on
             // unbuffered (a chain of buffered streams then copies them only once).
             self.flush_buffer()?;
-            self.out.borrow_mut().write_all(b)?;
+            self.out.lock().write_all(b)?;
             return Ok(b.len());
         }
         if b.len() > self.size - self.buf.len() {
@@ -675,13 +676,13 @@ impl std::io::Write for BufferedOutputStream {
     // Java (JDK): java/io/BufferedOutputStream.java BufferedOutputStream.flush
     fn flush(&mut self) -> std::io::Result<()> {
         self.flush_buffer()?;
-        self.out.borrow_mut().flush()
+        self.out.lock().flush()
     }
 }
 
 /// A shared, in-memory output stream (for tests and the dev binary).
-pub fn new_output_stream<W: std::io::Write + 'static>(w: W) -> OutputStream {
-    Rc::new(RefCell::new(w))
+pub fn new_output_stream<W: std::io::Write + Send + 'static>(w: W) -> OutputStream {
+    Arc::new(Mutex::new(w))
 }
 
 #[cfg(test)]

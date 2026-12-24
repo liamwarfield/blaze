@@ -154,6 +154,7 @@ impl Key for CollectPackagesUnderDirectoryKey {
 
 /// Whether a directory is a package (or failed to be one), and whether each of its
 /// subdirectories transitively contains a package or an error.
+// PORT: skipped (rust-idiom): the derived PartialEq compares error_message and subdirectory_transitively_contains_packages_or_errors as Java does, plus is_directory_package, which is false in every error value: CollectPackagesUnderDirectoryValue.ErrorCollectPackagesUnderDirectoryValue.equals
 // Java: com/google/devtools/build/lib/skyframe/CollectPackagesUnderDirectoryValue.java:54 CollectPackagesUnderDirectoryValue
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CollectPackagesUnderDirectoryValue {
@@ -897,7 +898,7 @@ impl DepsOfPatternPreparer<'_, '_> {
         }
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/PrepareDepsOfPatternFunction.java:251 PrepareDepsOfPatternFunction.DepsOfPatternPreparer.getTargetsInPackage
+    // Java: com/google/devtools/build/lib/skyframe/PrepareDepsOfPatternFunction.java:259 PrepareDepsOfPatternFunction.DepsOfPatternPreparer.getTargetsInPackage
     fn get_targets_in_package_with_policy(
         &self,
         original_pattern: &str,

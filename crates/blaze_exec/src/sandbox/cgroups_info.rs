@@ -191,6 +191,24 @@ fn io_exception(file: &JavaFile, e: &io::Error) -> String {
     }
 }
 
+/// `Version.toString()` (its name), `null` for none.
+fn version_name(version: Option<Version>) -> &'static str {
+    match version {
+        Some(Version::V1) => "V1",
+        Some(Version::V2) => "V2",
+        None => "null",
+    }
+}
+
+/// `Type.toString()` (its name).
+fn type_name(type_: Type) -> &'static str {
+    match type_ {
+        Type::Root => "ROOT",
+        Type::BlazeSpawns => "BLAZE_SPAWNS",
+        Type::Spawn => "SPAWN",
+    }
+}
+
 /// `strerror(errno)`: the message the JDK puts in an I/O exception.
 fn strerror(errno: i32) -> String {
     // SAFETY: strerror returns a pointer to a NUL-terminated message for any errno.
@@ -207,13 +225,30 @@ impl CgroupsInfo {
         version: Option<Version>,
         cgroup_dir: Option<JavaFile>,
     ) -> Self {
-        // Valid: "Successfully found / created %s (%s) cgroup at %s" (logged).
-        CgroupsInfo {
+        let info = CgroupsInfo {
             kind,
             version,
             type_,
             cgroup_dir,
+        };
+        // Valid. (An InvalidCgroupsInfo never exists, so it does not log here.)
+        if info.exists() {
+            // Java: com/google/devtools/build/lib/sandbox/CgroupsInfo.java:181 CgroupsInfo.<init>
+            blaze_util::server_logger::info(
+                "com.google.devtools.build.lib.sandbox.CgroupsInfo",
+                "<init>",
+                &format!(
+                    "Successfully found / created {} ({}) cgroup at {}",
+                    version_name(info.version),
+                    type_name(info.type_),
+                    info.cgroup_dir
+                        .as_ref()
+                        .expect("an existing cgroup has a directory")
+                        .get_path()
+                ),
+            );
         }
+        info
     }
 
     /// `new CgroupsInfoV1(type, cgroupDir)`.
@@ -246,8 +281,23 @@ impl CgroupsInfo {
         version: Option<Version>,
         exception: String,
     ) -> CgroupsInfo {
-        // "Unable to create cgroup." with the exception (logged).
-        CgroupsInfo::new(Kind::Invalid { exception }, type_, version, None)
+        let info = CgroupsInfo::new(
+            Kind::Invalid {
+                exception: exception.clone(),
+            },
+            type_,
+            version,
+            None,
+        );
+        // Java: com/google/devtools/build/lib/sandbox/CgroupsInfo.java:263 CgroupsInfo.InvalidCgroupsInfo.<init>
+        // Java: com/google/devtools/build/lib/sandbox/CgroupsInfo.java:268 CgroupsInfo.InvalidCgroupsInfo.<init>
+        blaze_util::server_logger::info_with_cause(
+            "com.google.devtools.build.lib.sandbox.CgroupsInfo$InvalidCgroupsInfo",
+            "<init>",
+            "Unable to create cgroup.",
+            &exception,
+        );
+        info
     }
 
     /// Returns whether the local machine supports cgroups.

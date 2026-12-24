@@ -113,6 +113,7 @@ impl CppCompileActionTemplate {
             .add_transitive(&all_inputs);
         // getOutputs(): outputTreeArtifact, dotdTreeArtifact, ltoIndexTreeArtifact (the
         // diagnostics tree is not an output in Java).
+        // PORT: skipped (rust-idiom): the set is built once here and the base action answers for it: CppCompileActionTemplate.getOutputs
         let mut outputs = vec![output_tree_artifact.clone()];
         if let Some(dotd) = &dotd_tree_artifact {
             outputs.push(dotd.clone());

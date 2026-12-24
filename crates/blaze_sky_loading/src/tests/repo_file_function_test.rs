@@ -5,16 +5,18 @@
 //! they are ignored until those exist. The `repo_file_level_*` tests check the same REPO.bazel
 //! contents at the REPO_FILE / REPO_PACKAGE_ARGS level.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use blaze_cmdline::RepositoryName;
 use blaze_cmdline::repository_name::MAIN;
 use blaze_events::StoredEventHandler;
-use blaze_skyframe::SkyKey;
+use blaze_skyframe::{EvaluationProgressReceiver, NodeState, SkyKey};
+use blaze_vfs::Root;
 use starlark::values::dict::DictRef;
 
 use crate::repo_file::{BadRepoFileException, RepoFileKey, RepoPackageArgsKey};
 use crate::test_util::{FakeRepos, TestSetup, evaluate, value_of};
+use crate::tests::package_loading_test_case::invalidate_files_under_path_for_testing;
 
 // Java: RepoFileFunctionTest.repoFileInTheMainRepo runs in blaze_sky_top/src/tests/repo_file_function_test.rs
 
@@ -108,6 +110,98 @@ fn repo_file_level_repo_file_in_the_main_repo() {
     assert_eq!(
         package_args.get_package_args().default_deprecation(),
         Some("EVERYTHING IS DEPRECATED")
+    );
+}
+
+/// Records each key that enters `compute()`.
+#[derive(Default)]
+struct ComputedKeys(Mutex<Vec<SkyKey>>);
+
+impl EvaluationProgressReceiver for ComputedKeys {
+    fn state_starting(&self, sky_key: &SkyKey, node_state: NodeState) {
+        if node_state == NodeState::Compute {
+            self.0.lock().unwrap().push(sky_key.clone());
+        }
+    }
+}
+
+impl ComputedKeys {
+    fn take(&self) -> Vec<SkyKey> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+}
+
+// PORT: no Java counterpart. RepoFileValue is a record (RepoFileValue.java:29), so a REPO.bazel
+// whose text changes but whose `repo()` arguments and ignored directories do not gives a value
+// equal to the old one, and Skyframe does not re-run its reader REPO_PACKAGE_ARGS
+// (DirtyBuildingState.java:214 unchangedFromLastBuild; RepoPackageArgsFunction.java:124 reads
+// the map). A change of either field re-runs it.
+#[test]
+fn blaze_only_unchanged_repo_file_value_does_not_rerun_its_reader() {
+    let setup = TestSetup::new(FakeRepos::default());
+    let repo_file = setup.ws("REPO.bazel");
+    let root = Root::from_path(setup.workspace().clone());
+    let repo_file_key = SkyKey::new(RepoFileKey::key(MAIN.clone()));
+    let package_args_key = SkyKey::new(RepoPackageArgsKey::key(MAIN.clone()));
+    let computed = Arc::new(ComputedKeys::default());
+    let evaluator = setup.evaluator_with_progress_receiver(computed.clone());
+
+    setup.scratch.file(
+        &repo_file,
+        "repo(default_deprecation = 'old', features = ['a', 'b'])\n",
+    );
+    value_of(&evaluator, RepoPackageArgsKey::key(MAIN.clone()));
+    assert!(computed.take().contains(&package_args_key));
+
+    // Other text, the same arguments in another order.
+    setup.scratch.file(
+        &repo_file,
+        "# A comment.\nrepo(features = ['a', 'b'], default_deprecation = 'old')\n",
+    );
+    invalidate_files_under_path_for_testing(&evaluator, &["REPO.bazel"], &root);
+    let package_args = value_of(&evaluator, RepoPackageArgsKey::key(MAIN.clone()));
+    assert_eq!(
+        package_args.get_package_args().default_deprecation(),
+        Some("old")
+    );
+    let keys = computed.take();
+    assert!(
+        keys.contains(&repo_file_key),
+        "REPO_FILE did not re-run: {keys:?}"
+    );
+    assert!(
+        !keys.contains(&package_args_key),
+        "REPO_PACKAGE_ARGS re-ran: {keys:?}"
+    );
+
+    // The same arguments, one more ignored directory.
+    setup.scratch.file(
+        &repo_file,
+        "# A comment.\nrepo(features = ['a', 'b'], default_deprecation = 'old')\nignore_directories(['x'])\n",
+    );
+    invalidate_files_under_path_for_testing(&evaluator, &["REPO.bazel"], &root);
+    value_of(&evaluator, RepoPackageArgsKey::key(MAIN.clone()));
+    let keys = computed.take();
+    assert!(
+        keys.contains(&package_args_key),
+        "REPO_PACKAGE_ARGS did not re-run: {keys:?}"
+    );
+
+    // Another argument value.
+    setup.scratch.file(
+        &repo_file,
+        "repo(features = ['a', 'b'], default_deprecation = 'new')\nignore_directories(['x'])\n",
+    );
+    invalidate_files_under_path_for_testing(&evaluator, &["REPO.bazel"], &root);
+    let package_args = value_of(&evaluator, RepoPackageArgsKey::key(MAIN.clone()));
+    assert_eq!(
+        package_args.get_package_args().default_deprecation(),
+        Some("new")
+    );
+    let keys = computed.take();
+    assert!(
+        keys.contains(&package_args_key),
+        "REPO_PACKAGE_ARGS did not re-run: {keys:?}"
     );
 }
 

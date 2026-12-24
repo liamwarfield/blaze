@@ -633,8 +633,32 @@ fn compute_is_supported(
         Err(e) if e.as_command_exception().is_none() => {
             Err(sandbox_helpers::interrupted_error(None))
         }
-        Err(_) => {
-            // PORT: skipped, tracing (Java log) ("Checking for linux sandbox support failed: %s").
+        Err(e) => {
+            let e = e
+                .as_command_exception()
+                .expect("the arm above takes every error that is not a CommandException");
+            // `e.toString()`: the exception's class, then its message.
+            let class = match e {
+                blaze_shell::CommandException::ExecFailed(_) => {
+                    "com.google.devtools.build.lib.shell.ExecFailedException"
+                }
+                blaze_shell::CommandException::AbnormalTermination(_) => {
+                    "com.google.devtools.build.lib.shell.AbnormalTerminationException"
+                }
+                blaze_shell::CommandException::BadExitStatus(_) => {
+                    "com.google.devtools.build.lib.shell.BadExitStatusException"
+                }
+            };
+            // Java: com/google/devtools/build/lib/sandbox/LinuxSandboxedSpawnRunner.java:118 LinuxSandboxedSpawnRunner.computeIsSupported
+            blaze_util::server_logger::warning(
+                "com.google.devtools.build.lib.sandbox.LinuxSandboxedSpawnRunner",
+                "computeIsSupported",
+                &format!(
+                    "Checking for linux sandbox support failed: {}",
+                    e.get_message()
+                ),
+                Some(&format!("{}: {}", class, e.get_message())),
+            );
             Ok(false)
         }
     }

@@ -58,6 +58,9 @@ pub struct BuildConfigurationSupplier {
     /// the executor's sync.
     merged_skyframe_analysis_execution: bool,
     package_locator: Option<blaze_sky_loading::pkgcache::PathPackageLocator>,
+    /// The command's UI, which takes the package locator when the supplier syncs package
+    /// loading.
+    ui_event_handler: Option<Arc<blaze_events::ui::UiEventHandler>>,
     /// `runtime.getRuleClassProvider()`.
     rule_class_provider: Arc<blaze_sky_top::rule_class_providers::RuleClassProviders>,
     configuration:
@@ -84,6 +87,7 @@ impl BuildConfigurationSupplier {
             merged_skyframe_analysis_execution: env
                 .with_merged_analysis_and_execution_source_of_truth(),
             package_locator: env.get_package_locator().cloned(),
+            ui_event_handler: env.get_ui_event_handler().cloned(),
             lockfile_module_installed: crate::commands::query::lockfile_module_installed(env),
             metrics: env.get_metrics().cloned(),
             graph_stats_posted: env.graph_stats_posted().clone(),
@@ -116,7 +120,10 @@ impl BuildConfigurationSupplier {
         // first.
         // PORT: the supplier does not hold the environment, so `hasSyncedPackageLoading` is not
         // set; the only other caller in `info` (`build-language`) is not ported.
-        crate::commands::query::prepare_package_loading();
+        crate::commands::query::prepare_package_loading(
+            self.package_locator.as_ref(),
+            self.ui_event_handler.as_ref(),
+        );
         // runtime.createBuildOptions(optionsParsingResult): the runtime's provider.
         let rule_class_provider = self.rule_class_provider.configuration.clone();
         // TODO(bazel-team): What if there are multiple configurations? [multi-config]
@@ -158,6 +165,34 @@ impl BuildConfigurationSupplier {
         let executor = match executor {
             Ok(e) => e,
             Err(e) => {
+                // The AbruptExitException of syncPackageLoading: its detailed exit code and no
+                // event (the supplier rethrows it, `exec` returns its code).
+                // Java: com/google/devtools/build/lib/runtime/commands/InfoCommand.java:194 InfoCommand.exec
+                // Java: com/google/devtools/build/lib/runtime/commands/InfoCommand.java:265 InfoCommand.exec
+                if let blaze_sky_top::skyframe_executor::SkyframeExecutorCreationError::DiffStatFailed(
+                    detailed_exit_code,
+                ) = &e
+                {
+                    return Err(AbruptExitException::new(DetailedExitCode::of(
+                        detailed_exit_code.get_failure_detail().cloned().expect(
+                            "the DetailedExitCode of an AbruptExitException has a FailureDetail",
+                        ),
+                    )));
+                }
+                if let blaze_sky_top::skyframe_executor::SkyframeExecutorCreationError::Skyfocus(
+                    message,
+                ) = &e
+                {
+                    return Err(AbruptExitException::new(DetailedExitCode::of(
+                        FailureDetail {
+                            message: message.clone(),
+                            category: Some(Category::Skyfocus(failure_details::Skyfocus {
+                                code: failure_details::skyfocus::Code::NonActiveDirectoriesChange
+                                    as i32,
+                            })),
+                        },
+                    )));
+                }
                 self.reporter.handle(&Event::error(e.to_string()));
                 return Err(AbruptExitException::new(DetailedExitCode::of(FailureDetail {
                     message: e.to_string(),

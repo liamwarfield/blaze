@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use blaze_cmdline::RepositoryName;
+use blaze_cmdline::{RepositoryMapping, RepositoryName};
 use blaze_events::StoredEventHandler;
 use blaze_optdefs::command::package_options::PackageOptions;
 use blaze_skyframe::{
@@ -164,21 +164,54 @@ impl Drop for Scratch {
     }
 }
 
-/// [`ExternalRepos`] as the Java tests configure it: REPOSITORY_MAPPING always answers
-/// `VALUE_FOR_EMPTY_ROOT_MODULE`, and REPOSITORY_DIRECTORY knows the repos in `dirs` (as if
-/// fetched to that root) and fails like `RepositoryFetchFunction` for the others.
+/// [`ExternalRepos`] as the Java tests configure it: REPOSITORY_MAPPING answers
+/// `VALUE_FOR_EMPTY_ROOT_MODULE` for a repo without an entry in `mappings` (the mapping Bzlmod
+/// would compute otherwise), and REPOSITORY_DIRECTORY knows the repos in `dirs` (as if fetched
+/// to that root) and fails like `RepositoryFetchFunction` for the others.
 #[derive(Default)]
 pub struct FakeRepos {
     pub dirs: HashMap<String, Path>,
+    /// Canonical repository name to its repository mapping.
+    pub mappings: HashMap<String, FakeRepoMapping>,
+}
+
+/// One repository of [`FakeRepos::mappings`]: the module it belongs to and its (apparent name,
+/// canonical name) entries. The module version is "" (no registry).
+pub struct FakeRepoMapping {
+    pub module_name: String,
+    pub entries: Vec<(String, String)>,
 }
 
 impl ExternalRepos for FakeRepos {
     fn compute_repository_mapping(
         &self,
-        _repository_name: &RepositoryName,
+        repository_name: &RepositoryName,
         _env: &mut Environment<'_>,
     ) -> Result<Option<RepositoryMappingValue>, ComputeError> {
-        Ok(Some(RepositoryMappingValue::value_for_empty_root_module()))
+        let Some(fake) = self
+            .mappings
+            .get(repository_name.get_name())
+            .filter(|_| repository_name.is_visible())
+        else {
+            return Ok(Some(RepositoryMappingValue::value_for_empty_root_module()));
+        };
+        let mapping = RepositoryMapping::create(
+            fake.entries.iter().map(|(apparent, canonical)| {
+                (
+                    apparent.clone(),
+                    RepositoryName::create_unvalidated(canonical),
+                )
+            }),
+            repository_name.clone(),
+        );
+        let value = RepositoryMappingValue::create(mapping, fake.module_name.clone(), "");
+        // As RepositoryMappingFunction.computeInternal: the main repo's mapping caches its
+        // inverse.
+        Ok(Some(if repository_name.is_main() {
+            value.with_cached_inverse_map()
+        } else {
+            value
+        }))
     }
 
     fn compute_repository_directory(
@@ -364,7 +397,19 @@ impl TestSetup {
     }
 
     pub fn evaluator(&self) -> Evaluator {
-        let builder = register_loading_functions(EvaluatorBuilder::new(), &self.config);
+        self.evaluator_from(EvaluatorBuilder::new())
+    }
+
+    /// Like [`TestSetup::evaluator`], with `receiver` told of each node's progress.
+    pub fn evaluator_with_progress_receiver(
+        &self,
+        receiver: Arc<dyn blaze_skyframe::EvaluationProgressReceiver>,
+    ) -> Evaluator {
+        self.evaluator_from(EvaluatorBuilder::new().progress_receiver(receiver))
+    }
+
+    fn evaluator_from(&self, builder: EvaluatorBuilder) -> Evaluator {
+        let builder = register_loading_functions(builder, &self.config);
         match &self.package_options {
             None => inject_loading_precomputed(
                 builder,
