@@ -47,7 +47,7 @@ use blaze_util::concurrent::multi_thread_pools_quiescing_executor::ThreadPoolTyp
 use blaze_util::concurrent::named_fork_join_pool::new_named_pool_with_stack_size;
 use blaze_util::concurrent::quiescing_executor::QuiescingExecutor;
 use blaze_util::profiler::{Profiler, ProfilerTask};
-use blaze_util::{check_argument, check_state};
+use blaze_util::{FastHashMap, FastHashSet, check_argument, check_state};
 use indexmap::{IndexMap, IndexSet};
 use parking_lot::{Condvar, Mutex};
 use std::any::Any;
@@ -349,15 +349,47 @@ impl RunPtr {
     }
 }
 
+/// The flags of a thread's wait for a node ([`Parked::Node`]).
+#[derive(Default)]
+struct NodeWait {
+    /// Set (under the node's lock, or once the wait closed a cycle) when the waiter has its
+    /// answer: its condition stays met whatever happens to the node before the waiter unparks.
+    seen: AtomicBool,
+    /// Another thread asks the waiter to look for a cycle now ([`Run::nudge_cycle_waiter`]).
+    check_cycle: AtomicBool,
+}
+
+/// How many keys of the wait graph a thread looks at for a cycle before it waits for a node. A
+/// graph larger than that is searched only once the wait has lasted [`CYCLE_CHECK_AFTER`].
+///
+/// PORT: no Java counterpart (performance; blocking engine, deleted in stage 7). The search runs
+/// under the wait graph's one lock, and with hundreds of threads waiting it reaches most of the
+/// graph. A wait that closes a cycle never ends by itself, so a later search finds it as well.
+pub(crate) const EAGER_CYCLE_CHECK_KEYS: usize = 32;
+
+/// How long a wait for a node lasts before its thread searches the whole wait graph for a cycle;
+/// each later search waits twice as long, up to [`CYCLE_CHECK_AT_MOST_AFTER`].
+const CYCLE_CHECK_AFTER: Duration = Duration::from_secs(1);
+const CYCLE_CHECK_AT_MOST_AFTER: Duration = Duration::from_secs(16);
+
+/// What a search of the wait graph found ([`Run::find_cycle`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CycleSearch {
+    Cycle,
+    NoCycle,
+    /// The search looked at as many keys as it may and found no cycle among them.
+    GaveUp,
+}
+
 /// What a parked thread of an evaluation with a stall gate waits for (see [`Activity`]).
 enum Parked {
     /// A stallable computation waiting for the gate's go-ahead.
     Gate,
     /// A thread waiting for the outcome of a node another thread of the evaluation computes;
-    /// the flag is set (under the node's lock) once the waiter has the outcome, so that its
+    /// its `seen` flag is set (under the node's lock) once the waiter has the outcome, so that its
     /// condition stays met although a new claim or a dirtying resets the node's outcome before
     /// the waiter unparks.
-    Node(Arc<Node>, SkyKey, Arc<std::sync::atomic::AtomicBool>),
+    Node(Arc<Node>, SkyKey, Arc<NodeWait>),
     /// A thread joining work it handed on: the count of what is not finished (the fresh thread
     /// of a deep key; the keys of a batch that a task of the batch took).
     Join(Arc<std::sync::atomic::AtomicUsize>),
@@ -503,23 +535,23 @@ struct Wake {
 
 enum WaitKeys {
     One(SkyKey),
-    Many(HashSet<SkyKey>),
+    Many(FastHashSet<SkyKey>),
 }
 
 #[derive(Default)]
 struct WaitGraph {
     /// Keys each thread is computing, outermost first.
-    stacks: HashMap<ThreadId, Vec<SkyKey>>,
+    stacks: FastHashMap<ThreadId, Vec<SkyKey>>,
     /// Reverse index of `stacks`: each key currently on a thread's stack -> `(owner, index)`.
     ///
     /// PORT: no Java counterpart (performance, d52c52e1). Cycle detection finds the thread that
     /// computes a key here instead of scanning every stack; it is kept with `stacks` (pushed and
     /// popped with it, cleared in `unregister_thread`).
-    key_owners: HashMap<SkyKey, (ThreadId, usize)>,
+    key_owners: FastHashMap<SkyKey, (ThreadId, usize)>,
     /// Waits of each thread, innermost last. `(frames, keys)`: the wait was made while the
     /// thread's stack had `frames` entries, so it blocks the keys at stack index `< frames`
     /// (the frame that waited and its ancestors), not frames pushed later.
-    waiting: HashMap<ThreadId, Vec<(usize, WaitKeys)>>,
+    waiting: FastHashMap<ThreadId, Vec<(usize, WaitKeys)>>,
 }
 
 impl WaitGraph {
@@ -3617,7 +3649,9 @@ impl<'e> Run<'e> {
             }
             return activity.stalled > 0;
         }
+        // Also when the evaluation stops: a wait that closes a cycle ends by the search only.
         if activity.parked.is_empty()
+            || self.nudge_cycle_waiter(activity)
             || self.aborting.load(Ordering::SeqCst)
             || self.ev.interrupted.load(Ordering::SeqCst)
         {
@@ -3625,6 +3659,38 @@ impl<'e> Run<'e> {
         }
         self.release_cycle(activity);
         false
+    }
+
+    /// Asks a parked thread whose wait for a node closes a cycle of the wait graph to look for
+    /// it now, the one that parked last first; false when no wait does. `activity` is locked by
+    /// the caller. Lock order: the activity, then the wait graph, then a node's lock.
+    ///
+    /// PORT: no Java counterpart (performance; blocking engine, deleted in stage 7). A wait that
+    /// gave up its first search ([`EAGER_CYCLE_CHECK_KEYS`]) would find the cycle later by
+    /// itself; at a quiescence it is found at once, so that only the waits that no search can
+    /// end are left to [`Run::release_cycle`].
+    fn nudge_cycle_waiter(&self, activity: &Activity) -> bool {
+        let mut waits: Vec<_> = activity
+            .parked
+            .iter()
+            .filter_map(|(token, (thread, parked))| match parked {
+                Parked::Node(node, _, wait) => Some((*token, *thread, node, wait)),
+                _ => None,
+            })
+            .collect();
+        waits.sort_by_key(|&(token, ..)| std::cmp::Reverse(token));
+        let found = {
+            let w = self.ev.waits.lock();
+            waits
+                .into_iter()
+                .find(|&(_, t, ..)| Self::find_cycle(&w, t, usize::MAX) == CycleSearch::Cycle)
+        };
+        let Some((_, _, node, wait)) = found else {
+            return false;
+        };
+        wait.check_cycle.store(true, Ordering::SeqCst);
+        node.wake_waiters();
+        true
     }
 
     /// Whether the evaluation's stall gate gave the go-ahead: its stalled tasks were launched,
@@ -3734,9 +3800,10 @@ impl<'e> Run<'e> {
                 .is_some_and(|gate| gate.state() != StallGateState::Closed),
             // The waiter's own exit conditions (`Node::wait_for_outcome_noting`): an outcome, or no
             // owner (released without an outcome, review N-3 of 2026-12-12).
-            Parked::Node(node, key, seen) => {
+            Parked::Node(node, key, wait) => {
                 let state = node.lock();
-                seen.load(Ordering::SeqCst)
+                wait.seen.load(Ordering::SeqCst)
+                    || wait.check_cycle.load(Ordering::SeqCst)
                     || state.has_outcome()
                     || state.owner().is_none()
                     || self.is_released(key)
@@ -3766,13 +3833,13 @@ impl<'e> Run<'e> {
             .map(|(token, (thread, p))| {
                 let what = match p {
                     Parked::Gate => "gate".to_owned(),
-                    Parked::Node(node, key, seen) => {
+                    Parked::Node(node, key, wait) => {
                         // One guard: the node's mutex is not reentrant.
                         let state = node.lock();
                         format!(
                             "node {key:?} (outcome: {}, seen: {}, owner: {:?})",
                             state.has_outcome(),
-                            seen.load(Ordering::SeqCst),
+                            wait.seen.load(Ordering::SeqCst),
                             state.owner()
                         )
                     }
@@ -4276,6 +4343,7 @@ impl<'e> Run<'e> {
                     self.released_answer(key, node, requester)
                 }
             }
+            OutcomeWait::CheckCycle => unreachable!("only `wait_for_outcome_noting` asks for it"),
         }
     }
 
@@ -4310,14 +4378,14 @@ impl<'e> Run<'e> {
         // requested on its own instead, where each wait detects its own cycle.
         let me = std::thread::current().id();
         let closes_cycle = {
-            let set: HashSet<SkyKey> = pending.iter().map(|&i| keys[i].clone()).collect();
+            let set: FastHashSet<SkyKey> = pending.iter().map(|&i| keys[i].clone()).collect();
             let mut w = self.ev.waits.lock();
             let frames = w.stacks.get(&me).map_or(0, Vec::len);
             w.waiting
                 .entry(me)
                 .or_default()
                 .push((frames, WaitKeys::Many(set)));
-            let found = self.find_cycle(&w, me);
+            let found = Self::find_cycle(&w, me, usize::MAX) == CycleSearch::Cycle;
             if found && let Some(v) = w.waiting.get_mut(&me) {
                 v.pop();
             }
@@ -7630,46 +7698,61 @@ impl<'e> Run<'e> {
         resumed_with: Option<&Arc<Node>>,
     ) -> Arc<DoneEntry> {
         let me = std::thread::current().id();
+        if let Some(answer) =
+            self.record_wait_unless_in_cycle(me, key, node, requester, EAGER_CYCLE_CHECK_KEYS)
         {
-            let mut w = self.ev.waits.lock();
-            let frames = w.stacks.get(&me).map_or(0, Vec::len);
-            w.waiting
-                .entry(me)
-                .or_default()
-                .push((frames, WaitKeys::One(key.clone())));
-            if self.find_cycle(&w, me) {
-                if let Some(v) = w.waiting.get_mut(&me) {
-                    v.pop();
-                }
-                drop(w);
-                let mut state = node.lock();
-                if let Some(outcome) = state.outcome_entry() {
-                    return outcome;
-                }
-                if !state.entry.is_done() {
-                    if let Some(requester) = requester {
-                        state.push_cycle_rdep(requester.clone());
-                    }
-                    return Arc::new(DoneEntry::undone(DoneKind::InCycle));
-                }
-                // Done, its owner is signalling its parents: wait for the outcome.
-                drop(state);
-                let mut w = self.ev.waits.lock();
-                let frames = w.stacks.get(&me).map_or(0, Vec::len);
-                w.waiting
-                    .entry(me)
-                    .or_default()
-                    .push((frames, WaitKeys::One(key.clone())));
-            }
+            return answer;
         }
-        let seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let token = self.park(Parked::Node(node.clone(), key.clone(), seen.clone()));
-        let wait = || {
+        // Whether the wait graph has this wait (a wait that closed a cycle has left it).
+        let recorded = Cell::new(true);
+        let flags = Arc::new(NodeWait::default());
+        let token = self.park(Parked::Node(node.clone(), key.clone(), flags.clone()));
+        let recorded_ref = &recorded;
+        let wait = move || {
             let stop = || self.is_released(key);
-            let result = match node.wait_for_outcome_noting(&seen, &stop) {
-                OutcomeWait::Outcome(entry) => entry,
-                OutcomeWait::NoOwner => Arc::new(DoneEntry::undone(DoneKind::Rewound)),
-                OutcomeWait::Stopped => self.released_answer(key, node, requester),
+            let mut check_after = CYCLE_CHECK_AFTER;
+            let result = loop {
+                match node.wait_for_outcome_noting(
+                    &flags.seen,
+                    &stop,
+                    &flags.check_cycle,
+                    check_after,
+                ) {
+                    OutcomeWait::Outcome(entry) => break entry,
+                    OutcomeWait::NoOwner => {
+                        break Arc::new(DoneEntry::undone(DoneKind::Rewound));
+                    }
+                    OutcomeWait::Stopped => break self.released_answer(key, node, requester),
+                    OutcomeWait::CheckCycle => {
+                        check_after = (check_after * 2).min(CYCLE_CHECK_AT_MOST_AFTER);
+                        let closes_cycle = {
+                            let mut w = self.ev.waits.lock();
+                            let found = Self::find_cycle(&w, me, usize::MAX) == CycleSearch::Cycle;
+                            if found {
+                                // The waiter has its answer: this is no longer a parked thread
+                                // that waits for another (set before the graph shows the wait
+                                // gone).
+                                flags.seen.store(true, Ordering::SeqCst);
+                                if let Some(v) = w.waiting.get_mut(&me) {
+                                    v.pop();
+                                }
+                            }
+                            found
+                        };
+                        flags.check_cycle.store(false, Ordering::SeqCst);
+                        if closes_cycle {
+                            recorded_ref.set(false);
+                            match self.in_cycle_answer(node, requester) {
+                                Some(answer) => break answer,
+                                None => {
+                                    // Done, its owner is signalling its parents: wait on.
+                                    self.record_wait(me, key);
+                                    recorded_ref.set(true);
+                                }
+                            }
+                        }
+                    }
+                }
             };
             #[cfg(test)]
             if let Some(delay) = wake_delay_for_testing(key) {
@@ -7732,77 +7815,161 @@ impl<'e> Run<'e> {
         // evaluations made done reads done here and not done in Java's run (erratum 15, section
         // 4); a key not done then computes nothing (`compute_claimed_now`).
         self.unpark(token);
-        if let Some(v) = self.ev.waits.lock().waiting.get_mut(&me) {
+        if recorded.get()
+            && let Some(v) = self.ev.waits.lock().waiting.get_mut(&me)
+        {
             v.pop();
         }
         result
     }
 
-    /// Walks the wait-for graph from `me`. Returns true if the walk returns to `me`.
-    fn find_cycle(&self, w: &WaitGraph, me: ThreadId) -> bool {
+    /// Records in the wait graph that the calling thread, `me`, waits for `key`.
+    fn record_wait(&self, me: ThreadId, key: &SkyKey) {
+        let mut w = self.ev.waits.lock();
+        let frames = w.stacks.get(&me).map_or(0, Vec::len);
+        w.waiting
+            .entry(me)
+            .or_default()
+            .push((frames, WaitKeys::One(key.clone())));
+    }
+
+    /// Records the wait of the calling thread, `me`, for `node` ([`Run::record_wait`]), unless a
+    /// search of at most `keys` keys finds that it closes a cycle: then its answer.
+    fn record_wait_unless_in_cycle(
+        &self,
+        me: ThreadId,
+        key: &SkyKey,
+        node: &Arc<Node>,
+        requester: Option<&SkyKey>,
+        keys: usize,
+    ) -> Option<Arc<DoneEntry>> {
+        {
+            let mut w = self.ev.waits.lock();
+            let frames = w.stacks.get(&me).map_or(0, Vec::len);
+            w.waiting
+                .entry(me)
+                .or_default()
+                .push((frames, WaitKeys::One(key.clone())));
+            if Self::find_cycle(&w, me, keys) != CycleSearch::Cycle {
+                return None;
+            }
+            if let Some(v) = w.waiting.get_mut(&me) {
+                v.pop();
+            }
+        }
+        let answer = self.in_cycle_answer(node, requester);
+        if answer.is_none() {
+            // Done, its owner is signalling its parents: wait for the outcome.
+            self.record_wait(me, key);
+        }
+        answer
+    }
+
+    /// The answer of a wait for `node` that closes a cycle: its outcome if it has one, an "in
+    /// cycle" entry, with `requester` recorded as a requester whose request closed a cycle
+    /// through the node, or `None` for a node that is done and has no outcome yet.
+    fn in_cycle_answer(
+        &self,
+        node: &Arc<Node>,
+        requester: Option<&SkyKey>,
+    ) -> Option<Arc<DoneEntry>> {
+        let mut state = node.lock();
+        if let Some(outcome) = state.outcome_entry() {
+            return Some(outcome);
+        }
+        if state.entry.is_done() {
+            return None;
+        }
+        if let Some(requester) = requester {
+            state.push_cycle_rdep(requester.clone());
+        }
+        Some(Arc::new(DoneEntry::undone(DoneKind::InCycle)))
+    }
+
+    /// Walks the wait-for graph from `me`, looking at `keys` keys at most. Finds a cycle if the
+    /// walk returns to `me`.
+    fn find_cycle(w: &WaitGraph, me: ThreadId, keys: usize) -> CycleSearch {
         // Walk (thread, stack index) states: "the key at this index of this thread's stack
         // cannot finish until the thread's waits that block that index finish".
-        fn dfs<'a>(
+        struct Search<'a> {
             w: &'a WaitGraph,
-            t: ThreadId,
-            index: usize,
             me: ThreadId,
-            seen: &mut HashSet<&'a SkyKey>,
-        ) -> bool {
-            let Some(waits) = w.waiting.get(&t) else {
-                return false;
-            };
-            for (frames, keys) in waits {
-                if *frames <= index {
-                    continue; // made by a frame pushed after `index`: does not block it
+            /// The lowest stack index of each thread the walk has reached: the waits that block
+            /// it are all the waits that block a higher one, and more.
+            reached: FastHashMap<ThreadId, usize>,
+            keys_left: usize,
+        }
+        impl Search<'_> {
+            /// The walk goes on through `key`.
+            fn key(&mut self, key: &SkyKey) -> CycleSearch {
+                if self.keys_left == 0 {
+                    return CycleSearch::GaveUp;
                 }
-                match keys {
-                    WaitKeys::One(k) => {
-                        let Some(&(owner, j)) = w.key_owners.get(k) else {
-                            continue;
-                        };
-                        if owner == me {
-                            return true;
-                        }
-                        if seen.insert(k) && dfs(w, owner, j, me, seen) {
-                            return true;
-                        }
-                    }
-                    WaitKeys::Many(set) => {
-                        if set.len() <= w.key_owners.len() {
-                            for k in set {
-                                let Some(&(owner, j)) = w.key_owners.get(k) else {
-                                    continue;
-                                };
-                                if owner == me {
-                                    return true;
-                                }
-                                if seen.insert(k) && dfs(w, owner, j, me, seen) {
-                                    return true;
-                                }
-                            }
-                        } else {
-                            for (k, &(owner, j)) in &w.key_owners {
-                                if !set.contains(k) {
-                                    continue;
-                                }
-                                if owner == me {
-                                    return true;
-                                }
-                                if seen.insert(k) && dfs(w, owner, j, me, seen) {
-                                    return true;
-                                }
-                            }
-                        }
-                    }
+                self.keys_left -= 1;
+                match self.w.key_owners.get(key) {
+                    None => CycleSearch::NoCycle,
+                    Some(&(owner, index)) => self.owner(owner, index),
                 }
             }
-            false
+
+            fn owner(&mut self, owner: ThreadId, index: usize) -> CycleSearch {
+                if owner == self.me {
+                    return CycleSearch::Cycle;
+                }
+                if self.reached.get(&owner).is_some_and(|&i| i <= index) {
+                    return CycleSearch::NoCycle;
+                }
+                self.reached.insert(owner, index);
+                self.waits_of(owner, index)
+            }
+
+            fn waits_of(&mut self, t: ThreadId, index: usize) -> CycleSearch {
+                let w = self.w;
+                let Some(waits) = w.waiting.get(&t) else {
+                    return CycleSearch::NoCycle;
+                };
+                for (frames, keys) in waits {
+                    if *frames <= index {
+                        continue; // made by a frame pushed after `index`: does not block it
+                    }
+                    match keys {
+                        WaitKeys::One(k) => {
+                            let found = self.key(k);
+                            if found != CycleSearch::NoCycle {
+                                return found;
+                            }
+                        }
+                        WaitKeys::Many(set) if set.len() <= w.key_owners.len() => {
+                            for k in set {
+                                let found = self.key(k);
+                                if found != CycleSearch::NoCycle {
+                                    return found;
+                                }
+                            }
+                        }
+                        WaitKeys::Many(set) => {
+                            for k in w.key_owners.keys().filter(|k| set.contains(k)) {
+                                let found = self.key(k);
+                                if found != CycleSearch::NoCycle {
+                                    return found;
+                                }
+                            }
+                        }
+                    }
+                }
+                CycleSearch::NoCycle
+            }
         }
         let Some(my_stack) = w.stacks.get(&me).filter(|s| !s.is_empty()) else {
-            return false; // nothing on this thread can be awaited by others
+            return CycleSearch::NoCycle; // nothing on this thread can be awaited by others
         };
-        dfs(w, me, my_stack.len() - 1, me, &mut HashSet::new())
+        Search {
+            w,
+            me,
+            reached: FastHashMap::default(),
+            keys_left: keys,
+        }
+        .waits_of(me, my_stack.len() - 1)
     }
 
     /// Registers the node `requester` with deps that were not done when its function requested
@@ -8146,14 +8313,14 @@ impl<'e> Run<'e> {
         // thread, or is on its stack); a task waiting on such a key could not see it. Then
         // evaluate the batch inline, where each wait detects its own cycle.
         let closes_cycle = {
-            let rest_set: HashSet<SkyKey> = rest.iter().map(|&i| keys[i].clone()).collect();
+            let rest_set: FastHashSet<SkyKey> = rest.iter().map(|&i| keys[i].clone()).collect();
             let mut w = self.ev.waits.lock();
             let frames = w.stacks.get(&me).map_or(0, Vec::len);
             w.waiting
                 .entry(me)
                 .or_default()
                 .push((frames, WaitKeys::Many(rest_set)));
-            let found = self.find_cycle(&w, me);
+            let found = Self::find_cycle(&w, me, usize::MAX) == CycleSearch::Cycle;
             if found && let Some(v) = w.waiting.get_mut(&me) {
                 v.pop();
             }

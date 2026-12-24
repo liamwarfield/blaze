@@ -140,7 +140,8 @@
 //!
 //! A cycle cannot be found by waiting for the evaluation to stall, because callers block. Each
 //! thread records the stack of keys it computes inline and the keys it waits for. Before waiting,
-//! a thread walks this wait-for graph under one lock; if the walk reaches itself, the request
+//! a thread walks this wait-for graph under one lock (a few keys of it; a wait that lasts walks
+//! all of it, `Run::wait_for`); if the walk reaches itself, the request
 //! returns "not done" (`Ok(None)`, values missing) instead of deadlocking, and every node above
 //! finishes "in cycle". After the evaluation, Java's `SimpleCycleDetector` runs over the
 //! dependencies each node recorded in request order (Java's `GroupedDeps`), from each top-level

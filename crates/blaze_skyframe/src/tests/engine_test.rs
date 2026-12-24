@@ -1954,3 +1954,38 @@ fn not_in_test_child() {
         built.map_or_else(|p| crash_text(&*p), |_| "built".to_string())
     );
 }
+
+// The search for a cycle before a wait stops after `EAGER_CYCLE_CHECK_KEYS` keys: a cycle of more
+// threads than that is found by a later search (at the quiescence, or by the waiter's timer).
+// Java: SimpleCycleDetector finds the cycle of all the keys from the first root.
+#[test]
+fn a_cycle_through_more_threads_than_the_first_search_reads_is_found() {
+    const N: usize = 3 * crate::evaluator::EAGER_CYCLE_CHECK_KEYS;
+    let names: Vec<&'static str> = (0..N)
+        .map(|i| &*Box::leak(format!("ring{i}").into_boxed_str()))
+        .collect();
+    for keep_going in [false, true] {
+        let tester = new_tester();
+        // Every key is being computed, each by its own thread, before the first asks for its dep.
+        let all_started = Arc::new(std::sync::Barrier::new(N));
+        for i in 0..N {
+            let dep = k(names[(i + 1) % N]);
+            let (first, all_started) = (AtomicBool::new(true), all_started.clone());
+            tester.set_builder(names[i], move |_, env| {
+                if first.swap(false, Ordering::SeqCst) {
+                    all_started.wait();
+                }
+                env.get_values_and_exceptions(std::slice::from_ref(&dep))?;
+                assert!(env.values_missing());
+                Ok(None)
+            });
+        }
+        let ev = tester_evaluator(tester);
+        let roots: Vec<SkyKey> = names.iter().map(|n| k(n)).collect();
+        let r = eval(&ev, keep_going, N, &roots);
+        assert_eq!(
+            only_cycle(&r, &roots[0]),
+            CycleInfo::create_cycle_info(vec![], roots.clone())
+        );
+    }
+}

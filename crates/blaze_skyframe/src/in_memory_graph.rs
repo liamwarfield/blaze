@@ -664,7 +664,10 @@ impl Node {
         &self,
         seen: &std::sync::atomic::AtomicBool,
         stop: &dyn Fn() -> bool,
+        check_cycle: &std::sync::atomic::AtomicBool,
+        check_after: std::time::Duration,
     ) -> OutcomeWait {
+        let deadline = std::time::Instant::now() + check_after;
         let mut state = self.state.lock();
         loop {
             if state
@@ -686,7 +689,15 @@ impl Node {
             if stop() {
                 return OutcomeWait::Stopped;
             }
-            self.done.wait(&mut state);
+            if check_cycle.load(std::sync::atomic::Ordering::SeqCst)
+                || self.done.wait_until(&mut state, deadline).timed_out()
+            {
+                // The outcome may have come with the timeout: read it before the check is due.
+                if !state.has_outcome() && state.owner().is_some() {
+                    return OutcomeWait::CheckCycle;
+                }
+                check_cycle.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
         }
     }
 
@@ -743,6 +754,9 @@ pub(crate) enum OutcomeWait {
     NoOwner,
     /// The waiter's stop condition held.
     Stopped,
+    /// The wait lasted as long as asked for, or another thread asked for the check: the waiter
+    /// looks for a cycle in the wait graph (`Run::wait_for`) and waits again.
+    CheckCycle,
 }
 
 // PORT: skipped, the graph interfaces: the engine has one graph type, InMemoryGraphImpl, whose methods are the in-memory implementations (get_if_present, create_if_absent, get_batch_map, remove); the reasons and size limits of the interfaces only matter for graphs that are not in memory (`Reason` survives as graph_listener::Reason, the context of GET_BATCH events): QueryableGraph.get, QueryableGraph.getBatch, QueryableGraph.getLookupHint, QueryableGraph.getBatchAsync, QueryableGraph.getBatchMap, QueryableGraph.getBatchMapWithSizeLimit, QueryableGraph.getBatchMapAsync, QueryableGraph.prefetchDeps, QueryableGraph.getAllKeysForTesting, QueryableGraph.Reason.isWalkable
