@@ -8737,3 +8737,40 @@ Each entry: date, decision, why, who decided.
   (bzl_load_function_test, 2 passed). docs/missing-features.md regenerated at c9e12ca4: 324 rows.
   The remote owner deleted its R1 guard files by full path. Ninth clean of target/ started 02:01.
   B-4, pto and S5-C are with the user, unanswered; the engine review's STOP rests on B-4 alone.
+- 2026-12-24, 02:50. **Checkpoint 61 suite equal to 60; a fourth refused step (row 7); landings.**
+  Suite at fdc9c48f, server mode, 237 targets: 220 pass, 17 fail; functions 2871 pass, 3 skip,
+  33 fail. Equal to checkpoint 60 (a99b8ab). The compare check is ok. It ran 44 minutes, and no
+  Cargo started in that time, so seven steps waited at the tree lock.
+  Row 7 (the engine owner's one ListenableFuture port; row7.diff 3d06e01a, twenty files in
+  blaze_util, blaze_skyframe and blaze_remote): the compile trial passed (213 passed, 3 ignored,
+  no fix), then the owner's own permission check refused the real run. Root does not run it,
+  hands it to nobody and cuts it no smaller; it is with the user as the fourth refused step.
+  Ruling: its twenty files are not frozen for other content, but no step may hold a hunk of
+  row7.diff or a use of what only row 7 adds. Step 3 of rr2 was approved before the refusal and
+  holds none of it. Waiting behind row 7: the query owner's future type (its S2) and the Guava
+  combinators.
+  F1 v2 (f214516d) failed its compile check in two new tests (a moved value); the tree was
+  restored. v3 (585272e7) differs in those tests' lines alone, on my compare; cleared. The
+  reviewer's PASS and the engine owner's yes were on f214516d.
+  Landed, sums read from disk: rd1 (eight test files, 189 passed), g13 (comments in user_utils.rs,
+  java_idioms.rs and one test; 1 and 4 passed), the remote owner's G1 and G3 (google_credentials.rs
+  70bd461f and a new test binary; 37 and 1 passed; the held run was red first, on a text other than
+  the one predicted, and the report says so). G3 closes a masked S1: with a non-ASCII home
+  directory the credentials file was looked for under a wrongly encoded path.
+  Cleared: the config owner's r29 (ProjectFunctionException keeps its cause's class; 19 sites
+  checked against the Java by me) and r28a (IOException keeps the class the native layer picks
+  from errno); no held run for either, the red would be a compile error. The sweep owner's row 29
+  (user.home from the property map) with a held run first. The patch owner's K1 (a rename and a
+  comment). The query owner's sizing trials (bounds only, cannot land).
+  Not cleared: r49a's simple_class_name until a JVM run records getSimpleName; the DigestMap step
+  dm1 (69ca5fa1) until its read-only review, started 02:49 at high effort, gives a verdict.
+  Row 12 (config): only StarlarkInfoWithSchema owes a hash port. StructImpl, SelectorList,
+  StarlarkDefinedAspect and Attribute are value formulas with one per-run element; Blaze's
+  identity hash differs from Java for two equal values in one run, so they get a DEVIATION row
+  and a corrected comment, not the words "identity is right".
+  New rows at the execution owner: 56 (C-1, C-2, C-3), 57 MISSING (the fixed false where Java
+  reads isRetrievalEnabled), 58 to 60 LOG (three bug-report calls, waiting behind pto).
+  The ninth clean was stopped at its time limit while it waited for the tree lock and cleaned
+  nothing; a tenth is started. 96 GB free.
+  B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
+  alone.
