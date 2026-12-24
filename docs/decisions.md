@@ -8519,3 +8519,40 @@ Each entry: date, decision, why, who decided.
   Protected batch e20afb64: the review report, sysprop-probe v2, pluggable-auth-probe (third case),
   oracle-run (--startup).
   B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
+- 2026-12-24, 01:18. **Four landings (71 steps since checkpoint 59's suite): review 59's R1 is closed; rulings on the include-scanner STOP's findings in the execution crates.**
+  Landed and compared from disk: the fill step (exec-6; skyframe_action_executor.rs a4cd526d,
+  blaze_sky_exec lib.rs 83e40c5d, completion_function.rs 23120695, blaze_exec completion_context.rs
+  a05effba, aspect_completion_test.rs dc8183eb, blaze_sky_top skyframe_executor.rs c79b7c49; log
+  20261224-010908-250144: 2, 3, 5, 31 and 6 ignored, 2, 9, 39 and 1 ignored, 3, 5), which with the
+  move of 00:33 closes R1; rn2 (patch owner; java_random.rs bbc250c0, thread_local_random.rs 96e67c72,
+  blaze_collect digest_map.rs 4c9470e9; log 20261224-011103-297944: 4 and 3); 13c (Analysis 2; the two
+  BugReport.sendBugReport calls of SkyframeErrorProcessor.java:1029 and :1034;
+  skyframe_error_processor.rs 308fc676; log 20261224-011726-876413: 2827 passed, 0 failed, 12
+  ignored); u67 (patch owner; ACTION_KEY_UNIQUIFIER read once from the system property at the first
+  AbstractAction::new, ActionKeyComputer.java:33-34; action.rs e32d4554 and the new test 05a8e0cc;
+  log 20261224-011807-913481: 2, 1, 15, 3). u67 needed no hunk outside action.rs: every action and
+  template builds its AbstractAction through `new`.
+  13c leaves the keep-going warning of :953 skipped: its record carries the cause's Java class, which
+  the error values do not carry; it joins the analysis owner's row 49 (the report at :631), one plan
+  for both.
+  sh1 (patch owner; blaze.os and os.name, os.arch, java.io.tmpdir in blaze_shell; sh1.diff ec8a5aa7):
+  sums accepted; the held run is released, and the real step may follow it without a further word if
+  the held run shows exactly the five tests red with the expected left values and the tree restored.
+  S5-C (server-5): held run red in both server modes on exactly mt1, dg1, dgbad (log
+  20261224-011347-830343); three marker fixes compared against the kept approved diff (65666a0b to
+  1336969e, nothing else moved); the swap waits for the probe slot.
+  The include-scanner STOP, exec-6's part (its answer f5adc59d). F8: the skip reason at
+  action_execution_context.rs:101 is rewritten (the receiver is always the null instance in Bazel),
+  released as a comment step. F3: exec-6 writes the blaze_buildtool part itself, in the shape of
+  test-port's plan a662d87d (shutdown for ExecutionTool.java:243 and the loop of :595-597 as two
+  methods, a required trait method, a recording-listener test); it lands with test-port's re-cut.
+  F1: the direction is accepted (the lent environment in a per-action slot under a lock on
+  ActionInputMetadata, as SkyframeInputMetadataProvider.env under envMonitor); no code before the
+  blaze_skyframe owner has answered three read-only questions (a deferred claim from a non-evaluator
+  thread; whether Environment is Send; whether lookup_deferring with complete_deferred equals today's
+  computing request on the function's own thread). Conditions: the raw pointer's Send is backed by a
+  compile-time assertion; the SAFETY paragraph states the whole invariant; the behaviour change of the
+  miss path is listed test by test; the step is reviewed read-only before it lands.
+  The probe slot: server-5 (held run) returned it at 01:17; remote-9 has it for the guard's "after"
+  run with binary blaze-after 5159a7b3.
+  B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
