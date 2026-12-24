@@ -4,9 +4,9 @@
 //! `PlatformMappingValue`), and the top-level configuration creation of `SkyframeExecutor`
 //! (`setBaselineConfiguration`, `createConfiguration`, `getConfiguration`).
 
+use blaze_util::FastHashMap as HashMap;
 use parking_lot::RwLock;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -195,7 +195,7 @@ impl PlatformMappingValue {
             platforms_to_flags,
             flags_to_platforms,
             options_classes,
-            mapping_cache: RwLock::new(HashMap::new()),
+            mapping_cache: RwLock::new(HashMap::default()),
         }
     }
 

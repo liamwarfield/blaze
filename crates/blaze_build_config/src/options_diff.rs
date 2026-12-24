@@ -1,5 +1,7 @@
 //! Ports of `analysis/config/OptionInfo.java` and `analysis/config/OptionsDiff.java`.
 
+use std::sync::{Arc, RwLock};
+
 use blaze_cmdline::Label;
 use blaze_options::OptionMetadataTag;
 use blaze_options::Value;
@@ -29,6 +31,26 @@ impl OptionInfo {
     // Java: com/google/devtools/build/lib/analysis/config/OptionInfo.java:45 OptionInfo.hasOptionMetadataTag
     pub fn has_option_metadata_tag(&self, tag: OptionMetadataTag) -> bool {
         self.definition.get_option_metadata_tags().contains(&tag)
+    }
+
+    /// [`Self::build_map_from`], built once per set of fragment options classes.
+    // PORT: no Java counterpart (performance): the map depends on the classes only, and a
+    // transition asks for it once per target.
+    pub fn map_of(build_options: &BuildOptions) -> Arc<IndexMap<String, OptionInfo>> {
+        type Known = Vec<(Vec<FragmentOptionsClass>, Arc<IndexMap<String, OptionInfo>>)>;
+        /// Trimmed options have other sets of classes; a command sees a few.
+        const MOST_KNOWN: usize = 32;
+        static KNOWN: RwLock<Known> = RwLock::new(Vec::new());
+        let classes = build_options.get_fragment_classes();
+        if let Some((_, map)) = KNOWN.read().unwrap().iter().find(|(c, _)| *c == classes) {
+            return map.clone();
+        }
+        let map = Arc::new(OptionInfo::build_map_from(build_options));
+        let mut known = KNOWN.write().unwrap();
+        if known.len() < MOST_KNOWN {
+            known.push((classes, map.clone()));
+        }
+        map
     }
 
     // Java: com/google/devtools/build/lib/analysis/config/OptionInfo.java:50 OptionInfo.buildMapFrom

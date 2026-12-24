@@ -67,7 +67,7 @@ pub fn apply_and_validate_with_attrs(
     // cancelled): it passes without an event.
     let interrupted = std::cell::Cell::new(false);
     let result = (|| -> Result<Option<IndexMap<String, BuildOptions>>, ValidationException> {
-        let option_info_map = OptionInfo::build_map_from(from_options);
+        let option_info_map = OptionInfo::map_of(from_options);
         let flags_aliases: IndexMap<String, Label> = if is_exec_transition {
             // Ignore flag aliases for exec transitions. Starlark flags will provide their exec
             // transition semantics in the flag definition.

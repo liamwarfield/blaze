@@ -182,7 +182,7 @@ pub fn compute_mnemonic(
     let explicit_in_output_path_options = ctx.get_explicit_in_output_path_options();
 
     // Sanity check that every listed option in explicitInOutputPathOptions actually exists.
-    let option_info_map = OptionInfo::build_map_from(build_options);
+    let option_info_map = OptionInfo::map_of(build_options);
     let missing_options: Vec<&String> = explicit_in_output_path_options
         .iter()
         .filter(|option_name| !option_info_map.contains_key(*option_name))
@@ -359,7 +359,7 @@ fn hash_chosen_options(
     chosen_native: &[String],
     chosen_starlark: &[String],
 ) -> String {
-    let option_info_map = OptionInfo::build_map_from(to_options);
+    let option_info_map = OptionInfo::map_of(to_options);
 
     // Note that the TreeMap guarantees a stable ordering of keys and thus it is okay if
     // chosenNative or chosenStarlark do not have a stable iteration order.

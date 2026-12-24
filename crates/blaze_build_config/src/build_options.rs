@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use blaze_cmdline::Label;
 use blaze_options::definition::{OptionsBase, map_to_cache_key};
@@ -579,6 +579,70 @@ impl OptionScalar for StarlarkOptionValue {
     }
 }
 
+/// One `FragmentOptions` object of a [`BuildOptions`], shared by the copies of the options that did
+/// not change it.
+///
+/// PORT: Java copies every fragment in `BuildOptions.clone` and in `BuildOptions.Builder.merge`
+/// and prints every fragment again for the checksum of the copy. A transition runs once per
+/// target whose attributes it can read and changes one or two fragments, so here the unchanged
+/// ones keep their object, the fact that they are normalized, and their cache key.
+#[derive(Clone)]
+struct SharedFragment(Arc<FragmentCell>);
+
+struct FragmentCell {
+    options: Box<dyn OptionsBase>,
+    /// `options` came out of `FragmentOptions.getNormalized` and was not written to since.
+    normalized: bool,
+    cache_key: OnceLock<String>,
+}
+
+impl SharedFragment {
+    fn new(options: Box<dyn OptionsBase>, normalized: bool) -> SharedFragment {
+        SharedFragment(Arc::new(FragmentCell {
+            options,
+            normalized,
+            cache_key: OnceLock::new(),
+        }))
+    }
+
+    fn as_ref(&self) -> &dyn OptionsBase {
+        self.0.options.as_ref()
+    }
+
+    /// The options for writing: a copy of its own if another holder shares them.
+    fn make_mut(&mut self) -> &mut (dyn OptionsBase + 'static) {
+        if Arc::get_mut(&mut self.0).is_none() {
+            *self = SharedFragment::new(self.0.options.clone_box(), false);
+        }
+        let cell = Arc::get_mut(&mut self.0).expect("the only holder");
+        cell.normalized = false;
+        cell.cache_key = OnceLock::new();
+        cell.options.as_mut()
+    }
+
+    /// `FragmentOptions.getNormalized`.
+    fn normalized(&self, class: FragmentOptionsClass) -> SharedFragment {
+        if self.0.normalized {
+            self.clone()
+        } else {
+            SharedFragment::new(class.get_normalized(self.as_ref()), true)
+        }
+    }
+
+    /// `options.cacheKey()` with the Java class name (Rust options classes only know their Rust
+    /// struct name).
+    // Java: com/google/devtools/common/options/OptionsBase.java:90 OptionsBase.cacheKey
+    fn cache_key(&self, class: FragmentOptionsClass) -> &str {
+        self.0.cache_key.get_or_init(|| {
+            format!(
+                "{}{{{}}}",
+                class.get_name(),
+                map_to_cache_key(&self.as_ref().as_map())
+            )
+        })
+    }
+}
+
 // Java: com/google/devtools/build/lib/analysis/config/BuildOptions.java:70 BuildOptions
 /// Stores the command-line options from a set of configuration fragments.
 ///
@@ -588,7 +652,7 @@ impl OptionScalar for StarlarkOptionValue {
 /// [`BuildOptions::get_mut`], which, like Java, does not reset an already computed checksum.
 pub struct BuildOptions {
     /// Maps options class definitions to FragmentOptions objects, sorted by Java class name.
-    fragment_options_map: IndexMap<FragmentOptionsClass, Box<dyn OptionsBase>>,
+    fragment_options_map: IndexMap<FragmentOptionsClass, SharedFragment>,
     /// Maps Starlark options names to Starlark options values. This should never contain an
     /// entry for a Starlark option and the default value: if a Starlark option is explicitly or
     /// implicitly set to the default it should be removed from this map so that configurations
@@ -728,9 +792,12 @@ impl BuildOptions {
     /// already computed checksum is not recomputed: clone first.
     pub fn get_mut<T: OptionsClass>(&mut self) -> Option<&mut T> {
         let key = self.fragment_options_key::<T>()?;
-        self.fragment_options_map
-            .get_mut(key)
-            .map(|o| o.as_any_mut().downcast_mut::<T>().expect("class matches"))
+        self.fragment_options_map.get_mut(key).map(|o| {
+            o.make_mut()
+                .as_any_mut()
+                .downcast_mut::<T>()
+                .expect("class matches")
+        })
     }
 
     /// The map's key of `T`: the class whose options class is `T`'s (`Class` identity).
@@ -756,7 +823,7 @@ impl BuildOptions {
     ) -> Option<&mut (dyn OptionsBase + 'static)> {
         self.fragment_options_map
             .get_mut(options_class)
-            .map(|o| o.as_mut())
+            .map(|o| o.make_mut())
     }
 
     // Java: com/google/devtools/build/lib/analysis/config/BuildOptions.java:159 BuildOptions.contains
@@ -790,24 +857,13 @@ impl BuildOptions {
             } else {
                 let mut fingerprint = Fingerprint::new();
                 for (class, options) in &self.fragment_options_map {
-                    fingerprint.add_string(&Self::cache_key_of(*class, options.as_ref()));
+                    fingerprint.add_string(options.cache_key(*class));
                 }
                 fingerprint.add_string(&starlark_map_to_cache_key(&self.starlark_options_map));
                 fingerprint.add_string(&map_to_cache_key(&scopes_as_values(&self.scopes)));
                 fingerprint.hex_digest_and_reset()
             }
         })
-    }
-
-    /// `options.cacheKey()` with the Java class name (Rust options classes only know their Rust
-    /// struct name).
-    // Java: com/google/devtools/common/options/OptionsBase.java:90 OptionsBase.cacheKey
-    fn cache_key_of(class: FragmentOptionsClass, options: &dyn OptionsBase) -> String {
-        format!(
-            "{}{{{}}}",
-            class.get_name(),
-            map_to_cache_key(&options.as_map())
-        )
     }
 
     // Java: com/google/devtools/build/lib/analysis/config/BuildOptions.java:206 BuildOptions.shortId
@@ -881,6 +937,7 @@ impl BuildOptions {
                 continue;
             };
             let original_value = original_fragment
+                .as_ref()
                 .as_map()
                 .get(option_definition.get_option_name())
                 .cloned()
@@ -957,8 +1014,9 @@ impl Clone for BuildOptions {
             fragment_options_map: self
                 .fragment_options_map
                 .iter()
-                // Explicitly clone native options because FragmentOptions is mutable.
-                .map(|(k, v)| (*k, v.clone_box()))
+                // Java clones the native options here because FragmentOptions is mutable; a
+                // [`SharedFragment`] clones them when it is written to.
+                .map(|(k, v)| (*k, v.clone()))
                 .collect(),
             // Note that this assumes that starlark option values are immutable.
             starlark_options_map: self.starlark_options_map.clone(),
@@ -989,7 +1047,7 @@ impl fmt::Debug for BuildOptions {
         let fragments: Vec<String> = self
             .fragment_options_map
             .iter()
-            .map(|(class, o)| o.java_to_string_with_class_name(class.get_name()))
+            .map(|(class, o)| o.as_ref().java_to_string_with_class_name(class.get_name()))
             .collect();
         let starlark: Vec<String> = self
             .starlark_options_map
@@ -1016,7 +1074,7 @@ impl fmt::Debug for BuildOptions {
 /// Builder class for BuildOptions.
 #[derive(Default)]
 pub struct BuildOptionsBuilder {
-    fragment_options: Vec<(FragmentOptionsClass, Box<dyn OptionsBase>)>,
+    fragment_options: Vec<(FragmentOptionsClass, SharedFragment)>,
     starlark_options: IndexMap<Label, StarlarkOptionValue>,
     scopes: IndexMap<Label, ScopeType>,
 }
@@ -1026,8 +1084,8 @@ impl BuildOptionsBuilder {
     /// Merges the given BuildOptions into this builder, overriding any previous instances of
     /// Starlark options or FragmentOptions subclasses found in the new BuildOptions.
     pub fn merge(&mut self, options: &BuildOptions) -> &mut Self {
-        for (class, fragment) in options.get_native_options() {
-            self.add_fragment_options_dyn(class, fragment);
+        for (class, fragment) in &options.fragment_options_map {
+            self.add_fragment(*class, fragment.normalized(*class));
         }
         self.add_starlark_options(options.get_starlark_options().clone());
         self.add_scope_type_map(options.get_scope_type_map().clone());
@@ -1054,7 +1112,17 @@ impl BuildOptionsBuilder {
         class: FragmentOptionsClass,
         options: &dyn OptionsBase,
     ) -> &mut Self {
-        let normalized = class.get_normalized(options);
+        self.add_fragment(
+            class,
+            SharedFragment::new(class.get_normalized(options), true),
+        )
+    }
+
+    fn add_fragment(
+        &mut self,
+        class: FragmentOptionsClass,
+        normalized: SharedFragment,
+    ) -> &mut Self {
         match self.fragment_options.iter_mut().find(|(c, _)| *c == class) {
             Some(entry) => entry.1 = normalized,
             None => self.fragment_options.push((class, normalized)),
@@ -1070,7 +1138,12 @@ impl BuildOptionsBuilder {
         self.fragment_options
             .iter_mut()
             .find(|(c, _)| std::ptr::eq(c.options_class(), class))
-            .map(|(_, o)| o.as_any_mut().downcast_mut::<T>().expect("class matches"))
+            .map(|(_, o)| {
+                o.make_mut()
+                    .as_any_mut()
+                    .downcast_mut::<T>()
+                    .expect("class matches")
+            })
     }
 
     // Java: com/google/devtools/build/lib/analysis/config/BuildOptions.java:417 BuildOptions.Builder.getFragmentOptions
@@ -1083,7 +1156,7 @@ impl BuildOptionsBuilder {
         self.fragment_options
             .iter_mut()
             .find(|(c, _)| c.type_id() == type_id)
-            .map(|(_, o)| o.as_mut())
+            .map(|(_, o)| o.make_mut())
     }
 
     // Java: com/google/devtools/build/lib/analysis/config/BuildOptions.java:423 BuildOptions.Builder.removeFragmentOptions

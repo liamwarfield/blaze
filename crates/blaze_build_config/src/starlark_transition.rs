@@ -1637,7 +1637,7 @@ impl StarlarkDefinedConfigTransition {
         // PORT: the events are collected while the function runs (the Starlark thread context
         // needs a 'static sink) and handed to `handler` in order right after the call returns.
         let print_events = Arc::new(blaze_starlark::thread::CollectingEvents::default());
-        let result = blaze_starlark::eval::run_on_evaluation_thread(|| {
+        let result = blaze_starlark::eval::run_with_evaluation_stack(|| {
             // StarlarkThread.createTransient(mu, semantics): the transition's own semantics.
             // Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:563 RegularTransition.evaluate
             let semantics = self
