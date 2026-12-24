@@ -8317,3 +8317,40 @@ Each entry: date, decision, why, who decided.
   (5) Faults: remote-9 counted RemoteRetrier's lines wrong (declaration :157, draw :162 by
   grep); withdrawn. Disk: 126 GB at 22:43:48, 101 GB at 23:23. Commit: b1bf6fd5.
   B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
+- 2026-12-24, 00:10. **Checkpoint 60's chain: guard and suite equal checkpoint 59's; one
+  more landing; plans and probes.**
+  (1) Chain on blaze-d0e5a56 ended 00:04:20, rc=0. Guard: recorded at 23:24. Upstream suite
+  in server mode (unit root-suite-5f68157, 2470 s): 220 of 237 targets pass, 17 fail;
+  functions 2871 pass, 3 skip, 33 fail; compared target by target with blaze-a99b8ab-daemon's
+  results.json: no status and no per-target count differs. "C2 ok, C3 ok, NA ok"; the
+  eight second-reference lines are 100% MATCH. So the fifty steps in checkpoint 60 moved
+  neither the guard nor the suite.
+  (2) Landed after the copy, verified from disk: sweep's two default methods of the
+  BugReporter trait (BugReporter.java:36, :42; bug_report.rs bb0abeb3, new
+  bug_reporter_test.rs 3d6127c2; log 20261224-000502-3536291, 2 + 3 passed). 13b is
+  remade on it. Fifty-four steps since checkpoint 59's suite.
+  (3) R1 move: the compile-only run (no judge ran, the tree restored) found no error and
+  one warning in the moved test file; fixed, diff 6f2a2882. Own yes in: Analysis 2
+  (target_complete_event_test.rs 02f20d65), server-5 (bep.rs d0b35288); sweep's owed.
+  (4) server-5's plan for its rows 67 to 77 (JVM system properties) accepted with changes:
+  one map in blaze_util filled once from the server's -D flags; no unported! for a bad
+  ACTION_KEY_UNIQUIFIER (the branch is ported from an oracle record in the same step);
+  TrackSourceDirectoriesFlag moves onto the map; the JDK record of the five standard keys
+  holds a home path and stays out of the repository; each reader step shows that no
+  client-side path reads the map. Its first joint step (sp-ab, diff 04774469) is read and
+  has root's, server-5's and exec-6's yes; sweep's is owed, and sweep adds two comment
+  fixes itself afterwards.
+  (5) Owners' queued messages reach root only when root's turn ends; from now on each
+  owner also writes its answer to a file in its work directory and root reads it from
+  disk as the owner's own word (server-5's answers file d63f7ded was the first).
+  (6) Probes: the patch owner's Blaze-side N3 run on blaze-d0e5a56 (record 11d71714, 177
+  lines, no home path): the seven aquery template cases end as the oracle's do (exit 8 and
+  "build interrupted" for an unreadable or missing template, the content for a readable
+  one). Two differences seen there and not yet traced: a server's first command prints
+  "Computing main repo mapping:" twice, and the second command analyses again (5 packages,
+  8 targets) where Bazel reports 0 and 0. The slot went to exec-6 for its negative-size
+  run. Tools committed (0b09fa17): track-dirs-probe, pluggable-auth-probe,
+  jdk-props-record. docs/missing-features.md regenerated (c6070dd2): 311 rows.
+  (7) The re-check by review 59's three roles waits for checkpoint 61, which is to hold
+  R1's two steps and 13b; a re-check now would stop on R1 again. Disk: 101 GB at 00:04.
+  B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
