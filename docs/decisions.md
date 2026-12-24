@@ -9262,3 +9262,36 @@ Each entry: date, decision, why, who decided.
   nineteenth waits for the tree lock behind the queued steps.
   B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
   alone.
+- 2026-12-24, 06:53. **Checkpoint 62's guard and suite equal checkpoint 61's; the query S1 review passed.**
+  Guard on blaze-605a595 (05:53:19 to 06:10:47, rc=0), both modes, brotli, re2 and workerd:
+  one-process 145412 matching, 58 allowed, of 145505; server mode 145418 matching, 56 allowed, of
+  145507. Compared by scripts/gate/compare-scores with checkpoint 61's guard records
+  (guard-fdc9c48 and guardd-fdc9c48): 39 rows, gained 0, regressed 0, in both modes. Against the
+  old baseline the one known line stands as before (re2/outputs MATCH to DIFF). The second
+  reference gives 100% MATCH on the outputs and the execution log of brotli and re2 in both
+  modes; that is what the 06:10 entry's short phrase "guard MATCH on brotli and re2 outputs and
+  execution log" meant, and it is not a statement about the baseline line.
+  Upstream suite in server mode on the same binary (06:10:48 to 06:52:51, 2522 s): 220 targets
+  pass and 17 fail of 237; functions 2871 pass, 3 skip, 33 fail; checks C2, C3 and NA ok. The
+  17 failing targets are the same 17 as at checkpoint 61 (set difference of the two results
+  files: none either way). Nothing regressed and nothing was gained between fdc9c48f and
+  605a5958 on these three measures.
+  The read-only review of the query owner's staged S1 diff (s1real2.diff fb74b1c9) returned
+  PASS with no S1, S2 or S3 and four S4 notes
+  (docs/reviews/2026-12-24-query-s1-send-sync-locks.md, d8a427f0, committed as 941965b7). The
+  step has root's go. Two notes become a comment-only follow-up (two PORT lines that say
+  something about the JDK's inside that no record shows, one of them root's own wording; one
+  PORT line that describes the query path only); two become rows of the query owner (the
+  cquery close copies its result list before printing; a panic under a guard held across a
+  call poisons a lock).
+  Rulings since 06:10. I3's three review findings are its rows 68 to 70; its plans for rows 65
+  (in two steps) and 67 and for the graph read the config owner asked for (two methods on the
+  graph handle, one file, no unsafe, Java's two separate calls kept) are accepted; order: graph
+  read, row 62, the lookup fix, 65a, 67, 65b. The blaze_util owner's probe tool
+  scripts/java-exception-probe has a new version with four record modes (6d780d9e, read whole
+  by root, installed; no mode has run yet). Config's one-line Boolean dedup in blaze_config and
+  its r33 (with Analysis 2's yes c456f316) are released; the server owner's row 5 swap is
+  released after its held run was red in all seven tests exactly as predicted.
+  Free disk 120 GB after the nineteenth clean.
+  B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
+  alone.
