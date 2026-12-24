@@ -9007,3 +9007,69 @@ Each entry: date, decision, why, who decided.
   output and from nothing else.
   B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
   alone.
+- 2026-12-24, 04:42. **Five landings since 04:28, two review verdicts, rulings on ten plans.**
+  Landed since the 04:28 entry, each read from disk (sums and log), all uncommitted for checkpoint
+  62: row 56 (execution owner: action_input_map.rs 85865ca3, completion_context.rs 64fd3a9a and
+  the test dae21cda; held run two red as predicted, step 28 and 3 passed), row 40 and then row 41
+  (sweep owner: blaze_util java_hash_map.rs d335a1f0, the 36 HashMap line cites and the 2^30
+  clamps; held run three red, step 3 and 4 passed), dm2-r1 (patch owner: blaze_collect
+  digest_map.rs 096a86c7; 11, 5 and 11 passed), and mp1 r3 (patch owner, with the yes files of
+  three owners: `Profiler.markPhase` returns the interrupt; memory_profiler.rs aeed3979,
+  profiler.rs 453dd8cd, blaze_runtime build.rs ad646e28, bep.rs dc56009c and profiler_test.rs
+  74c6d7ce, blaze_cquery commands/mod.rs 789c3f00, blaze_sky_top build_tool.rs 353d7b7b,
+  analysis_phase_runner.rs 854d0d14, analysis_and_execution_phase_runner.rs 13e84fc8; check over
+  44 crates, then 5, 5, 23 with one old ignore, and 6 passed). Five of mp1's nine call sites
+  cannot be driven by a test, since Java sleeps only before FINISH; listed, not blocking.
+  Review verdicts, both PASS, both reports committed: the concurrent-types role's re-check of
+  the STOP of checkpoint 61 (bound to twelve tree-file sums; B-1 and B-2 closed; its N-3, a
+  thread-per-task future cancelled before its body starts, is an S2 candidate and is owed a
+  record case), and the review of the staged si1 diff (bound to si1.diff ebb51d37 and five
+  outputs; eleven non-blocking items, routed to Analysis 2 as rows). The concurrent-types STOP
+  is cleared and its twelve files are free.
+  Rulings. (1) si1 has root's word to run: check.sh ccc59c16 applies server-5's arm (a2a4596f)
+  as a second diff file and checks the resulting query.rs (bdb6d974), so the reviewed diff keeps
+  its sum. A `--list` before the step cannot name tests of a file that only the step brings;
+  the landing report quotes the three tests' lines from the step's log and a list is run on the
+  landed tree. (2) Analysis 2's census of `DetailedException` (426806bc) is accepted: the table
+  lives in blaze_sky_top and its doc lists every implementor with its resolution; the port is
+  layered, blaze_sky_loading's `detailed_exit_code_of` being the one place for the types that
+  crate can name and the table calling it first (a one-token `pub` hunk under config's yes).
+  The sane `InvalidExecutionPlatformLabel` arm missing from `classify` is fixed in that step with
+  a test red first; the lost detail of `MissingInputFileException` in blaze_build_config is a
+  row for config. (3) Row 25's two JDK ports (`newFixedThreadPool`, `invokeAll`): the engine
+  owner writes them and config reads; this reverses root's ruling of about 04:33 (config
+  writes), which was given before the owner's answer arrived. (4) The engine owner's F-1 (b)
+  held run showed three tests red where two were planned, so the step was not run. The third
+  points at a separate fault (a blocking request of several keys registers the requester with
+  each dep only when that dep's slot runs, where Java registers it with all of them first,
+  AbstractParallelEvaluator.java:762-771); an instrumented trial that lands nothing is approved
+  (trial.diff 56fd8252). (5) The engine owner's record tool for cases C1-C7 (tool.diff 3c19e466)
+  is approved for its code; its comments are reworded first, since a tree comment names no
+  agent and no worklist row. (6) Execution owner: row 51 (the recording reporter's two
+  logUnexpected overrides, r51.diff 48d5aa0b) and row 52 (31 constants replaced by a re-export,
+  r52.diff 5dea0c05) approved; row 50 and half of row 48 wait behind pto; row 49's two text
+  sites wait for a record of an application-to-application ClassCastException. (7) Sweep owner:
+  row 37 approved (0931f88f); the new version of `scripts/java-exception-probe` (d971e18f, modes
+  `user-name` and `class-cast`) approved after a whole read. The 25.0.2 copies of the two digest
+  files equal the 25.0.1 ones, so row 42 changes a label only. (8) server-5: row 96 approved
+  (r96.diff 0f833a03, md5 directly, one Cargo.lock line); the crash form of `stopRequest`
+  accepted as its row 18 after row 5, the injected crash to come through a seam Java has, the
+  cquery and aquery half a row for blaze_cquery's owner; its finding that a kept evaluator's
+  interrupt flag survives into the next command is not accepted until it names the path, since
+  Analysis 2 read that every command's evaluator gets a new flag (evaluator.rs
+  `build_reusing`). (9) Patch owner: one `sleep interrupted` constant in blaze_util replacing
+  two copies, accepted at low rank, three owners read. (10) Config: the shared version of row
+  13 approved (one generic copy of three base-class methods in a private module).
+  A row for the engine owner from the si1 review: the invalidation returns `Interrupted` when
+  the flag is set although nothing had to be invalidated, where Java creates no visitor and
+  does not throw (EagerInvalidator.java:63, :75).
+  Fetched by root for line cites, outside the repository and to stay there, from the repository
+  and tag of the earlier copies: `~/.cache/blaze/src/jdk-25.0.2-threadjoin/` (Thread.java
+  310f0892, VirtualThread.java 5c573e70, CountDownLatch.java 57057abb,
+  AbstractQueuedSynchronizer.java 4c3b2c9e), `jdk-25.0.2-digest/` (MessageDigest.java 7a0ff39e,
+  DigestBase.java c5307c3d) and `jdk-25.0.2-concurrent/` (ThreadPoolExecutor 5c64e6c9,
+  ThreadPerTaskExecutor 721f2c80, ThreadLocalRandom abe6a9bc, SynchronousQueue 39d510df,
+  LinkedBlockingQueue baf6d1df, FutureTask 41870bc7, LinkedTransferQueue baa5b949).
+  Disk: 95 GB free at 04:40; the fourteenth clean of `target/` brought it to 122 GB.
+  B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
+  alone.
