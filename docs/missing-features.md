@@ -1,6 +1,6 @@
 # Missing features: what is still owed, by owner
 
-Assembled by `scripts/remaining-list` at Wed Dec 23 07:33:18 PM MST 2026, from the owners' lists made against the tree at `da31d1ef` plus the steps landed since. It replaces the list of 2026-11-19.
+Assembled by `scripts/remaining-list` at Wed Dec 23 07:37:23 PM MST 2026, from the owners' lists made against the tree at `ca7d39c2` plus the steps landed since. It replaces the list of 2026-11-19.
 
 What this is: every item an owner knows to be owed in its crates, in one format. Kinds: MISSING (Java code with no port), LOG (a server-log call, an event subscription or a profiler task not made), TEST (a Java test not ported or ignored for a gap), DEDUP (one Java class ported more than once), TEXT (a message without a record of the oracle), DEVIATION (a recorded difference or a stale note), STEP (a change that is written and waits to run). Sizes are the owner's estimate: S a step of an hour or less, M several steps, L a work package of its own.
 
@@ -13,16 +13,16 @@ What it is not: a measured total. The rows are what the owners found by scanning
 | server-5 | 60 | 21 | 14 | 9 | 2 | 1 | 9 | 4 | 41 | 18 | 1 | `server-5/REMAINING.md` 02dc072f5be4 |
 | config | 23 | 3 | 1 | 4 | 10 | 0 | 3 | 2 | 18 | 5 | 0 | `config-cluster/REMAINING.md` ccd8303182b5 |
 | Analysis 2 (ea-8) | 38 | 3 | 14 | 6 | 6 | 2 | 4 | 3 | 32 | 6 | 0 | `ea-8/REMAINING.md` 7740311986de |
-| exec-6 | 27 | 17 | 0 | 1 | 0 | 0 | 2 | 4 | 17 | 6 | 0 | `exec-6/REMAINING.md` b3621698fc1d |
-| remote-9 | not in yet | | | | | | | | | | | `remote-9/REMAINING.md` absent |
+| exec-6 | 30 | 18 | 0 | 1 | 2 | 0 | 2 | 4 | 19 | 7 | 0 | `exec-6/REMAINING.md` 239f230dfb3f |
+| remote-9 | 27 | 8 | 0 | 0 | 0 | 7 | 10 | 0 | 19 | 8 | 0 | `remote-9/REMAINING.md` 4e9156f5e1cc |
 | query-6 | 16 | 3 | 1 | 1 | 4 | 0 | 2 | 5 | 10 | 4 | 2 | `query-6/REMAINING.md` 2e1e50b3f2c9 |
 | sweep (sweep-2) | 24 | 2 | 0 | 3 | 4 | 10 | 3 | 2 | 21 | 3 | 0 | `sweep-2/remaining/REMAINING.md` 43a90893e71e |
-| patch owner (debugger-fix) | 24 | 5 | 0 | 1 | 2 | 3 | 6 | 7 | 18 | 5 | 1 | `debugger-fix/REMAINING.md` b8218b58bfc5 |
+| patch owner (debugger-fix) | 25 | 5 | 0 | 1 | 2 | 3 | 6 | 8 | 19 | 5 | 1 | `debugger-fix/REMAINING.md` 492132c6ccd9 |
 | I3 | not in yet | | | | | | | | | | | `i3/REMAINING.md` absent |
 | test-port (repo-tests-1) | 10 | 4 | 0 | 2 | 0 | 0 | 3 | 1 | 7 | 3 | 0 | `repo-tests-1/REMAINING.md` d051a290195d |
-| **Sum of the lists that are in** | 222 | 58 | 30 | 27 | 28 | 16 | 32 | 28 | 164 | 50 | 4 | |
+| **Sum of the lists that are in** | 253 | 67 | 30 | 27 | 30 | 23 | 42 | 29 | 186 | 59 | 4 | |
 
-Not in yet: remote-9, I3. Their rows are not in the sum.
+Not in yet: I3. Their rows are not in the sum.
 
 A kind or size column counts the rows that use exactly that word; a row with another word (a range of sizes, two kinds) is in Rows only, so the columns need not add up to Rows.
 
@@ -296,7 +296,7 @@ Seen elsewhere: 5 rows (LOG 3, DEDUP 1, TEXT 1; all S).
 
 Crates: blaze_exec, blaze_sky_exec, blaze_buildtool, blaze_buildtool_testing.
 
-Source: `~/.cache/blaze/work/exec-6/REMAINING.md`, sha256 `b3621698fc1d47462abe47a238031ed00fd3536c6fb3448a42f5f58af23df0bb`.
+Source: `~/.cache/blaze/work/exec-6/REMAINING.md`, sha256 `239f230dfb3fb314da2c3266389419d7664c134fd819a7c04aa4715d5536c3ca`.
 
 ### exec-6: items still owed (2026-12-23)
 
@@ -348,6 +348,9 @@ roots, remote analysis caching).
 | 25 | RemoteActionFileSystem takes `Option` for the input fetcher where Java checkNotNull's it in the constructor; the production caller checks itself (skyframe_action_executor.rs:1857-1858), a test passes None where Java passes mock(RemoteActionInputFetcher) (skyframe_action_executor.rs:6528-6534). Fix: take the fetcher, check in the constructor, give the test a mock fetcher | DEVIATION | RemoteActionFileSystem.java:239-251 (:248 checkNotNull) | blaze_exec exec/remote_action_file_system.rs:246-251, :405 | S | none |
 | 26 | Windows sandbox probe, Blaze side | PROBE | WindowsSandboxedSpawnRunner | — | S | root gives the binary |
 | 27 | 16-row batch: AEF :1451 and SAE :1140 warnings are unreached by any test (on root's list) | TEST GAP | ActionExecutionFunction.java:1451; SkyframeActionExecutor.java:1140 | action_execution_function.rs:1663; skyframe_action_executor.rs:2219 | — | a harness that fails prepare / a pruned-input error |
+| 28 | Digest cache: switch to sweep's bounded cache type in blaze_util and remove the private LRU stand-in (`--cache_computed_file_digests`). The hit/miss/eviction log is ported (CacheFileDigestsModule in blaze_runtime bazel_modules.rs:1813-1888), so no LOG row | DEDUP | DigestUtils.java:109 (getCacheStats); CacheFileDigestsModule.java:68-76 | blaze_exec actions/cache/digest_utils.rs:60-70 (DigestCache) | S | sweep's cache type lands |
+| 29 | Known-output-directories cache: switch to sweep's bounded cache type and remove the private insertion-order stand-in (`--directory_creation_cache`) | DEDUP | ActionOutputDirectoryHelper.java:46 (knownDirectories) | blaze_exec actions/action_output_directory_helper.rs:36-70 | S | sweep's cache type lands |
+| 30 | Move step: the single ActionInputMap port plus CompletionContext, ArtifactReceiver and PathResolverFactory down to blaze_exec, with a re-export at blaze_bep::events::completion_context (no reader changes an import). Joint step that I run; sweep gives its yes on the blaze_bep hunks. Then the three-owner fill: CompletionFunction calls `create` with blaze_sky_top's factory (Analysis 2) and remote-9's RemoteOutputService resolver | MISSING (move) | CompletionContext.java:54-63, :115-124; CompletionFunction.java:238-240; SkyframeExecutor.java:657-667, :909, :917; RemoteOutputService.java:215-230 | blaze_bep events/completion_context.rs -> blaze_exec; blaze_sky_exec completion_function.rs | M | sweep's piece (c) in the tree (root says when); plan to root first |
 
 #### Seen elsewhere (other owners)
 
@@ -361,7 +364,52 @@ roots, remote analysis caching).
 
 Crates: blaze_remote, blaze_bes, blaze_network, blaze_repo_fetch downloader/.
 
-Not in yet (`~/.cache/blaze/work/remote-9/REMAINING.md`).
+Source: `~/.cache/blaze/work/remote-9/REMAINING.md`, sha256 `4e9156f5e1cc34c987d135ffa4d5396e8f71d3de60f1355161c62b279e52845c`.
+
+### remote-9: items still owed (2026-12-23)
+
+Crates: blaze_remote, blaze_bes, blaze_network; blaze_repo_fetch/src/downloader/;
+blaze_runtime/src/commands/build_remote.rs (server thread's yes per change).
+
+Tree read: working tree at 19:33 (HEAD da31d1ef + uncommitted landings, step (a) landed 19:23,
+log try-swap-test/20261223-192356-2983094). (b)-F2 and (a2) are sent, not landed; their rows
+say so. Blaze paths are under crates/blaze_remote/src/ unless named otherwise; line numbers are as of that tree.
+
+Scan counts: blaze_remote 2 lines matching `unported!` (both are prose in doc comments, no call),
+7 `#[ignore]`, 59 `PORT: skipped`, 9 "not ported"; downloader/ 1 match (prose, jdk_http_auth.rs:29),
+0 `#[ignore]`, 6 skipped, 1 "not ported"; blaze_bes and blaze_network 0 of each. The skip lines
+not listed below are the ones I would defend today (JVM-only, Java test-only, utility-class
+constructors).
+
+| # | Item | Kind | Java cite / test | Blaze file:line | Size | Waits on |
+|---|------|------|------------------|-----------------|------|----------|
+| 1 | (b)-F2: an unchecked cause leaves getFromFuture / waitForBulkTransfer as a crash, mergeBulkTransfer wraps it; the VTE rejection is a REE with no message (review 59 F2, blocking) | DEVIATION | Utils.java:117, :611-613; record jdk-thread-per-task 74dcfa7e | util/utils.rs, runtime.rs, util/virtual_thread_executor.rs, combined_cache.rs; test combined_cache_test blaze_only_chunked_download_after_release_is_refused | M | root's yes on b.diff 5d9cf85e (sent 19:27) |
+| 2 | (a2) C1: BazelOutputService.clean passes an interrupt through as interrupted; clean.rs maps it to CleanError::Interrupted (review 59 F1, site 1 of 3) | DEVIATION | BazelOutputService.java:733-739; CleanCommand.java:148-152, :217 | bazel_output_service.rs:686; blaze_runtime/src/commands/clean.rs:220 | S | root's yes (a2.diff 4ae7361c) and server-5's yes (a2-clean.diff 8324dfe2), sent 19:30 |
+| 3 | C2/C3: startBuild/finalizeBuild interrupts (review 59 F1, sites 2-3) | DEVIATION | BazelOutputService.java (startBuild, finalizeBuild) | bazel_output_service.rs | M | exec-6's AbruptExitOrInterrupted trait step (four owners) |
+| 4 | C4: interrupt site with no path that reaches it today | UNREACHED | see stepA/AUDIT.md a27ad50d (C4 sentence, producer file:lines) | stepA/AUDIT.md | S | none (listed) |
+| 5 | The rest of plan (i) step (b): the remaining arms' callers traced (async consumers remote_execution_cache.rs:753/:775, prefetcher chain before abstract_action_input_prefetcher.rs:827) | MISSING | Utils.java:108-125, :592-633 | remote_execution_cache.rs, abstract_action_input_prefetcher.rs | M | (b)-F2 landed |
+| 6 | Retrier REE: per-caller trace of what each caller of the scheduler does with the rejection | MISSING | Retrier.java (schedule path) | retrier.rs:178-196 | S | with (b)'s diff (ruling 3) |
+| 7 | EINTR: list every site where a raw syscall io::Error (kind Interrupted) can reach is_interrupted or java_to_string, and how it is kept apart from a thread interrupt | MISSING | (step (a) ruling) | common/errors.rs | S | none; with (b) |
+| 8 | Snappy IndexOutOfBoundsException text "the decoded chunk exceeds 65536 bytes" from memory; whether Java crashes or fails the download | DEVIATION (S2, UNVERIFIED) | SnappyFrameDecoder (Netty), Snappy.decode | http/snappy.rs:247-252; http/http_cache_client.rs:1209 | S | record: fake HTTP cache on 127.0.0.1, oracle side; cases to root first |
+| 9 | http_cache_client.rs:1209 panic (DecompressionException) | DEVIATION | (round 8 S3) | http/http_cache_client.rs:1209 | S | round 8 S3 record (ruling 5) |
+| 10 | Crash-output text equality (panic text against the JVM's uncaught-exception print) | TEXT | (ruling 6) | wherever an unchecked exception panics | M | none (listed, not blocking) |
+| 11 | Item 6: PluggableAuth executable onto JavaProcessBuilder (start error texts from blaze_shell unchanged, destroy on timeout/exit code/interrupt, interrupt while waiting); removes the NUL PORT note (review 59 F10/F15) | MISSING | PluggableAuthHandler.java (executable run, :260 destroy) | authandtls/google_credentials.rs:1938-1947 | M | draft item6/6.diff 2967bcc0; regenerate against the tree, diff to root |
+| 12 | F6 site 4: interruption printed as "java.io.IOException" class in the credential-refresh error | TEXT (unreached) | GoogleAuthUtils / credentials refresh | authandtls/google_credentials.rs:4159, :4175 | S | none |
+| 13 | F7: "Credentials failed to obtain metadata" and its assertion come from library source, not a run | TEXT | grpc-auth (library) | grpc/channel.rs:780; tests/remote_server_capabilities_test.rs:762 | S | record (loopback gRPC fake with failing credentials) |
+| 14 | F8: HttpResponseException prefix at the ComputeEngine 503 and UserCredentials sites | TEXT | google-auth (library) | authandtls/google_credentials.rs:1533, :3624 | S | record: loopback token endpoint, oracle side |
+| 15 | F8: retryable token-endpoint list (500, 503, 408, 429) decides UNAVAILABLE against UNAUTHENTICATED and the retry count; only service-account 500 measured | DEVIATION (S2) | OAuth2Utils (library) | authandtls/google_credentials.rs:47 | S | record per status (503, 408, 429) and per credential type (ComputeEngine, UserCredentials): loopback probe |
+| 16 | F8: class name of the no-audience failure; the credential-helper failure's logged class | TEXT | google-auth; credential helper | authandtls/google_credentials.rs; tests/logging_interceptor_test.rs | S | no-audience: record exists (noaud), compare only; helper class: loopback probe |
+| 17 | F11: transport causes (TransportException, TransportIoException, unclassified tonic errors) keep the port's text in the logged status | TEXT | LoggingInterceptor.java:176-181 | logging/logging_interceptor.rs:237-242 | S | record (oracle probe with a loopback server that drops the connection) |
+| 18 | F16: stale in-file test note says the newGoogleCredentialsFromFile text waits for a record; record gauth-probe-oracle-1223-noaud exists | DEVIATION (stale note) | GoogleAuthUtils.newGoogleCredentialsFromFile | authandtls/google_credentials.rs:4838 | S | with item 6 (same file) |
+| 19 | F18: the VTE's poll-driven PORT note should name the Java-visible orderings it cannot reproduce (a task Java finishes after its caller gave up) | DEVIATION (note) | ThreadPerTaskExecutor (JDK, behaviour only) | util/virtual_thread_executor.rs:5, :25 | S | none; with (b)-F2 or after |
+| 20 | Interrupt while acquiring the open-file permit: unreached today | UNREACHED | ByteStreamUploader.java (permit acquire) | byte_stream_uploader.rs:200-205 | S | none (listed) |
+| 21 | RemoteOutputService.createPathResolverForArtifactValues and supportsPathResolverForArtifactValues | MISSING | RemoteOutputService.java:215-227 | blaze_runtime/src/commands/build_remote.rs (output service impl) | M | exec-6 |
+| 22 | Texts without a record: probe series | TEXT | (earlier queue) | authandtls/google_credentials.rs:931, :1854-1855, :2056; authandtls/certificate_factory.rs:865; downloader/socket_transport.rs:944-945 | M | probe slot; cases to root first |
+| 23 | G4b | MISSING | (earlier queue) | (see G4 notes) | S | its turn |
+| 24 | Rewords | DEVIATION (note) | — | util/listenable_future.rs:81-82; downloader/jdk_http_auth.rs:29; downloader/checksum.rs:157-158 | S | none |
+| 25 | Items (6) merkle, (7), (9), (14) onto the VTE building block | MISSING | (earlier plan) | merkletree/, others | M | diff first |
+| 26 | BackgroundTaskExecutor onto blaze_util's thread form | MISSING | — | (remote) | S | I3's step 1b |
+| 27 | Random de-dup: the two test-side java.util.Random copies move onto blaze_util::java_random::{Random, shuffle} in one step (diff to root first, with a note on how the seeded sequences were checked unchanged: seeds 42, 123, 123456, 987654321 and the clock seed). The xorshift stand-ins for unseeded calls (async_task_cache_test, zstd_test, failure_circuit_breaker_test, byte_stream_build_event_artifact_uploader_test) stay | DEVIATION (low) | java.util.Random (JDK record crates/blaze_util/tests/data/java_random/expected.txt) | tests/util/java_random.rs:5 (seven test files); tests/byte_stream_uploader_test.rs:70 (hash-seeded stand-in; caller passes its seed to Random::new) | S | a gap, behind the rest (root 2026-12-23) |
 
 ## query-6
 
@@ -542,7 +590,7 @@ Seen elsewhere: 8 rows (MISSING 5: E1, E3, E5, E6, E7; DEDUP 2: E2, E4; DEVIATIO
 
 Crates: blaze_starlark, blaze_starlarkdebug, blaze_actions, blaze_cc_features, starlark_conformance, blaze_shell, the starlark-rust patches.
 
-Source: `~/.cache/blaze/work/debugger-fix/REMAINING.md`, sha256 `b8218b58bfc5f42d8af283026207160fd73517fe6238ec8bd3e76d65cb48fdc4`.
+Source: `~/.cache/blaze/work/debugger-fix/REMAINING.md`, sha256 `492132c6ccd9905959bb69948256c80a6f9fd83e7bd4844987ef2a9869d4d930`.
 
 ### REMAINING: patch owner (debugger-fix)
 
@@ -592,6 +640,7 @@ How I made the list:
 | Process start: the parent-side layout for an errno other than 24 and 11 (review engine-exec-59 U-5). errno 12 (posix_spawn's ENOMEM) is likely producible: prlimit RLIMIT_AS on the Java pid, the way the nproc case was made; the JVM may fail first. errno 23 (ENFILE) needs the machine-wide file table full, so not on this machine. A `Read failed` errno needs a read error on the fail pipe, which is not producible | TEXT | java.base unix/native/libjava/ProcessImpl_md.c:374, :735, :775, :803, :815 (JDK 25.0.2) | crates/blaze_shell/src/java_process.rs:540 (the PORT line at :537) | S | the JDK-run tool after e2 (errno 12 and the five U-6 errnos; tool and sum to root first) |
 | Process start: the child-side form for an errno other than 2 (review engine-exec-59 U-6; errno 13 is now in remote-9's gauth record 012e996e…). A Java program on the oracle's JDK can produce the rest: 20 ENOTDIR (a working directory or path component that is a file, which also covers the missing-directory test's form), 40 ELOOP, 36 ENAMETOOLONG, 7 E2BIG, 26 ETXTBSY | TEXT | java.base unix/native/libjava/ProcessImpl_md.c:812; childproc.c:426 (JDK 25.0.2) | crates/blaze_shell/src/java_process.rs:480 | S | the JDK-run tool after e2 (errno 12 and the five U-6 errnos; tool and sum to root first) |
 | The feature-configuration cache is unbounded where Java's has maximumSize(10000) (review loading-analysis-query-59 B1). Under root's rulings of 19:22 and 19:26, the bound is ported and the library's choice of victim is not. sweep makes one bounded least-recently-used cache type in blaze_util. My part: this cache uses it at 10000, and the PORT line's "not owed" goes | MISSING | com/google/devtools/build/lib/rules/cpp/CcToolchainFeatures.java:1222-1226, :1260-1266 | crates/blaze_cc_features/src/cc_toolchain_features.rs:1239, :1397 | S | sweep's bounded cache step (blaze_util) |
+| The SAFETY line at process_environment is reworded: environ is set once by the client before the server's first thread and never changed after (rides with my next java_process.rs step; no step of its own) | STEP | java.base/java/lang/ProcessEnvironment.java (JDK 25.0.2, static initializer) | crates/blaze_shell/src/java_process.rs:357 (in process_environment, :350) | S | server-5's F4-1 landing (root's word) |
 | The process environment as a prepared view (server-5's seam) | MISSING | java.base/java/lang/ProcessEnvironment.java (JDK 25.0.2, static initializer) | crates/blaze_shell/src/java_process.rs:350 | S | server-5 |
 
 #### Seen elsewhere
@@ -611,9 +660,9 @@ How I made the list:
 
 #### Counts
 
-Owned crates, 24 rows:
-- Kind: STEP 7, MISSING 5, DEVIATION 6, DEDUP 2, TEST 1, LOG 0, TEXT 3.
-- Size: S 18, M 5, L 1.
+Owned crates, 25 rows:
+- Kind: STEP 8, MISSING 5, DEVIATION 6, DEDUP 2, TEST 1, LOG 0, TEXT 3.
+- Size: S 19, M 5, L 1.
 
 Seen elsewhere, 10 rows:
 - Kind: DEDUP 8, MISSING 2.
