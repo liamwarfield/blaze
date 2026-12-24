@@ -146,6 +146,47 @@ fn a_task_queued_behind_a_blocked_worker_runs_on_a_spare() {
     await_terminated(&*pool);
 }
 
+/// A worker started in place of a blocked thread ends when that thread returns; its thread stays
+/// dormant and runs the worker of the next block, with the counts of a new worker.
+#[test]
+fn blocks_one_after_the_other_reuse_the_thread_of_the_spare() {
+    const BLOCKS: usize = 50;
+    let pool = new_named_pool("reuse-test", 1);
+    let budget = CountingBudget::new(2);
+    pool.set_spare_thread_budget(budget.clone());
+    let spares = Arc::new(Mutex::new(std::collections::HashSet::new()));
+    let done = Arc::new(Flag::default());
+    {
+        let (pool2, spares, done) = (Arc::clone(&pool), Arc::clone(&spares), Arc::clone(&done));
+        pool.execute(Box::new(move || {
+            for _ in 0..BLOCKS {
+                let ran = Arc::new(Flag::default());
+                let (ran2, spares) = (Arc::clone(&ran), Arc::clone(&spares));
+                pool2.execute(Box::new(move || {
+                    spares.lock().insert(std::thread::current().id());
+                    ran2.set();
+                }));
+                assert!(managed_block(false, || ran.wait(Duration::from_secs(30))));
+                // The spare's worker has ended: this thread is the pool's only one again.
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while pool2.thread_counts_for_testing().0 > 1 && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                assert_eq!(pool2.thread_counts_for_testing(), (1, 1, 0));
+            }
+            done.set();
+        }));
+    }
+    assert!(done.wait(Duration::from_secs(60)), "every block returns");
+    let threads = spares.lock().len();
+    assert!(
+        threads < BLOCKS / 2,
+        "{BLOCKS} blocks started {threads} threads"
+    );
+    await_terminated(&*pool);
+    await_released(&budget);
+}
+
 /// Invariant (1) of `managed_block`: at most `parallelism` threads run a task and are not
 /// blocked; a thread whose block ends waits for the slot of the spare that took its place.
 #[test]

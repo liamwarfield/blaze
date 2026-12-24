@@ -103,6 +103,11 @@ use crate::thread_interrupt::{self, InterruptedException, ThreadInterrupt};
 /// The JDK's documented default keep-alive time of a worker that finds no work.
 const KEEP_ALIVE: Duration = Duration::from_secs(60);
 
+/// How long a dormant thread waits for a worker to run before it ends, and how many threads of a
+/// pool are dormant at most ([`Inner::next_start`]).
+const DORMANT_KEEP_ALIVE: Duration = Duration::from_secs(2);
+const MAX_DORMANT: usize = 64;
+
 /// The largest parallelism the JDK accepts (`MAX_CAP`, documented as 32767).
 const MAX_CAP: usize = 0x7fff;
 
@@ -263,7 +268,14 @@ struct State {
     /// [`ForkJoinPool::shutdown_now`] (the owners of the worker queues, JDK 25.0.1 src.zip,
     /// ForkJoinPool.java:2848 `interruptAll`).
     worker_threads: Vec<(u64, std::thread::ThreadId, ThreadInterrupt)>,
+    /// The dormant threads that no start of `starts` is meant for ([`Inner::next_start`]).
+    dormant: usize,
+    /// The workers to be run by dormant threads.
+    starts: Vec<WorkerStart>,
 }
+
+/// What a thread needs to run a worker: its deque and its budget.
+type WorkerStart = (Arc<WorkQueue>, Option<Arc<dyn SpareThreadBudget>>);
 
 struct Inner {
     id: u64,
@@ -284,7 +296,12 @@ struct Inner {
     state: Mutex<State>,
     /// The bound on extra workers, set by the evaluation that uses the pool.
     budget: RwLock<Option<Arc<dyn SpareThreadBudget>>>,
+    /// Where the idle workers wait.
     work: Condvar,
+    /// Where the threads that return from a block wait for a slot.
+    slot: Condvar,
+    /// Where the dormant threads wait for a worker to run.
+    start: Condvar,
     terminated: Arc<Monitor<bool>>,
     /// Calls of `execute`, for the test that spies on them in Java.
     #[cfg(test)]
@@ -398,6 +415,9 @@ struct TicketInner {
     id: u64,
     pool: Weak<Inner>,
     state: Mutex<TicketState>,
+    /// Signalled at the changes of `state` a taker or the parked frame waits for; its waits are
+    /// under the lock of the pool's state, which every such change holds.
+    changed: Condvar,
 }
 
 /// The ticket of one park with the continue flag ([`managed_block_parked`]): the engine pushes
@@ -483,7 +503,7 @@ impl Drop for ResumeTask {
             TicketState::ResumePushed | TicketState::PushedBeforePark
         ) {
             *state = TicketState::Dropped;
-            pool.work.notify_all();
+            self.ticket.changed.notify_all();
         }
     }
 }
@@ -544,9 +564,13 @@ impl ForkJoinPool {
                     lent_slots: 0,
                     parked: Vec::new(),
                     worker_threads: Vec::new(),
+                    dormant: 0,
+                    starts: Vec::new(),
                 }),
                 budget: RwLock::new(None),
                 work: Condvar::new(),
+                slot: Condvar::new(),
+                start: Condvar::new(),
                 terminated: Monitor::new(false),
                 #[cfg(test)]
                 execute_calls: AtomicUsize::new(0),
@@ -1176,6 +1200,7 @@ pub fn managed_block_parked<T>(force: bool, f: impl FnOnce(&ResumeTicket) -> T) 
         id: NEXT_TICKET_ID.fetch_add(1, Ordering::SeqCst),
         pool: Arc::downgrade(&pool),
         state: Mutex::new(TicketState::Waiting),
+        changed: Condvar::new(),
     });
     pool.begin_block(force, Some(&stack), Some(&ticket));
     BLOCKED.with(|b| b.set(true));
@@ -1226,6 +1251,7 @@ pub fn managed_block_parked_with<B, T>(
         id: NEXT_TICKET_ID.fetch_add(1, Ordering::SeqCst),
         pool: Arc::downgrade(&pool),
         state: Mutex::new(TicketState::BeforePark),
+        changed: Condvar::new(),
     });
     let handle = ResumeTicket {
         inner: Some(Arc::clone(&ticket)),
@@ -1235,7 +1261,7 @@ pub fn managed_block_parked_with<B, T>(
         Err(payload) => {
             let st = pool.state.lock();
             *ticket.state.lock() = TicketState::Ended;
-            pool.work.notify_all();
+            ticket.changed.notify_all();
             drop(st);
             std::panic::resume_unwind(payload);
         }
@@ -1273,6 +1299,42 @@ impl Inner {
         st.returning == 0 && st.running < self.parallelism
     }
 
+    /// Wakes the threads that can go on in the state `st`: a returning thread that can take a
+    /// slot, the idle workers beyond the limit (they end), or an idle worker for a queued task.
+    /// Every change of the state that can let one of them go on calls it. One thread is woken
+    /// for one slot: whoever takes it calls this again (or `signal_work_locked`), so the next
+    /// one follows. Any idle worker can take any task (`take`).
+    fn wake(&self, st: &State) {
+        if st.returning > 0
+            && st.running < self.parallelism
+            && st.live < self.parallelism + st.blocked
+        {
+            self.slot.notify_one();
+        }
+        if st.idle == 0 {
+            return;
+        }
+        if st.run_state != RunState::Running {
+            self.work.notify_all();
+            return;
+        }
+        let beyond_limit = st.live.saturating_sub(self.worker_limit(st));
+        if beyond_limit > 0 {
+            for _ in 0..beyond_limit.min(st.idle) {
+                self.work.notify_one();
+            }
+        } else if self.queued.load(Ordering::SeqCst) > 0 && self.slot_free(st) {
+            self.work.notify_one();
+        }
+    }
+
+    /// Wakes every thread that waits for the pool's state (a change of `run_state`).
+    fn wake_all(&self) {
+        self.work.notify_all();
+        self.slot.notify_all();
+        self.start.notify_all();
+    }
+
     /// Wakes the idle workers, or starts one if none is idle, a slot is free and the pool is
     /// below its worker limit.
     fn signal_work(self: &Arc<Inner>) {
@@ -1284,7 +1346,7 @@ impl Inner {
         // A stopping pool starts no worker (JDK 25.0.1 src.zip, ForkJoinPool.java:1751
         // `createWorker`).
         if st.idle > 0 {
-            self.work.notify_all();
+            self.wake(st);
         } else if self.slot_free(st)
             && st.live < self.worker_limit(st)
             && st.run_state < RunState::Stop
@@ -1325,7 +1387,7 @@ impl Inner {
                 TicketState::PushedBeforePark => {
                     *state = TicketState::ResumePushed;
                     made_before = true;
-                    self.work.notify_all();
+                    ticket.changed.notify_all();
                 }
                 _ => {}
             }
@@ -1337,7 +1399,7 @@ impl Inner {
                 // lent slot back to its taker, once.
                 st.lent_slots -= 1;
                 *lending.ticket.state.lock() = TicketState::Returned;
-                self.work.notify_all();
+                lending.ticket.changed.notify_all();
                 true
             }
             None => {
@@ -1371,7 +1433,7 @@ impl Inner {
             recorded = true;
         }
         if st.returning > 0 {
-            self.work.notify_all();
+            self.wake(&st);
         }
         if self.queued.load(Ordering::SeqCst) > 0 {
             let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1395,8 +1457,9 @@ impl Inner {
                 }
                 // No park began: a resume pushed before it does nothing.
                 if made_before {
-                    *ticket.expect("made before with a ticket").state.lock() = TicketState::Ended;
-                    self.work.notify_all();
+                    let ticket = ticket.expect("made before with a ticket");
+                    *ticket.state.lock() = TicketState::Ended;
+                    ticket.changed.notify_all();
                 }
                 match lending {
                     Some(lending) => {
@@ -1456,7 +1519,7 @@ impl Inner {
                     break;
                 };
                 let Some(taker_deque) = taker_deque else {
-                    self.work.wait(&mut st);
+                    ticket.changed.wait(&mut st);
                     continue;
                 };
                 #[cfg(test)]
@@ -1498,11 +1561,11 @@ impl Inner {
     fn end_block_wait_for_slot(self: &Arc<Inner>, st: &mut MutexGuard<'_, State>, force: bool) {
         st.returning += 1;
         // An idle worker now beyond the lowered limit ends.
-        self.work.notify_all();
+        self.wake(st);
         // A slot, and no more live workers than the limit once this thread is no longer
         // blocked: the worker started in its place ends first.
         while st.running >= self.parallelism || st.live > self.parallelism + st.blocked - 1 {
-            self.work.wait(st);
+            self.slot.wait(st);
         }
         st.returning -= 1;
         st.running += 1;
@@ -1510,14 +1573,9 @@ impl Inner {
         if force {
             st.forced_blocks -= 1;
         }
-        // Wakes the returning threads, the workers for queued tasks, and an idle worker that is
+        // Wakes the next returning thread, a worker for queued tasks, or an idle worker that is
         // now beyond the limit (it ends).
-        if st.returning > 0
-            || self.queued.load(Ordering::SeqCst) > 0
-            || st.live > self.worker_limit(st)
-        {
-            self.work.notify_all();
-        }
+        self.wake(st);
     }
 
     /// Removes a park's record. The deques passed to it go back to the worker whose park it was
@@ -1568,7 +1626,7 @@ impl Inner {
                 MutexGuard::unlocked(&mut st, hook);
                 continue;
             }
-            self.work.wait(&mut st);
+            ticket.changed.wait(&mut st);
         }
         {
             let mut state = ticket.state.lock();
@@ -1578,9 +1636,9 @@ impl Inner {
             *state = TicketState::Lent(taker_deque);
         }
         st.lent_slots += 1;
-        self.work.notify_all();
+        ticket.changed.notify_all();
         while matches!(*ticket.state.lock(), TicketState::Lent(_)) {
-            self.work.wait(&mut st);
+            ticket.changed.wait(&mut st);
         }
     }
 
@@ -1595,7 +1653,7 @@ impl Inner {
                 st.lent_slots -= 1;
                 st.blocked -= 1;
                 *lending.ticket.state.lock() = TicketState::Returned;
-                self.work.notify_all();
+                lending.ticket.changed.notify_all();
                 true
             }
             None => {
@@ -1621,6 +1679,16 @@ impl Inner {
         self.workers.write().push(Arc::clone(&queue));
         st.live += 1;
         self.peak_live.fetch_max(st.live, Ordering::SeqCst);
+        #[cfg(any(test, feature = "testing"))]
+        let refused = self.fail_next_spawn.swap(false, Ordering::SeqCst);
+        #[cfg(not(any(test, feature = "testing")))]
+        let refused = false;
+        if st.dormant > 0 && !refused {
+            st.dormant -= 1;
+            st.starts.push((queue, budget));
+            self.start.notify_one();
+            return;
+        }
         let name = self.factory.new_thread_name();
         let pool = Arc::clone(self);
         let worker_queue = Arc::clone(&queue);
@@ -1629,16 +1697,12 @@ impl Inner {
             builder = builder.stack_size(stack_size);
         }
         let worker_budget = budget.clone();
-        #[cfg(any(test, feature = "testing"))]
-        let refused = self.fail_next_spawn.swap(false, Ordering::SeqCst);
-        #[cfg(not(any(test, feature = "testing")))]
-        let refused = false;
         let spawned = if refused {
             Err(std::io::Error::other(
                 "the thread factory refused the thread",
             ))
         } else {
-            builder.spawn(move || pool.run_worker(worker_queue, worker_budget))
+            builder.spawn(move || pool.run_workers((worker_queue, worker_budget)))
         };
         if let Err(e) = spawned {
             self.workers.write().retain(|q| !Arc::ptr_eq(q, &queue));
@@ -1654,7 +1718,47 @@ impl Inner {
         }
     }
 
-    /// A worker thread's body: its loop, then its exit.
+    /// A thread's body: the worker it was started for, then the workers it is given while it is
+    /// dormant ([`Inner::next_start`]).
+    fn run_workers(self: Arc<Inner>, first: WorkerStart) {
+        let mut next = Some(first);
+        while let Some((queue, budget)) = next {
+            if !Arc::clone(&self).run_worker(queue, budget) {
+                return;
+            }
+            next = self.next_start();
+        }
+    }
+
+    /// Waits, dormant, for a worker to run; none when none comes for a while, when enough threads
+    /// are dormant, or when the pool shuts down.
+    ///
+    /// PORT: no Java counterpart (performance; blocking engine, deleted in stage 7). A worker that
+    /// was started in place of a blocked thread ends when that thread returns, and an evaluation
+    /// blocks thousands of times a second: its thread is kept for the next one. Its worker has
+    /// ended for the pool: it is not counted as live and has given its reservation back.
+    fn next_start(&self) -> Option<WorkerStart> {
+        let mut st = self.state.lock();
+        if st.run_state != RunState::Running || st.dormant >= MAX_DORMANT {
+            return None;
+        }
+        thread_interrupt::interrupted();
+        st.dormant += 1;
+        let deadline = Instant::now() + DORMANT_KEEP_ALIVE;
+        loop {
+            if let Some(start) = st.starts.pop() {
+                return Some(start);
+            }
+            if st.run_state != RunState::Running
+                || self.start.wait_until(&mut st, deadline).timed_out() && st.starts.is_empty()
+            {
+                st.dormant -= 1;
+                return None;
+            }
+        }
+    }
+
+    /// A worker's body: its loop, then its exit. Returns whether its thread may run another.
     ///
     /// PORT: JDK class ForkJoinWorkerThread, `run`: whatever the worker's loop throws, outside the
     /// tasks it runs too, ends the worker through `ForkJoinPool.deregisterWorker` (which cancels
@@ -1669,7 +1773,7 @@ impl Inner {
         self: Arc<Inner>,
         queue: Arc<WorkQueue>,
         budget: Option<Arc<dyn SpareThreadBudget>>,
-    ) {
+    ) -> bool {
         let mut reserved = Reserved(budget);
         CURRENT_WORKER.with(|c| *c.borrow_mut() = Some((Arc::clone(&self), Arc::clone(&queue))));
         let stack = Arc::new(StackState {
@@ -1695,9 +1799,7 @@ impl Inner {
             // back here (`deregisterWorker` lowers the pool's count of active workers too).
             let mut st = self.state.lock();
             self.end_task_slot(&mut st, &stack);
-            if st.returning > 0 {
-                self.work.notify_all();
-            }
+            self.wake(&st);
         }
         self.worker_exit(&stack, uncaught.is_some(), &mut reserved, counted_out);
         if let Some(payload) = uncaught {
@@ -1705,7 +1807,9 @@ impl Inner {
                 &*payload,
                 crate::uncaught_exception::CrashContextKind::Halt,
             );
+            return false;
         }
+        true
     }
 
     /// The worker's loop: takes and runs tasks until the worker is to end. `slot_held` is true
@@ -1809,9 +1913,7 @@ impl Inner {
                 let mut st = self.state.lock();
                 let gave_back = self.end_task_slot(&mut st, stack);
                 *slot_held = false;
-                if st.returning > 0 || self.queued.load(Ordering::SeqCst) > 0 {
-                    self.work.notify_all();
-                }
+                self.wake(&st);
                 self.try_terminate(&mut st);
                 if gave_back && st.live > self.worker_limit(&st) {
                     // PORT: no Java counterpart (restart plan r9 N-32): after a return on a lent
@@ -2016,9 +2118,7 @@ impl Inner {
             st.live -= 1;
         }
         // A returning thread may wait for this worker to end.
-        if st.returning > 0 {
-            self.work.notify_all();
-        }
+        self.wake(&st);
         // PORT: JDK class ForkJoinPool, `deregisterWorker`, which ends with `signalWork` (a worker
         // woken, or started in place of the one that left) unless the pool terminates; behaviour
         // from its documented contract, not a port of its source (JDK 25.0.1 src.zip:
@@ -2071,7 +2171,7 @@ impl Inner {
             && st.live == 0
         {
             st.run_state = RunState::Terminated;
-            self.work.notify_all();
+            self.wake_all();
             *self.terminated.lock() = true;
             self.terminated.signal_all();
         }
@@ -2134,7 +2234,7 @@ impl ExecutorService for ForkJoinPool {
             st.run_state = RunState::Shutdown;
         }
         // Idle workers look again: they end once the pool terminates.
-        self.inner.work.notify_all();
+        self.inner.wake_all();
         self.inner.try_terminate(&mut st);
     }
 
@@ -2173,7 +2273,7 @@ impl ExecutorService for ForkJoinPool {
             }
             // Idle workers and threads waiting for a slot look again (`releaseWaiters`, :2773),
             // and the queued tasks are taken out (`cleanQueues`, :2778).
-            inner.work.notify_all();
+            inner.wake_all();
             inner.take_all_queued(&mut cancelled);
         }
         for interrupt in to_interrupt {
