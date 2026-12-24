@@ -8662,3 +8662,45 @@ Each entry: date, decision, why, who decided.
   table for rows 49 and 18 has 39 classes, four not equal to Java's text (two its own, two
   passed to `blaze_sky_loading`'s owner).
   B-4, pto and S5-C are with the user, unanswered; the engine review's STOP rests on B-4 alone.
+- 2026-12-24, 01:55. **Three reviews in (two PASS at checkpoint 61, step 3's re-check PASS with the F1 recut); F1 cut again on I3's two findings; five landings after checkpoint 61; a visibility test's trace goes to the engine owner.**
+  (1) Runtime-remote re-review: PASS bound to `fdc9c48f` (`docs/reviews/2026-12-24-runtime-remote-61.md`,
+  c6daac73). F1 to F4 closed; F5, F6, F9, F12, F16 fixed. Listed and routed: G1 (S2, the pluggable-auth
+  handler's join cannot be interrupted) to remote-9 as a fix with a test, held run first; G3 (user.home
+  read beside the map) and G7 (a library version label) to remote-9; G2 (the system-property table omits
+  about a dozen readers), G5 (stale rows) and G6 (a second -D parser in blaze_runtime) to server-5; G9
+  (an `unreachable!` note that does not name two callers) to exec-6 as a comment step after step 3; G4 is
+  settled by checkpoint 61's one-process guard. The site at runtime.rs:1732 waits for S5-C.
+  (2) Loading-analysis-query re-review: PASS bound to `fdc9c48f`
+  (`docs/reviews/2026-12-24-loading-analysis-query-61.md`, 3d5240d8). A1, A2 and R1 of review 59 are closed
+  in the code. Listed and routed: G3 (S2, an `unreachable!` in skyframe_error_processor.rs where Java
+  handles any cause) into Analysis 2's row 49 step as a port of SkyframeErrorProcessor.java:1034-1040;
+  D1 (a const 200 beside the one port of the thread count) a DEDUP row; K1, G4, X2, U1 to the patch
+  owner. The count of unported sites reads "zero macro calls and one site in patch 0108". With this
+  review done remote-9 may delete the R1 guard's binaries and run directories by full path.
+  (3) rr2 step 3 re-check: PASS (`docs/reviews/2026-12-24-rr2-step3-recheck.md`, a19478cc), bound to
+  step3.diff d6779343 and its re-applied copy 330ffce6 together with exec-6's F1 diff f214516d. The F1
+  diff as first cut (bcd3b4bb) does not pass and must not run: I3 found, and the reviewer confirmed, that
+  a lost-inputs failure without keep_going left a deferred dependency before a null return (F-a), and
+  that the second-pass loop had no bound for a key the environment already held (F-b). The recut skips
+  completing the deferred request only for an interrupt or a thrown exception without keep_going, and
+  keeps a value the environment already holds in the lookup memo (SkyframeInputMetadataProvider.java:101).
+  F-a has no unit test (TEST row 55: it needs the scanner pool). Conditions: F1 lands before step 3;
+  I3's read of the recut's two hunks is its own gate and is being written. Rows after landing: 53
+  (DEVIATION, to name both forms of the extra pass), 54, 55; test-port adds a DEVIATION row for the
+  abort in the scan guard's drop.
+  (4) Landed since checkpoint 61, each verified from disk: remote-9's row 62 step B (the remote execution
+  service subscriber registered at creation, RemoteActionContextProvider.java:189; six files; 39, 1 and 7
+  passed); J73 (UserUtils in blaze_util, read by four callers; 1, 1, 26 and 2 passed); pt1 (a new
+  terminal-writer test in blaze_events, 4 passed); pe1t (two loader tests compare the last cause whole
+  against the oracle line, 2 passed). rd1 is running. The three reports are committed as `4da47569`.
+  (5) Checkpoint 61's guard in one-process mode equals checkpoint 60's: 145412 matching, 58 allowed, of
+  145505. Server mode and the suite are still running. Eighth clean at 01:43; 109 GB free at 01:53.
+  (6) Analysis 2 traced the TEST_TMPDIR failure of one blaze_sky_top visibility test (three runs, all
+  failing; report 74288032): by reading, the engine's choice of the parent to bubble an error to leaves
+  out a configured target that is still inside its request, so an outer aspect is computed in the
+  bubbling environment and reports as AspectFunction.java:357 would. Java picks the configured target
+  first (ParallelEvaluator.java:342). Ranked S2 until observed; with I3 after its F1 answer and row 7's
+  trial. blaze_sky_top stays off the TEST_TMPDIR list.
+  (7) The engine-and-execution reviewer's range read at `fdc9c48f` was started at 01:49. Row 7: remote-9's
+  yes on its part (8fb57b2d) is on file (7aa14856); the trial waits for rd1.
+  B-4, pto and S5-C are with the user, unanswered; the engine review's STOP rests on B-4 alone.
