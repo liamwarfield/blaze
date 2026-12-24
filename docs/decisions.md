@@ -9295,3 +9295,70 @@ Each entry: date, decision, why, who decided.
   Free disk 120 GB after the nineteenth clean.
   B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
   alone.
+- 2026-12-24, 07:29. **Fourteen landings since 06:53, each checked by root against the tree's sums and its step log; rulings.**
+  Landed (tree file sums as sha256 prefixes; all uncommitted, for checkpoint 63):
+  the execution owner's row 49 (a)(b)(c) (blaze_exec action_input_map.rs eb30614c and its test
+  3bd16eb6; 32 and 3 passed), row 67 step 1 (blaze_sky_exec skyframe_action_executor.rs
+  b647162b; 51 passed and 1 ignored as before, then 1) and step 2 (debug_print.rs aeea0090; 32
+  passed, 3 ignored as in Bazel's own tests);
+  the patch owner's jo1 (blaze_starlark java_object.rs 0c3e56a1; 1 passed) and step C
+  (blaze_runtime bugreport.rs 26b6ae81, blaze_sky_loading bzl_load.rs 757709ff; 19 passed, 7
+  ignored as before);
+  the remote owner's step CC (remote_rewound_action_synchronizer.rs fd914c28; 11, 83, 1) and
+  step MD (remote_module.rs 7e5124d8; 39);
+  the server owner's row 5, the interrupted sync of five commands (query.rs ca8a14c7, info.rs
+  55c8ef48, info/items.rs 7ff2ef9e, canonicalize.rs aa36491c, mod_command.rs 5efeb12c, new
+  tests/sync_interrupted_test.rs 52024e95; held run red in all seven tests at the predicted
+  lines, then 7, 24, 1, 2, 3, 8 passed);
+  the config owner's row 38 (blaze_config transitions.rs 63462448: its own UTF-8-byte string
+  hash is gone, blaze_util's one port is called; held run red with 5941319 against 6214, then
+  19, 70, 1) and its Boolean dedup on top (transitions.rs 0f4b7659; 19);
+  the blaze_util owner's row 44 (eight comment files, sums in its report 5cfecdea; 5, 1, 1, 4)
+  and uu1 (user_utils.rs 961fb787 cites the server owner's path-free user-name summary
+  d492f8be; 1 and 1);
+  Analysis 2's r53 (blaze_sky_top skyframe_error_processor.rs 204db255, skyframe_executor.rs
+  6649f62f, blaze_sky_loading package_manager.rs 1eb2adc1, target_pattern_evaluator_io_test.rs
+  3e589fde; held run 0 passed and 8 failed, then sky_top 2844 passed, 0 failed, 12 ignored and
+  13 in sky_loading);
+  the query owner's S1 after its review PASS (59 files, `sha256sum -c` of its landed list 59 of
+  59 by root; 20 result lines, 515 passed, none with 0 passed).
+  Records made, no server started: the blaze_util owner's probe tool ran its sleep, jid and
+  race-order modes (records e0dc0c74, e85355c7, ed70f120; the jid rows and the race order equal
+  the tree's tests); its surrogate mode stopped on a probe program's own exit status, so version
+  7 of the tool (8ba258f6, diff read whole by root: the loop records each program's exit status)
+  was installed and gave the surrogate record 00008ff7. The execution owner's class-file lister
+  (scripts/exec/class-enclosing-record bf4483e0) ran once: record 3f5eb5f4 names the two
+  anonymous classes of ActionInputHelper.fromPath and their abstract superclass.
+  Rulings. (1) Engine: the row 62 step's expected counts were corrected before it ran
+  (rewinding_test has 37 tests, 6 ignored, so 31 passed; the 49 in root's word was repeated from
+  a report without a list); a `--list` taken while another step is swapped in shows that step's
+  tree, so a list report says whether a swap was running. The graph read for the config owner
+  (two methods on the graph handle, gr.diff 784b52d1, read whole by root, no unsafe) is released
+  to run after row 62. Its row 75, a crash printing an unrelated recorded panic as its cause, is
+  routed to the server owner as that owner's row 110; the plan (drop the any-record fallback of
+  `find_record`, two red tests first) is accepted, after row 18.
+  (2) Server row 18 (crash form of stopRequest): content yes; five new marker lines on call
+  sites and helpers became prose in two recuts (root missed the fifth in its first read); the
+  held run is released and the swap is pre-approved on four mechanical conditions of the held
+  run's log.
+  (3) Execution row 67: site 1 (four blaze_exec files, the runfiles map carries the execution
+  layer's input type and the one place that needs an artifact says `unreachable!` with its
+  producers named) is released. Sites 3 and 6: root's ruling to write the JVM cast text from the
+  class record is withdrawn on the owner's evidence: every producer passes an artifact, and a
+  class map would need a guess for types with no one Java class; both become `unreachable!`
+  with producer notes (r67s4.diff 208095f3, outside B-4's ranges), released. Fourteen other
+  Blaze-made ClassCastException texts in the execution crates are its new TEXT row 69.
+  (4) Remote: the open-file permit of the byte-stream uploader is acquired inside the upload
+  future, where Java acquires it on the calling thread; matching Java changes the
+  MerkleTreeUploader trait and so waits behind row 7. Accepted for now: the dead arm becomes
+  `unreachable!` with its producer note, one Blaze-only test (run twenty times in its judge),
+  and two DEVIATION rows (the acquire's place; ActionUploadStartedEvent posted before any
+  permit). Both are to be listed for the user.
+  (5) Query: the S1 comment follow-up (s1c.diff eb2019b5) is accepted with its two JDK cites
+  moved to 25.0.2; root fetched ConcurrentHashMap.java (cf47348e) and Writer.java (5d4c3513) at
+  the jdk-25.0.2-ga tag into two new directories under the source cache, jdk-25.0.2-chm and
+  jdk-25.0.2-writer; both stay out of the repository.
+  (6) blaze_util owner: its first two comment recuts citing the new records are released.
+  Twentieth clean of the build directory: 84 GB to 120 GB free at 07:21.
+  B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
+  alone.
