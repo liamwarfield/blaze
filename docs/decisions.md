@@ -9591,3 +9591,31 @@ Each entry: date, decision, why, who decided.
   The twenty-fourth clean of the build directory took 91 GB to 119 GB free at 09:05.
   B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
   alone.
+- 2026-12-24, 10:01. **Checkpoint 63's suite equals checkpoint 62's; rulings since 09:21.**
+  The upstream suite on root-runs/blaze-100161d in server mode ran from 09:19 to 10:00: 220
+  targets pass and 17 fail of 237; functions 2871 pass, 3 skipped, 33 fail. The failing targets
+  are the same 17 as at checkpoint 62 (605a595) and the function counts are equal; the checks C2,
+  C3 and NA are ok. With the guard of the last entry, checkpoint 63 shows no change against
+  checkpoint 62 in any number. The second reference (the relinked oracle recording of 12-22)
+  gives 100% MATCH for brotli and re2 outputs and execution logs in both modes.
+  No step landed between 09:19 and 10:00: every step waited for the suite. Released and in the
+  queue at 10:01: the engine owner's row 65a, the patch owner's cast step, the config owner's
+  row 24 with Analysis 2's fix, Analysis 2's A10, the blaze_util bound change, the query
+  owner's rows 11, 28, 30 and 15, and the execution owner's one-line long-hash dedup.
+  Rulings.
+  The query owner's row 15 hunk in blaze_starlark's label.rs was refused by that crate's owner
+  for a gap root had missed as well: in the vendored starlark-rust a tuple and a set print their
+  items through the item's Display, not through its repr method, so a label inside either would
+  have skipped the new override, and the hand walk the step deletes did handle tuples. The
+  recut makes the label's Display write what its repr writes and adds a test for a tuple and a
+  set in label.rs and a tuple test in the doc extractor; the owner's yes is bound to label.rs
+  f650c106, root's to the step's diff 35953174. Its held run (the select test alone) comes first.
+  Row 30's four tests were compared by root with CqueryThreadsafeCallback.java:91-99,
+  ActionGraphSummaryOutputFormatterCallback.java:116-142, PackageOutputFormatter.java:40-66 and
+  the shell test aquery_test.sh:1670-1689 before release; they add coverage and no product code.
+  The probe slot is with the execution owner for the one run of its invocation-id probe
+  (096c4938); the blaze_util owner's semaphore record run (no server) is released.
+  About forty more owner messages written between 08:08 and 09:23 were delivered late between
+  09:23 and 09:30; each was checked against the disk and none needed an answer.
+  B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
+  alone.
