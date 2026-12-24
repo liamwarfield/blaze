@@ -78,6 +78,10 @@
 #               reads the file; GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES=1 in the server's
 #               environment. Runs on Blaze too: the executable runs before the STS request.
 #   external-exec-fail  the same, the executable answering success false (code 401).
+#   external-exec-missing  the same, the command naming $BASE/no-such-exec, which does not exist:
+#               the process cannot start (ENOENT).
+#   external-exec-noexec  the same, $BASE/exec.sh without its execute bit: the process cannot
+#               start (EACCES).
 #   external-user  --google_credentials with an external_account_authorized_user file whose
 #               token_url is the fake token endpoint over plain HTTP (the library does not
 #               require https for this type), "quota_project_id": "eau-quota".
@@ -284,7 +288,13 @@ out=\${out/EXP/\$((\$(date +%s) + 3600))}
 printf '%s\n' "\$out"
 X
       chmod +x "$BASE/exec.sh"
-      source='"executable": {"command": "'"$BASE"'/exec.sh probe-arg", "timeout_millis": 5000, "output_file": "'"$BASE"'/exec-out.json"}'
+      exec_cmd="$BASE/exec.sh"
+      if [[ "$case" == external-exec-missing ]]; then
+        exec_cmd="$BASE/no-such-exec"
+        [[ ! -e "$exec_cmd" ]] || { echo "$exec_cmd exists; the case needs it absent" >&2; exit 2; }
+      fi
+      [[ "$case" == external-exec-noexec ]] && chmod -x "$BASE/exec.sh"
+      source='"executable": {"command": "'"$exec_cmd"' probe-arg", "timeout_millis": 5000, "output_file": "'"$BASE"'/exec-out.json"}'
     elif [[ "$case" == external-aws* ]]; then
       md="http://127.0.0.1:$metadata_port"
       source='"environment_id": "aws1", "region_url": "'"$md"'/latest/meta-data/placement/availability-zone", "url": "'"$md"'/latest/meta-data/iam/security-credentials", "regional_cred_verification_url": "https://sts.{region}.amazonaws.com?Action=GetCallerIdentity&Version=2011-06-15"'
