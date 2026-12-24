@@ -1,6 +1,6 @@
 # Missing features: what is still owed, by owner
 
-Assembled by `scripts/remaining-list` at Wed Dec 23 11:24:50 PM MST 2026, from the owners' lists made against the tree at `962d76bf` plus the steps landed since. It replaces the list of 2026-11-19.
+Assembled by `scripts/remaining-list` at Thu Dec 24 12:34:19 AM MST 2026, from the owners' lists made against the tree at `7df56747` plus the steps landed since. It replaces the list of 2026-11-19.
 
 What this is: every item an owner knows to be owed in its crates, in one format. Kinds: MISSING (Java code with no port), LOG (a server-log call, an event subscription or a profiler task not made), TEST (a Java test not ported or ignored for a gap), DEDUP (one Java class ported more than once), TEXT (a message without a record of the oracle), DEVIATION (a recorded difference or a stale note), STEP (a change that is written and waits to run). Sizes are the owner's estimate: S a step of an hour or less, M several steps, L a work package of its own.
 
@@ -11,16 +11,16 @@ What it is not: a measured total. The rows are what the owners found by scanning
 | Owner | Rows | MISSING | LOG | TEST | DEDUP | TEXT | DEVIATION | STEP | S | M | L | File (sha256, first 12) |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | server-5 | 76 | 34 | 14 | 9 | 3 | 2 | 10 | 4 | 52 | 23 | 1 | `server-5/REMAINING.md` 2ec0898eb74f |
-| config | 27 | 4 | 1 | 4 | 11 | 1 | 4 | 2 | 21 | 6 | 0 | `config-cluster/REMAINING.md` 00421dd5b06a |
+| config | 16 | 4 | 0 | 4 | 5 | 1 | 2 | 0 | 10 | 6 | 0 | `config-cluster/REMAINING.md` 7a87735f9c1e |
 | Analysis 2 (ea-8) | 41 | 7 | 12 | 6 | 8 | 4 | 1 | 3 | 34 | 7 | 0 | `ea-8/REMAINING.md` 161e1d1c5fe9 |
-| exec-6 | 40 | 14 | 0 | 8 | 6 | 3 | 4 | 4 | 29 | 11 | 0 | `exec-6/REMAINING.md` cd752a40d0c6 |
+| exec-6 | 39 | 13 | 0 | 7 | 6 | 4 | 4 | 4 | 29 | 10 | 0 | `exec-6/REMAINING.md` dcc59da2d0c1 |
 | remote-9 | 32 | 6 | 2 | 2 | 4 | 7 | 11 | 0 | 20 | 11 | 1 | `remote-9/REMAINING.md` 13f5b515e55a |
-| query-6 | 15 | 3 | 1 | 2 | 4 | 0 | 4 | 1 | 8 | 4 | 3 | `query-6/REMAINING.md` bd436a095480 |
-| sweep (sweep-2) | 25 | 1 | 0 | 4 | 5 | 10 | 4 | 1 | 22 | 3 | 0 | `sweep-2/remaining/REMAINING.md` b085e45a0966 |
-| patch owner (debugger-fix) | 15 | 3 | 0 | 1 | 1 | 2 | 5 | 3 | 9 | 5 | 1 | `debugger-fix/REMAINING.md` 496d58dd40a6 |
+| query-6 | 15 | 2 | 1 | 2 | 4 | 0 | 5 | 1 | 8 | 4 | 3 | `query-6/REMAINING.md` 99fa296b2a67 |
+| sweep (sweep-2) | 26 | 1 | 0 | 4 | 5 | 10 | 5 | 1 | 23 | 3 | 0 | `sweep-2/remaining/REMAINING.md` 895e96956cb1 |
+| patch owner (debugger-fix) | 14 | 3 | 0 | 1 | 1 | 2 | 5 | 2 | 8 | 5 | 1 | `debugger-fix/REMAINING.md` 3cea4e96b0af |
 | I3 | 30 | 16 | 6 | 1 | 2 | 4 | 1 | 0 | 18 | 9 | 3 | `i3/REMAINING.md` 0d21f3e96483 |
 | test-port (repo-tests-1) | 10 | 4 | 0 | 2 | 0 | 0 | 3 | 1 | 7 | 3 | 0 | `repo-tests-1/REMAINING.md` d051a290195d |
-| **Sum of the lists that are in** | 311 | 92 | 36 | 39 | 44 | 33 | 47 | 19 | 220 | 82 | 9 | |
+| **Sum of the lists that are in** | 299 | 90 | 35 | 38 | 38 | 34 | 47 | 16 | 209 | 81 | 9 | |
 
 A kind or size column counts the rows that use exactly that word; a row with another word (a range of sizes, two kinds) is in Rows only, so the columns need not add up to Rows.
 
@@ -179,38 +179,27 @@ Per size: S 52, M 23, L 1.
 
 Crates: blaze_build_config, blaze_sky_loading, blaze_config.
 
-Source: `~/.cache/blaze/work/config-cluster/REMAINING.md`, sha256 `00421dd5b06a1cd87743d5c4cbf3b3f1a8f94b1503ab9104543a07bfe08d60bc`.
+Source: `~/.cache/blaze/work/config-cluster/REMAINING.md`, sha256 `7a87735f9c1eacc94a638cfd72bb0c2697b4fc09604b6c452d4bcdfd0797451d`.
 
 ### REMAINING: config cluster (blaze_build_config, blaze_sky_loading, blaze_config)
 
-Owner: config-cluster [b3ebda]. Read from the tree at main a3ee185b plus the landings since (slc, gte, dtl, gpc, r1819, ugd, rnd, r23, r16, r17, r10, r15; 22:58). Counts below are open rows only (LANDED rows kept for their numbers).
+Owner: config-cluster [b3ebda]. Read from the tree at main a3ee185b plus the landings since (slc, gte, dtl, gpc, r1819, ugd, rnd, r23, r16, r17, r10, r15; 22:58). Counts below are open rows only; landed rows are in the last section.
 Sources swept: every `#[ignore` (20), every `PORT:` line that is not `PORT: skipped` (313), the `PORT: skipped` reasons by tag (dead-at-pin 105, rust-idiom 71, serialization 12, platform 4, Windows 1, jvm 1; read as groups, not line by line), `unported!`/`unimplemented!`/`todo!` (0 each), survey config.md 8e52c336, and my queue. Lines and rulings I still stand behind are not listed.
 
 | # | Item | Kind | Java cite / test | Blaze file:line | Size | Waits on |
 |---|---|---|---|---|---|---|
-| 1 | GLOBS/GLOB regex pattern caches (gpc) | STEP | skyframe/GlobsFunction.java:71, skyframe/GlobFunction.java:54-59, skyframe/SkyframeExecutor.java:431, :1201 | blaze_sky_loading src/globs.rs:552; blaze_sky_top src/skyframe_executor.rs:345 | S | LANDED (gpc, log 20261223-192024-2888323) |
-| 2 | Row 18: reword ParsedFlagsValue.Key note to cite the remote-analysis-caching row | STEP | skyframe/config/ParsedFlagsValue.java:47 | blaze_build_config src/parsed_flags.rs:23 | S | LANDED (r1819, log 20261223-203348-1595372) |
-| 3 | Row 19: JavaHelper.tokenizeJavaOptions ported twice; blaze_rules calls this crate's copy | DEDUP | rules/java/JavaHelper.java:56 | blaze_build_config src/fragments/java_configuration.rs:98; blaze_rules src/java/java_helper.rs:35 | S | LANDED (r1819, log 20261223-203348-1595372) |
-| 4 | Second port of UnixGlob's matching (matches, matchesPattern, canMatchChild, matchesPrefix, MatchMode, makePatternFromWildcard); callers move to blaze_packages' | DEDUP | vfs/UnixGlob.java:194, :212, :259, :942, :947, :952, :959 | blaze_sky_loading src/unix_glob.rs:1-170 (copy of blaze_packages src/build/unix_glob.rs) | S | LANDED (ugd, log 20261223-204545-3047538; root deleted the old file) |
 | 5 | FileSystemUtils.checkBaseName copied because blaze_vfs keeps its own private | DEDUP | vfs/FileSystemUtils.java:60 | blaze_build_config src/fragments/cpp_configuration.rs:172 | S | blaze_vfs owner (make its copy pub) |
 | 6 | Pattern.quote copied (JDK) next to blaze_util's java_regex quote | DEDUP | JDK java.util.regex.Pattern.quote (no pin line) | blaze_build_config src/fragments/platform_configuration.rs:140 | S | blaze_util owner (sweep: expose java_regex quote) |
-| 7 | ShellUtils.shellEscape copied because blaze_shell is not a dependency | DEDUP | shell/ShellUtils.java:36 | blaze_build_config src/fragments/java_configuration.rs:161 | S | LANDED (r23, log 20261223-213937-648804) |
 | 8 | RepositoryDirectoryValue.VENDOR_DIRECTORY declared in two crates | DEDUP | rules/repository/RepositoryDirectoryValue.java:48 | blaze_sky_loading src/precomputed.rs:15; blaze_bzlmod skyframe/precomputed | S | blaze_bzlmod owner |
-| 9 | Test-side copy of java.util.Random | DEDUP | JDK java.util.Random | blaze_build_config tests/consistency_test.rs:26 | S | LANDED (rnd, log 20261223-205355-3422203) |
-| 10 | Hand-kept list of option-value Java class names; enum entries could come from JavaEnum::java_class_name() | DEDUP | (getClass() of option values; blaze_options converters.rs:1132, :1320-1341) | blaze_build_config src/starlark_transition.rs:2100-2125 | S | LANDED (r10, log 20261223-224655-3077883) |
 | 11 | Fragment names kept by hand instead of read from the rule class provider's fragment map; field note "filled once the fragments are ported" is stale | DEDUP | analysis/ConfiguredRuleClassProvider.java:825, :843 | blaze_sky_loading src/skyframe_executor.rs:145, :343 | S | Analysis 2 (sky_top passes the provider's fragment map in) |
 | 12 | Value hashCodes of Depset, StructImpl, StarlarkInfoWithSchema, StarlarkProvider, SelectorList, StarlarkFunction in a printed Starlark transition (identity hash today); "rule, aspect and attribute objects" unchecked | MISSING | collect/nestedset/Depset.java:554, packages/StructImpl.java:122, packages/StarlarkInfoWithSchema.java:229, packages/StarlarkProvider.java:506, packages/SelectorList.java:228, net/starlark/java/eval/StarlarkFunction.java:257 | blaze_config src/transitions.rs:553 | M | nothing (plan and oracle probe first) |
 | 13 | Aspect deps of a rule's attributes not preloaded by transitive traversal | MISSING | skyframe/TransitiveBaseTraversalFunction.java:118, :150; skyframe/TransitiveTraversalFunction.java:125 | blaze_sky_loading src/transitive_target.rs:321-325 | M | server-5 (Attribute.getAspects, AspectDefinition.satisfies, forEachLabelDepFromAllAttributesOfAspect in blaze_packages) |
 | 14 | NonFinalizerPackagePiecesValue equality (record components; MacroInstance.equals) so PACKAGE_PIECES prunes as Java | MISSING | skyframe/NonFinalizerPackagePiecesValue.java:45; packages/MacroInstance.java:107 | blaze_sky_loading src/package_pieces.rs:254 | M | server-5 (MacroInstance.equals in blaze_packages) |
-| 15 | ParsingFailedEvent not posted when a pattern fails to parse (env.listener().post exists now) | LOG | skyframe/TargetPatternFunction.java:109 | blaze_sky_loading src/target_pattern_function.rs:1319 | S | LANDED (r15, held 20261223-225701-3282029, step 20261223-225752-3288949; prepare_deps copy of ParsingFailedEvent removed) |
-| 16 | RegularFileStateValueWithMetadata prints its metadata's Debug form, not toString; debug_print works round it for FileStateValue and discards the result for FileValue (dead call) | DEVIATION | actions/FileStateValue.java:504; actions/FileValue.java:226 | blaze_sky_loading src/actions/file_state_value.rs:646, :685; src/debug_print.rs:248-263 | S | LANDED (r16, log 20261223-220730-2178545) |
-| 17 | PACKAGE module note says package pieces, progress receiver, metrics and the cpu-bound semaphore are not ported; all four are now | DEVIATION | skyframe/PackageFunction.java (class) | blaze_sky_loading src/package_function.rs:7 | S | LANDED (r17, log 20261223-223728-2883233; second sentence removed, see row 27) |
 | 18 | BazelRuleClassProviderTest consistency tests (10) | TEST | core_consistency, generic_consistency, config_consistency, proto_consistency, cpp_consistency, java_consistency, python_consistency, android_consistency, objc_consistency, toolchain_consistency | blaze_build_config tests/bazel_rule_class_provider_test.rs:21-84 | M | server-5 (rule sets as objects with requires(), blaze_packages native_rules/rule_class_provider.rs:330) |
 | 19 | TransitiveTraversalFunctionTest.noRepeatedLabelVisitationForTransitiveTraversalFunction | TEST | no_repeated_label_visitation_for_transitive_traversal_function | blaze_sky_loading src/tests/transitive_traversal_function_test.rs:98 | S | engine owner (restartable mode, restart plan stage 5) |
 | 20 | PrepareDepsOfPatternsFunctionTest uses filegroups where Java uses genrules (harness has no @bazel_tools) | TEST | PrepareDepsOfPatternsFunctionTest (createFooAndFoo2) | blaze_sky_loading src/tests/prepare_deps_of_patterns_function_test.rs:55 | S | nothing (harness gets @bazel_tools) |
 | 21 | PackageLoadingTest's invalidatePackages builds a new evaluator instead of invalidating a kept one | TEST | PackageLoadingTest (invalidatePackages) | blaze_sky_loading src/tests/package_loading_test.rs:232, :479 | M | nothing (crate harness needs file invalidation on a kept evaluator) |
 | 22 | Review T1 (59): blaze_only_test_rule_without_tools_repository_fails pins the port's "NullPointerException: toolsRepository is null"; Java concatenates the null into "null//tools/test:test_wrapper" and fails in labelCache.get (a Caffeine cache over the checked Label::parseCanonical, so a CompletionException around a LabelSyntaxException, not the IllegalArgumentException the test comment names) | DEVIATION | analysis/starlark/StarlarkRuleClassFunctions.java:154-155, :259, :296 | blaze_sky_loading src/tests/bzl_load_function_test.rs:223-246; blaze_packages src/starlark_defs/rule_class_functions.rs:504, src/native_rules/rule_class_provider.rs:168-180 | S | server-5 (get_test_base_rule reads the tools repository as Java, null included) |
-| 23 | JavaHelper.detokenizeJavaOptions ported twice (the fragment's returns the list, blaze_rules' the NestedSet over it) | DEDUP | rules/java/JavaHelper.java:88 | blaze_build_config src/fragments/java_configuration.rs:125; blaze_rules src/java/java_helper.rs:62 | S | LANDED (r23, log 20261223-213937-648804) |
 | 24 | getDirtyValues waits for its scoped threads with its own join (std::thread::scope), not interruptibly; Java's interruptibleShutdown at :726 throws InterruptedException when interrupted. The :517 comment is about this site (getDirtyValues), not :286 | DEDUP | skyframe/FilesystemValueChecker.java:665, :726 (ExecutorUtil.interruptibleShutdown) | blaze_sky_loading src/filesystem_value_checker.rs:517, :604 | S | I3 row 5 (blaze_util interruptibleShutdown) |
 | 25 | processEntries visits the leaves one after the other, so there is no pool and no wait; Java's interruptibleShutdown at :208 throws InterruptedException after the leaves when interrupted | MISSING | skyframe/FileSystemValueCheckerInferringAncestors.java:191, :208 | blaze_sky_loading src/filesystem_value_checker_inferring_ancestors.rs:5-8, :190 (marker cites :186) | S | I3 row 5 (blaze_util interruptibleShutdown) |
 | 26 | Java markers whose cited line is not the line that declares the name (scripts/java-marker-check BAD): over the three crates java-marker-fix's dry run gives OK 2160, FIX 461, INSIDE 162, SEVERAL 311, NONE 22, NOFILE 7 (record ~/.cache/blaze/work/config-cluster/remaining/marker-fix-dry.txt). Most are not wrong cites of the method: by root's count over all crates, of the one-candidate BADs about 29% cite an annotation line one to three lines above the name line, about half cite a line inside or below the declaration (INSIDE, or drift), the rest more than three lines above (drift). FIX rows become the name line through scripts/java-marker-fix on copies, one try-swap step per crate at a quiet point root calls; INSIDE, SEVERAL and NONE stay for the owner's hand, fixed when a diff touches the function | DEVIATION | (markers) | blaze_sky_loading (most), blaze_build_config, blaze_config | M | root (a quiet point per crate; the tool accepted) |
@@ -246,6 +235,22 @@ Sources swept: every `#[ignore` (20), every `PORT:` line that is not `PORT: skip
 | L | 0 |
 
 Seen elsewhere: 5 (DEDUP 5; S 5).
+
+#### Landed (rows kept here so the numbers above stay stable; not counted)
+
+| # | Item | Landed |
+|---|---|---|
+| 1 | GLOBS/GLOB regex pattern caches (gpc) | LANDED (gpc, log 20261223-192024-2888323) |
+| 2 | Row 18: reword ParsedFlagsValue.Key note to cite the remote-analysis-caching row | LANDED (r1819, log 20261223-203348-1595372) |
+| 3 | Row 19: JavaHelper.tokenizeJavaOptions ported twice; blaze_rules calls this crate's copy | LANDED (r1819, log 20261223-203348-1595372) |
+| 4 | Second port of UnixGlob's matching (matches, matchesPattern, canMatchChild, matchesPrefix, MatchMode, makePatternFromWildcard); callers move to blaze_packages' | LANDED (ugd, log 20261223-204545-3047538; root deleted the old file) |
+| 7 | ShellUtils.shellEscape copied because blaze_shell is not a dependency | LANDED (r23, log 20261223-213937-648804) |
+| 9 | Test-side copy of java.util.Random | LANDED (rnd, log 20261223-205355-3422203) |
+| 10 | Hand-kept list of option-value Java class names; enum entries could come from JavaEnum::java_class_name() | LANDED (r10, log 20261223-224655-3077883) |
+| 15 | ParsingFailedEvent not posted when a pattern fails to parse (env.listener().post exists now) | LANDED (r15, held 20261223-225701-3282029, step 20261223-225752-3288949; prepare_deps copy of ParsingFailedEvent removed) |
+| 16 | RegularFileStateValueWithMetadata prints its metadata's Debug form, not toString; debug_print works round it for FileStateValue and discards the result for FileValue (dead call) | LANDED (r16, log 20261223-220730-2178545) |
+| 17 | PACKAGE module note says package pieces, progress receiver, metrics and the cpu-bound semaphore are not ported; all four are now | LANDED (r17, log 20261223-223728-2883233; second sentence removed, see row 27) |
+| 23 | JavaHelper.detokenizeJavaOptions ported twice (the fragment's returns the list, blaze_rules' the NestedSet over it) | LANDED (r23, log 20261223-213937-648804) |
 
 ## Analysis 2 (ea-8)
 
@@ -345,7 +350,7 @@ Seen elsewhere: 6 rows (LOG 3, DEDUP 2, TEXT 1; all S).
 
 Crates: blaze_exec, blaze_sky_exec, blaze_buildtool, blaze_buildtool_testing.
 
-Source: `~/.cache/blaze/work/exec-6/REMAINING.md`, sha256 `cd752a40d0c693b652ff0f8235aeb6d0491bee6fb01d57c6f7868b3546a90e66`.
+Source: `~/.cache/blaze/work/exec-6/REMAINING.md`, sha256 `dcc59da2d0c1f59a2696de7757bbb9aebc2d0f520e641ec5a87365f65a2984b5`.
 
 ### exec-6: items still owed (2026-12-23)
 
@@ -360,6 +365,7 @@ MISSING (root, 20:05), row 31 STEP (staged), row 40 (config's check of I3's list
 try-swap-test/20261223-213150-167121); its row removed. 21:35: row 26 (Windows probe) done
 (record probe-winsb-blaze/record.txt 8e948732), removed; row 43 added. 21:50: rows 28 and 29 (bounded caches) landed (log
 try-swap-test/20261223-215005-1272586), removed.
+2026-12-24 00:15: row 43 done (Blaze-side probe report 54b3df43 read by root), removed; row 49 (TEXT, sweep) added. 00:23: row 30 (R1 move) landed (log try-swap-test/20261224-002238-3069170), removed.
 
 Scan counts (grep over each crate's .rs files):
 
@@ -401,7 +407,6 @@ roots, remote analysis caching).
 | 24 | Rewinding test: //foo:top restart + BugReporter handleCrash (ignored) | TEST | RewindingTest | blaze_sky_exec tests/rewinding_test.rs | S | engine owner (restarts) |
 | 25 | RemoteActionFileSystem takes `Option` for the input fetcher where Java checkNotNull's it in the constructor; the production caller checks itself (skyframe_action_executor.rs:1857-1858), a test passes None where Java passes mock(RemoteActionInputFetcher) (skyframe_action_executor.rs:6528-6534). Fix: take the fetcher, check in the constructor, give the test a mock fetcher | MISSING | RemoteActionFileSystem.java:239-251 (:248 checkNotNull) | blaze_exec exec/remote_action_file_system.rs:246-251, :405 | S | mos (remote-9's step; my part staged); mk landed 20:27 |
 | 27 | 16-row batch: AEF :1451 and SAE :1140 warnings are unreached by any test (on root's list) | TEST | ActionExecutionFunction.java:1451; SkyframeActionExecutor.java:1140 | action_execution_function.rs:1663; skyframe_action_executor.rs:2219 | S | a harness that fails prepare / a pruned-input error |
-| 30 | Move step: the single ActionInputMap port plus CompletionContext, ArtifactReceiver and PathResolverFactory down to blaze_exec, with a re-export at blaze_bep::events::completion_context (no reader changes an import). Joint step that I run; sweep gives its yes on the blaze_bep hunks. Then the three-owner fill: CompletionFunction calls `create` with blaze_sky_top's factory (Analysis 2) and remote-9's RemoteOutputService resolver | MISSING | CompletionContext.java:54-63, :115-124; CompletionFunction.java:238-240; SkyframeExecutor.java:657-667, :909, :917; RemoteOutputService.java:215-230 | blaze_bep events/completion_context.rs -> blaze_exec; blaze_sky_exec completion_function.rs | M | sweep's piece (c) in the tree (root says when); plan to root first |
 | 31 | AggregatingTestListener subscribes to BuildInterruptedEvent on the bus (calls build_interrupted); the stale PORT reason that blaze_buildtool does not see the event's type goes. My hunk in Analysis 2's joint step (BuildTool's interrupted arm, the command's direct call at blaze_runtime build.rs:1056-1076 goes) | STEP | AggregatingTestListener.java:222-226; BuildTool.java:936-960 (:958 post) | blaze_buildtool runtime/aggregating_test_listener.rs:48, :281; runtime/test_command_support.rs:177 | S | staged: stage/bia/bia-exec6.diff (my yes given); Analysis 2 runs the joint step |
 | 32 | Branch's own polling `interruptible_sleep` (LocalBranch delay) duplicates blaze_util's interruptible_wait::sleep; move its caller onto the blaze_util one | DEDUP | LocalBranch.java:154 (Thread.sleep) | blaze_exec dynamic/branch.rs:1176; dynamic_spawn_strategy.rs:219 | S | none (lsr landed 21:31) |
 | 33 | R-1 (review of checkpoint 59, Part F): port --experimental_async_execution on OS threads (refusal withdrawn; not-ported.md 2026-12-12 now a recorded deviation). Mine: (a) read the option where use_async_execution = false: cache-hit semaphore off (:368-371) and the meter's two bounds (:372-379); (b) ActionConcurrencyMeter with min < max and no listener, ported as written (no GC notification, so maxTotalActionSinceLastGc stays 0 and the meter admits minActiveAction, :135-164), unreachable! removed; (c) the thread-per-task branch of DynamicExecutionModule.beforeCommand on I3's thread-per-task executor (distinct from row 11's cached pool). The blaze_runtime refusal goes last (server-5) | MISSING | SkyframeActionExecutor.java:368-379; ActionConcurrencyMeter.java:112-116, :135-164; DynamicExecutionModule.java:81-85 | blaze_sky_exec skyframe_action_executor.rs:1045-1052, :1075-1081 (new_action_concurrency_meter); action_concurrency_meter.rs:48-57; blaze_exec dynamic/dynamic_spawn_strategy.rs:864-880 | M | plan to root after Part B; I3 step 1b for (c); server-5 removes the refusal after all branches |
@@ -412,11 +417,11 @@ roots, remote analysis caching).
 | 40 | FilesystemValueChecker.getDirtyActionValues' interruptibleShutdown (:286, pool at :234) is ported here with a wait of its own: a scoped pool, not interruptible (module note output_checker.rs:7-8; :148 cites :264). It moves to blaze_util's interruptible_shutdown; the same step as row 5 (B3+B4), counted here for the dedup | DEDUP | FilesystemValueChecker.java:234, :286 | blaze_sky_exec output_checker.rs:7-8, :148 | S | I3's row 5 (ExecutorUtil.interruptibleShutdown) |
 | 41 | The --debug_spawn_scheduler line "... failed with java.lang.InterruptedException: '...'" shows null where Java shows the retry sleep's InterruptedException message (LocalSpawnRunner.java:238 Thread.sleep): the runner cannot record it on the branch (PORT note branch.rs:827-831, accepted as a note). The message itself needs a JDK record before it is written anywhere (see row 34, U-7) | TEXT | LocalBranch.java:183 LocalBranch.callImpl; LocalSpawnRunner.java:238 | blaze_exec dynamic/branch.rs:827-831 | S | row 34 (the JDK record) |
 | 42 | LocalOutputService as an implementor of ModuleOutputService: across the port `None` for the module output service stands for Java's LocalOutputService (installed when no module gives one), with per-site inlined answers; the Option and the inlined answers go (from Analysis 2's R1 plan) | DEVIATION | CommandEnvironment.java:946-947; vfs/LocalOutputService.java:35 | blaze_exec exec/symlink_tree_strategy.rs:49, exec/module_output_service.rs; blaze_runtime clean.rs:217, run.rs:714 (server-5); Analysis 2's coming factory | M | after R1's steps (row 30 and its fill step); plan to root first |
-| 43 | Negative `--cache_computed_file_digests`, Blaze side: configure_cache refuses a negative size (negd landed 22:43, log 20261223-224303-2906551). Still owed: the end-to-end run of the probe against a Blaze binary built from that tree, compared with the oracle record (exit 37, the crash text "java.lang.IllegalArgumentException: maximum size must not be negative", the server gone, the next command exit 0) | TEST | DigestUtils.java:84 (:88); CacheFileDigestsModule.java:60 | blaze_exec actions/cache/digest_utils.rs configure_cache; tool scripts/exec/negative-digest-cache-probe/run | S | root's yes on the tool (c7db8cd0) and a probe slot |
 | 45 | runOnce's RuntimeException branch throws `new RuntimeException(UNHANDLED_EXCEPTION_MSG, e)`; Blaze rethrows the panic unchanged (no panic payload in the tree carries a cause), so the wrap's message is not in what reaches the catcher. Port the wrap when blaze_util has a payload form with a cause (PORT note in run_once) | TEXT | LocalSpawnRunner.java:261-263 | blaze_exec exec/local/local_spawn_runner.rs run_once | S | h23 landed; a cause-carrying payload in blaze_util (I3's area) |
 | 46 | FilesystemValueChecker's shards are dealt in turn in the map's scan order (PORT note output_checker.rs:74-77) where Java draws each value's shard with ThreadLocalRandom.current().nextInt(numShards); use I3's one ThreadLocalRandom port and draw as Java does (from I3, 2026-12-23) | DEVIATION | FilesystemValueChecker.java:309 | blaze_sky_exec output_checker.rs:74-77 | S | I3's row 37 (ThreadLocalRandom in blaze_util concurrent/) landed |
 | 47 | asynchronous_message_output_stream_test.rs keeps its own xorshift for ThreadLocalRandom.current() (RANDOM thread_local); move onto I3's one port (from I3, 2026-12-23) | DEDUP | the test's ThreadLocalRandom.current() calls | blaze_exec tests/asynchronous_message_output_stream_test.rs:20-26 | S | I3's row 37 landed |
 | 48 | Split-method duplicate `// Java:` markers: one Java method split over several Rust functions carries the same marker on each (skyframe_action_executor.rs 38 repeated markers after R1, e.g. ActionRunner.run x9, SkyframeActionExecutor.prepareForExecution x8; completion_function.rs 4: createSourceErrorCodeAndMessage, addToMap, compute, postFailedEvent). One marker per Java method at its main declaration; the helpers cite the Java in prose (root, 2026-12-23 23:23) | STYLE | the cited methods | blaze_sky_exec skyframe_action_executor.rs, completion_function.rs | M | R1 (row 30) landed; a step of its own |
+| 49 | Four panic texts in JDK exception form without a record (from sweep's reading of the moved files, root 2026-12-24 00:11): completion_context.rs:148 "ClassCastException: a child of … is not an Artifact" (Java cannot reach it: the keys are typed, CompletionContext.java:100-104); action_input_map.rs:208 and :235 "ClassCastException: RunfilesArtifactValue cannot be cast to FileArtifactValue: …"; :274 "ClassCastException: the value of … is not a RunfilesArtifactValue". Each gets the JDK cast text from a record, or, where Java cannot reach the branch, unreachable! with a note naming every site that could pass the value | TEXT | CompletionContext.java:100-104; ActionInputMap.java (the casts) | blaze_exec actions/completion_context.rs:148, actions/action_input_map.rs:208, :235, :274 | S | R1 (row 30) landed; a step of its own |
 
 #### Seen elsewhere (other owners)
 
@@ -428,9 +433,9 @@ roots, remote analysis caching).
 
 #### Counts (my crates, rows above)
 
-Per kind: MISSING 14, LOG 0, TEST 8, DEDUP 6, TEXT 3, DEVIATION 4, STEP 4, STYLE 1; total 40.
+Per kind: MISSING 13, LOG 0, TEST 7, DEDUP 6, TEXT 4, DEVIATION 4, STEP 4, STYLE 1; total 39.
 
-Per size: S 29, M 11, L 0.
+Per size: S 29, M 10, L 0.
 
 ## remote-9
 
@@ -511,7 +516,7 @@ Per size: S 20, M 11, L 1.
 
 Crates: blaze_query, blaze_query_engine, blaze_query_testing, blaze_cquery, blaze_starlarkdocextract.
 
-Source: `~/.cache/blaze/work/query-6/REMAINING.md`, sha256 `bd436a0954800b28458b94ceff28654234f0cdf5c57cb3828def90c1e4607939`.
+Source: `~/.cache/blaze/work/query-6/REMAINING.md`, sha256 `99fa296b2a6788ba0a287582208ccec466a0ad2fbd70b8c7d763e275d687f336`.
 
 ### query-6: what remains in blaze_query, blaze_cquery, blaze_query_engine, blaze_starlarkdocextract, blaze_query_testing
 
@@ -523,14 +528,13 @@ dtc (18:37) and lv1 (18:53). Sources: a grep of the five crates for `unported!`,
 test functions; a cite grep for Java members ported in more than one file; review points and
 rulings in my STATE.md and docs/decisions.md.
 
-Rows 1-4 are done and removed (numbers kept): 1 LabelVisitor step 2 (landed 20:49), 2 review 59 P1 (landed 22:20), 3 and 4 D step 4, review 59 A2 and A1 (landed 21:54); rows 20 and 21 (catastrophe flag and interrupted ExecutionTool arm, missing-template interruption test) are done too (landed 22:36).
+Rows 1-4 are done and removed (numbers kept): 1 LabelVisitor step 2 (landed 20:49), 2 review 59 P1 (landed 22:20), 3 and 4 D step 4, review 59 A2 and A1 (landed 21:54); rows 20 and 21 (catastrophe flag and interrupted ExecutionTool arm, missing-template interruption test) are done too (landed 22:36). Row 8 (SkyQuery's package semaphore) is out: at the pin it is always the unbounded `MultisetSemaphore`, whose acquire and release do nothing; root withdrew its 12-23 ruling on 2026-12-24 00:29 and records a docs/not-ported.md row.
 
 | # | Item | Kind | Java cite | Blaze file:line | Size | Waits on |
 |---|------|------|-----------|-----------------|------|----------|
 | 5 | Comment step: three stale or unrecorded notes (extraGlobalDeps row cite, false "cquery overrides" claim, MultisetSemaphore "owed") | STEP | QueryExpressionContext.java:77-80; SkyQueryEnvironment.java:169 | crates/blaze_query/src/sky_query/parallel_sky_query_utils.rs:9-10; crates/blaze_query_engine/src/query_expression_context.rs:12-13; crates/blaze_query/src/sky_query/sky_query_environment.rs:9-10 | S | nothing (diff to root first) |
 | 6 | SkyQuery evaluation on its thread pool (executor, real futures, `BatchStreamedCallback` across threads) | MISSING | query2/SkyQueryEnvironment.java:172, :243-245, :287-300 | crates/blaze_query/src/sky_query/sky_query_environment.rs:5-10 | L | plan to root first (decisions.md 2026-12-23 11:46 point 1) |
 | 7 | ParallelSkyQueryUtils visitors on the pool (deps, rdeps, DTC, rbuildfiles visits) | MISSING | query2/ParallelSkyQueryUtils.java, query2/ParallelVisitorUtils.java | crates/blaze_query/src/sky_query/parallel_sky_query_utils.rs:7-10 | L | Config: blaze_sky_loading parallel_visitor.rs:4-7 runs ParallelVisitor's tasks on the calling thread; row 6 |
-| 8 | SkyQuery package semaphore (`packageSemaphore`, fresh per query) | MISSING | SkyQueryEnvironment.java:169, :277, :322 | crates/blaze_query/src/sky_query/sky_query_environment.rs:9-10 | S | I3: MultisetSemaphore in blaze_util (concurrent.rs:96 skip line); row 6 |
 | 9 | QueryPreloadingTest (17 tests of the transitive package preloader) | TEST | query2/common/QueryPreloadingTest.java (testLabelVisitorDetectsMissingPackages … testErrorMessageContainsTarget…), QueryPreloadingTestCase.java | crates/blaze_query/tests/ (new); class at crates/blaze_query/src/common/query_transitive_package_preloader.rs | M | nothing known; its `CustomInMemoryFs` (QueryPreloadingTestCase.java:189) may need a fault-injecting file system in the harness |
 | 10 | `SkyQueryUtils.getTransitiveClosure` / `getNodesOnPath` ported twice (Target and configured-target copies of one generic class) | DEDUP | query2/SkyQueryUtils.java:39, :64 | crates/blaze_query/src/sky_query/sky_query_environment.rs:1030, :1049; crates/blaze_cquery/src/post_analysis_query_environment.rs:2209, :2243 | M | nothing |
 | 11 | `QueryUtil.ThreadSafeMutableKeyExtractorBackedSetImpl` ported twice (engine's and cquery's `KeyedNodeSet` over `JavaConcurrentHashMap`) | DEDUP | query2/engine/QueryUtil.java:179-230 | crates/blaze_query_engine/src/query_util.rs:194; crates/blaze_cquery/src/post_analysis_query_environment.rs:758-815 | M | nothing |
@@ -542,6 +546,7 @@ Rows 1-4 are done and removed (numbers kept): 1 LabelVisitor step 2 (landed 20:4
 | 17 | aquery Skyframe-state dumps visit the graph's keys sorted by their Debug text, not in the graph map's order (review 59 O1, order only) | DEVIATION | skyframe/SequencedSkyframeExecutor.java:570-571, :634-635 (`memoizingEvaluator.getDoneValues()`) | crates/blaze_cquery/src/buildtool/aquery_processor.rs:556-584 (`dump_keys`) | L | nothing; Java's order is the ConcurrentHashMap table order over every key's hashCode |
 | 18 | aquery_parallel_output_test reads the dump files with `std::fs`, not through the test's file system (review 59 Q1) | TEST | — | crates/blaze_query_testing/tests/aquery_parallel_output_test.rs:219 and the `dump_after_build` helper of the review-59 tests | S | nothing |
 | 19 | `StreamedConsumingOutputHandler` and `PrintTask` (classes of skyframe/actiongraph/v2) are ported in blaze_cquery, not beside the rest of that package in blaze_actions (review 59 L1) | DEVIATION | skyframe/actiongraph/v2/StreamedConsumingOutputHandler.java, PrintTask.java | crates/blaze_cquery/src/aquery/action_graph_proto_output_formatter_callback.rs:757-763 | S | patch owner (blaze_actions would host them) |
+| 22 | `SkyframeQueryTransitivePackagePreloader::new` passes `bug_report::default_instance()` where `SkyframeExecutor`'s constructor passes the executor's own `bugReporter` (masked today: Bazel sets no other reporter, BlazeRuntime.java:1674) | DEVIATION | skyframe/SkyframeExecutor.java:709-711 | crates/blaze_query/src/common/query_transitive_package_preloader.rs:63-73; caller crates/blaze_cquery/src/commands/query_adapters.rs:216 | S | Analysis 2's step 13b (`SkyframeExecutor::get_bug_reporter()`); then a small step of mine, diff to root first (found by Analysis 2, relayed by root 2026-12-24 00:11) |
 
 #### Seen elsewhere
 
@@ -552,16 +557,16 @@ Rows 1-4 are done and removed (numbers kept): 1 LabelVisitor step 2 (landed 20:4
 | E3 | blaze_sky_loading (Config) | ParallelVisitor runs its visit and result tasks on the calling thread in waves | DEVIATION | lib/concurrent/ParallelVisitor.java | crates/blaze_sky_loading/src/parallel_visitor.rs:4-7 | L |
 | E4 | blaze_util (concurrent, I3) | NameFormatThreadFactory::new says its only caller is AQV; LabelVisitor becomes a second (root has sent it to I3) | DEVIATION | — | crates/blaze_util/src/concurrent/thread_pool_executor.rs:103-104 | S |
 
-#### Counts (own crates, rows 5-19: 15 rows)
+#### Counts (own crates, rows 5-7, 9-19 and 22: 15 rows)
 
 | Kind | Rows |
 |------|------|
-| MISSING | 3 |
+| MISSING | 2 |
 | LOG | 1 |
 | TEST | 2 |
 | DEDUP | 4 |
 | TEXT | 0 |
-| DEVIATION | 4 |
+| DEVIATION | 5 |
 | STEP | 1 |
 | Total | 15 |
 
@@ -577,7 +582,7 @@ Seen elsewhere: 4 rows (DEVIATION 3, TEST 1; S 2, M 1, L 1).
 
 Crates: blaze_util (except concurrent), blaze_vfs, blaze_bep, blaze_events, blaze_options, blaze_optdefs, blaze_protos.
 
-Source: `~/.cache/blaze/work/sweep-2/remaining/REMAINING.md`, sha256 `b085e45a0966a782de64f68acaacbd794e6c3efce941d253300c719ef51b66a5`.
+Source: `~/.cache/blaze/work/sweep-2/remaining/REMAINING.md`, sha256 `895e96956cb1f254cb6a52a1fabc3bc3a8c199a4773afd0ce1d784fd9aab75d7`.
 
 ### REMAINING: sweep-2's crates
 
@@ -650,6 +655,7 @@ wait on them.
 | 25 | ShellUtils.tokenize is ported twice: blaze_optdefs src/fragment/shell_utils.rs (mine; its PORT line "blaze_shell does not port it yet" is stale) and blaze_shell src/shell_utils.rs:100 (the patch owner's, which stays). The bodies are the same apart from the error type. Callers of mine: blaze_optdefs fragment/run_under.rs:123 and blaze_build_config fragments/java_configuration.rs:13, :107 | DEDUP | shell/ShellUtils.java:74, :90 | blaze_optdefs src/fragment/shell_utils.rs, fragment/mod.rs:30, fragment/run_under.rs:123 | S | config (java_configuration.rs onto blaze_shell, with a new blaze_build_config → blaze_shell edge) in the same step; root deletes the file at staging |
 | 26 | BoundedCache: once a cache is full, which entry leaves is the cache library's inner choice and is not ported (the type evicts the least recently used entry at once), so the digest cache's hit, miss and eviction counts in CacheFileDigestsModule's log can differ from Bazel's. Unbounded and not-yet-full caches count as Java's contract says (root's ruling of 19:32) | DEVIATION | runtime/CacheFileDigestsModule.java:47, :68, :76; vfs/DigestUtils.java:88 | blaze_util src/bounded_cache.rs (landed 20:37, log 20261223-203742-1794312) | S | recorded, not owed; the users switch: exec-6 for (a) and (c), the patch owner for (b) |
 | 27 | The two bug-report tests that log return early, with no assert, when a bug report would crash (TEST_TMPDIR set without ENABLE_BUG_REPORT_LOGGING_IN_TEST): bug_report.rs's with-cause test and bug_reporter_test's default test. blaze_util is not in scripts/test-tmpdir-crates.txt today, so neither branch runs (root's note, 23:23) | TEST | bugreport/BugReport.java:78 (SHOULD_NOT_SEND_BUG_REPORT_BECAUSE_IN_TEST), :165, :178 | blaze_util src/bug_report.rs (log_unexpected_with_cause_tests), tests/bug_reporter_test.rs (blaze_only_default_methods_reach_the_free_functions) | S | blaze_util entering scripts/test-tmpdir-crates.txt; then both returns become asserts that the call panics |
+| 28 | system_properties.rs (server-5's sp-ab, mine from its landing): F1 a module-note warning that the JVM's own properties (java.*, os.*, user.*, line.separator, ...) are not in the map, so get() gives None for them where System.getProperty never does (masked: the only reader reads BAZEL_TRACK_SOURCE_DIRECTORIES); F2 `// Java (JDK 25.0.1):` cites on get, get_or, put_if_absent (lines only) | DEVIATION | java/lang/System.java:741, :763; java/util/Properties.java:1474 (JDK 25.0.1) | blaze_util src/system_properties.rs (after sp-ab lands) | S | sp-ab landing; then my comment-only step (root's ruling of 00:09) |
 
 #### Seen elsewhere
 
@@ -673,7 +679,7 @@ wait on them.
 
 #### Counts
 
-Open items (rows 3-27): 25.
+Open items (rows 3-28): 26.
 
 | kind | count |
 |------|-------|
@@ -682,12 +688,12 @@ Open items (rows 3-27): 25.
 | TEST | 4 (rows 18, 19, 20, 27) |
 | DEDUP | 5 (rows 21, 22, 23, 24, 25) |
 | TEXT | 10 (rows 7-16) |
-| DEVIATION | 4 (rows 5, 6, 17, 26) |
+| DEVIATION | 5 (rows 5, 6, 17, 26, 28) |
 | STEP | 1 (row 3) |
 
 | size | count |
 |------|-------|
-| S | 22 |
+| S | 23 |
 | M | 3 (rows 18, 20, 24) |
 | L | 0 |
 
@@ -697,21 +703,22 @@ Seen elsewhere: 7 open rows (MISSING 4: E3, E5, E6, E7; DEDUP 2: E2, E4; DEVIATI
 
 Crates: blaze_starlark, blaze_starlarkdebug, blaze_actions, blaze_cc_features, starlark_conformance, blaze_shell, the starlark-rust patches.
 
-Source: `~/.cache/blaze/work/debugger-fix/REMAINING.md`, sha256 `496d58dd40a6c95ce30494d354c759a501591ee69325e950ad1fbb247a9aa0dd`.
+Source: `~/.cache/blaze/work/debugger-fix/REMAINING.md`, sha256 `3cea4e96b0afb844b3a3b93aa04a647d0159c20e2f853be121db9f05439645c6`.
 
 ### REMAINING: patch owner (debugger-fix)
 
 What is still owed in the crates I own: blaze_starlark, blaze_starlarkdebug, blaze_actions,
 blaze_cc_features, starlark_conformance, blaze_shell, third_party/starlark-rust (Blaze's patches),
 blaze_util's system_gc.rs and java_class.rs, and by root's grant blaze_rules and blaze_collect.
-Tree: main a3ee185b plus the landings after it up to res (23:04:27). Written 2026-12-23; updated 23:05.
+Tree: main a3ee185b plus the landings after it up to res (23:04:27). Written 2026-12-23; updated 2026-12-24 00:22.
 
 Landed since the first version (rows removed): ArtifactPathResolver (apr, 20:28:20); x5a, replace with an
 empty old (20:51:53); the N3 control run (oracle, 20:16, record 4c494620…); e2, patch 0109 (21:27:12); B1, the
 feature-configuration cache bound (21:41:32); e0, errno 0 unreachable! with its unrecorded test removed
 (21:55:55); sf1, the SAFETY reword (22:03:07); F2, the N3 comment and the manifest header (22:29:30); pe2,
 the record fefd85fb… texts: ENOMEM's parent form, tests for errno 20, 2, 40, 36, 7, 26, 12 (22:43:04; U-6 closed). rnd, the
-test's Random copy onto blaze_util (23:03:32); res, templates read through the resolver (23:04:27).
+test's Random copy onto blaze_util (23:03:32); res, templates read through the resolver (23:04:27). N3 Blaze side, equal to the
+oracle on all seven cases (12-24 00:05, record 11d71714…).
 
 How I made the list:
 - I grepped the owned crates for `unported!(`, `unimplemented!(`, `todo!(`, `#[ignore`,
@@ -733,13 +740,12 @@ How I made the list:
 |---|---|---|---|---|---|
 | A string form that keeps UTF-16 code units (option A): with --internal_starlark_utf_8_byte_strings=false a result holding an unpaired surrogate fails with "not ported yet" at one site (15 expressions in patch_0108's test; review loading-analysis-query-59 U1; includes x5a's four loud `replace` rows) | MISSING | net/starlark/java/eval/StringModule.java:111, :355; Json.java:306 | third_party/starlark-rust/starlark/src/values/types/string/str_type.rs:660 | L | the user's answer |
 | `print` of a non-Latin-1 character writes `?`: the optional unit test (X5 (d)) | TEST | com/google/devtools/build/lib/util/io/AnsiTerminal.java:154 | crates/starlark_conformance/tests/patches.rs (new test; the code is crates/blaze_events/src/terminal.rs:148) | S | nothing |
-| Aquery of an unreadable template: the oracle ends with `build interrupted`, exit 8 (record 4c494620…), because OutputFormatterCallback keeps the IOException and throws InterruptedException and PostAnalysisQueryProcessor never reads it back. The unit test's doc comment says so (F2 comment step, f2.diff ea43e7b0…); the Blaze-side run on checkpoint 60's binary checks Blaze's own end-to-end path (tool 9eab79c6…) | STEP | com/google/devtools/build/lib/query2/engine/OutputFormatterCallback.java:52-58; com/google/devtools/build/lib/buildtool/PostAnalysisQueryProcessor.java:240; skyframe/actiongraph/v2/ActionGraphDump.java:281 | crates/blaze_actions/tests/template_expansion_action_test.rs:561-562; scripts/n3-aquery-template-probe-blaze | S | root's compare (F2); root's slot (the Blaze run) |
 | Interruptible `markPhase` (mp1; blaze_util part and Analysis 2 hunks staged) | STEP | com/google/devtools/build/lib/profiler/Profiler.java:999 | crates/blaze_util/src/profiler/profiler.rs:1118 | M | server-5's hunks (rows 1-3, 7); execution owner's row 27 |
 | pe1 test: the last cause as the oracle's whole line through jex's Throwable.toString (F2 test step) | STEP | src/test/java/com/google/devtools/build/lib/skyframe/BzlLoadFunctionTest.java (oracle probe35 build.stderr:9, :17, :18) | crates/blaze_sky_loading/src/tests/bzl_load_function_test.rs:447 | S | server-5's cph |
 | ArtifactPathResolverInput stands in for ActionInput until the trait can sit in blaze_actions (ActionInput's port is in blaze_exec, above this crate) | DEDUP | com/google/devtools/build/lib/actions/ActionInput.java:27 | crates/blaze_exec/src/actions/action_input.rs:18; crates/blaze_actions/src/actions/artifact_path_resolver.rs (the view) | M | the ArtifactPathResolver step; blaze_exec's owner |
 | DigestMapTest's threads draw from xorshift in place of `new Random()` | DEVIATION | src/test/java/com/google/devtools/build/lib/collect/nestedset/DigestMapTest.java:89 | crates/blaze_collect/src/nestedset/digest_map.rs:145 | S | nothing |
 | DigestMap's lock-free open-addressing table is a locked HashMap (a redesign; no output depends on it) | DEVIATION | com/google/devtools/build/lib/collect/nestedset/DigestMap.java:36, :137 | crates/blaze_collect/src/nestedset/digest_map.rs:24 | M | nothing |
-| Include-scanning pool (`--experimental_include_scanning_parallelism`, `--experimental_reuse_include_scanning_threads`, async execution, shuffle); the scan now runs on the action's thread | MISSING | com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:243, :327, :200 | crates/blaze_rules/src/includescanning/mod.rs:28 | M | nothing |
+| Include-scanning pool (`--experimental_include_scanning_parallelism`, `--experimental_reuse_include_scanning_threads`, async execution, shuffle); the scan now runs on the action's thread | MISSING | com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:243, :327, :200 | crates/blaze_rules/src/includescanning/mod.rs:28 | M | with test-port (rr2 step 3); root's routing 12-24 00:21, my plan ef40cb5a given to test-port as reading |
 | ExecutionStatisticsTest on a real directory; its reason ("InMemoryFileSystem not ported") is no longer true | DEVIATION | src/test/java/com/google/devtools/build/lib/shell/ExecutionStatisticsTest.java:39 | crates/blaze_shell/tests/execution_statistics_test.rs:12 | S | nothing |
 | Process start through glibc's posix_spawn, not the JDK's jspawnhelper/childproc path (b6 option A, deferred). ENOMEM (pe2, root's ruling 22:16): an ENOMEM that glibc's posix_spawn returns takes the recorded parent form (`posix_spawn failed`, record fefd85fb… lines 9-10). PORT: deviation: the child's exec can fail with ENOMEM too (execve(2), kernel memory), which Java reports as an exec failure (ProcessImpl_md.c:808-812); glibc's posix_spawn returns both alike, so the recorded parent form is kept. No record holds the child's text | DEVIATION | java.base/java/lang/ProcessImpl.java:282, :300; unix/native/libjava/ProcessImpl_md.c:585-588, :775, :808-812 (JDK 25.0.2) | crates/blaze_shell/src/java_process.rs:301-313 | M | root's ruling (option A deferred) |
 | HashMap cites without line numbers in the environment model | DEVIATION | java.base/java/util/HashMap.java (JDK 25.0.2) | crates/blaze_shell/src/java_process.rs:396, :418 | S | root (the HashMap.java source on the machine; I do not fetch) |
@@ -765,9 +771,9 @@ How I made the list:
 
 #### Counts
 
-Owned crates, 15 rows:
-- Kind: STEP 3, MISSING 3, DEVIATION 5, DEDUP 1, TEST 1, LOG 0, TEXT 2.
-- Size: S 9, M 5, L 1.
+Owned crates, 14 rows:
+- Kind: STEP 2, MISSING 3, DEVIATION 5, DEDUP 1, TEST 1, LOG 0, TEXT 2.
+- Size: S 8, M 5, L 1.
 
 Seen elsewhere, 11 rows:
 - Kind: DEDUP 9, MISSING 2.
