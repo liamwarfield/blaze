@@ -1,0 +1,64 @@
+#!/bin/bash
+# Usage: scripts/server/jdk-props-record run
+#        scripts/server/jdk-props-record help
+#
+# Records whether the oracle's embedded JDK lets a `-D` flag override five standard system
+# properties that Bazel's own code reads (REMAINING rows 73-77 of server-5, section D of
+# plans/sysprop-plan.md): user.name, user.home, java.io.tmpdir, os.name, os.arch.
+# Runs the embedded JDK's `java` twice with `-XshowSettings:properties -version`: once without
+# flags, once with made-up values for the five keys:
+#   -Duser.name=sp-made-up-user -Duser.home=/sp-made-up-home -Djava.io.tmpdir=/sp-made-up-tmp
+#   -Dos.name=SpMadeUpOS -Dos.arch=spmadeuparch
+# For each key it prints "takes" (the second run prints the made-up value) or "does not take",
+# and the value the second run printed for it. The first run's values (home paths among them)
+# are never printed or summarised; both full outputs stay under
+# ~/.cache/blaze/work/server-5/jdk-props/ and out of the repository.
+# Starts no Bazel or Blaze server and fetches nothing. One systemd-run --user job
+# (MemoryMax=12G, MemorySwapMax=0, RuntimeMaxSec=300). Refuses to run while a root-* user unit is
+# active. Writes ~/.cache/blaze/work/server-5/jdk-props/summary.txt (path-free) and prints it and
+# its sha256.
+set -euo pipefail
+case "${1:-help}" in
+  help|-h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  run) ;;
+  *) echo "jdk-props-record: unknown command $1; see help" >&2; exit 2 ;;
+esac
+java=$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9/embedded_tools/jdk/bin/java
+[ -x "$java" ] || { echo "jdk-props-record: $java is not executable" >&2; exit 2; }
+active=$(systemctl --user list-units --state=active --plain --no-legend 'root-*' | awk '{print $1}')
+if [ -n "$active" ]; then echo "root unit(s) active: $active; try again later" >&2; exit 2; fi
+dir=$HOME/.cache/blaze/work/server-5/jdk-props
+mkdir -p "$dir"
+flags=(-Duser.name=sp-made-up-user -Duser.home=/sp-made-up-home -Djava.io.tmpdir=/sp-made-up-tmp
+  -Dos.name=SpMadeUpOS -Dos.arch=spmadeuparch)
+runner=$dir/runner.sh
+{
+  echo '#!/bin/bash'
+  echo '# Made by scripts/server/jdk-props-record.'
+  printf 'j=%q\n' "$java"
+  printf 'd=%q\n' "$dir"
+  echo '"$j" -XshowSettings:properties -version > "$d/plain.out" 2>&1; echo $? > "$d/plain.rc"'
+  printf '"$j"'; printf ' %q' "${flags[@]}"
+  echo ' -XshowSettings:properties -version > "$d/flags.out" 2>&1; echo $? > "$d/flags.rc"'
+} > "$runner"
+systemd-run --user --collect --wait -q -p MemoryMax=12G -p MemorySwapMax=0 -p RuntimeMaxSec=300 \
+  --setenv=HOME="$HOME" --setenv=PATH="$PATH" bash "$runner"
+# The value printed for a key: the line `    <key> = <value>` of -XshowSettings:properties.
+value_of() { sed -n "s/^    $(printf '%s' "$1" | sed 's/\./\\./g') = //p" "$2" | head -n 1; }
+summary=$dir/summary.txt
+{
+  echo "== jdk-props-record, embedded JDK of the oracle's install base 58cf1ecb"
+  echo "== exit codes: plain=$(cat "$dir/plain.rc") flags=$(cat "$dir/flags.rc")"
+  for pair in user.name=sp-made-up-user user.home=/sp-made-up-home java.io.tmpdir=/sp-made-up-tmp \
+      os.name=SpMadeUpOS os.arch=spmadeuparch; do
+    key=${pair%%=*} made_up=${pair#*=}
+    got=$(value_of "$key" "$dir/flags.out")
+    if [ "$got" = "$made_up" ]; then verdict=takes; else verdict="does not take"; fi
+    if [ "$verdict" = takes ]; then shown=$got; else shown="(not the made-up value; not shown)"; fi
+    echo "$key: $verdict; printed with the flag: $shown"
+  done
+} > "$summary.tmp"
+[ -s "$summary.tmp" ] && mv "$summary.tmp" "$summary"
+if grep -q -F -- "$HOME" "$summary"; then echo "jdk-props-record: home path in $summary" >&2; exit 1; fi
+cat "$summary"
+sha256sum "$summary" | sed "s|$HOME|~|"

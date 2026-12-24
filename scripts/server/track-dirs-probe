@@ -1,0 +1,116 @@
+#!/bin/bash
+# Usage: scripts/server/track-dirs-probe run oracle
+#        scripts/server/track-dirs-probe run blaze <blaze binary>
+#        scripts/server/track-dirs-probe help
+#
+# Records which `build` commands print the directory-input warning of
+# SkyframeActionExecutor.checkForUnsoundDirectoryInputs (SkyframeActionExecutor.java:1728), on
+# one side (Bazel 9.3.2 or a Blaze binary), for the F3 port of TrackSourceDirectoriesFlag
+# (TrackSourceDirectoriesFlag.java:28; review 59, F3). The workspace has one genrule `g` whose
+# srcs names the source directory `dir` (holding one file). Each case rewrites BUILD so that
+# the genrule's command names the case: the action key changes and the action runs again (the
+# check runs only when an action executes, SkyframeActionExecutor.java:1258).
+# Cases, by the --host_jvm_args startup options they add:
+#   a  none
+#   b  -DBAZEL_TRACK_SOURCE_DIRECTORIES=0
+#   c  -DBAZEL_TRACK_SOURCE_DIRECTORIES=1
+#   d  -DBAZEL_TRACK_SOURCE_DIRECTORIES=1, then -DBAZEL_TRACK_SOURCE_DIRECTORIES=0
+#   e  -DBAZEL_TRACK_SOURCE_DIRECTORIES (bare)
+#   f  -DBAZEL_TRACK_SOURCE_DIRECTORIES=0, then -DBAZEL_TRACK_SOURCE_DIRECTORIES=1
+#   g  -DBAZEL_TRACK_SOURCE_DIRECTORIES=0, then -DBAZEL_TRACK_SOURCE_DIRECTORIES (bare)
+# A change of startup options restarts the server, so at most one server is alive. Every
+# client command runs under `env -i` with HOME=<probe dir>/home (an empty directory, not the
+# real home), PATH=/usr/bin:/bin, LANG=C.UTF-8 and BLAZE_SERVER_MODE=daemon (Bazel ignores it;
+# on the Blaze side it gives one server across commands, as on the oracle side). One workspace
+# and one output root per side; startup options --max_idle_secs=60 and
+# --output_user_root=~/.cache/blaze/work/server-5/probe-track/<side>/out; build options
+# --jobs=4, the shared repository cache, --repository_disable_download and
+# --lockfile_mode=error, with the oracle's lock file for an empty MODULE.bazel
+# (crates/blaze/tests/data/run_environment/MODULE.bazel.lock), so nothing is fetched; then
+# `shutdown`. One systemd-run --user job (MemoryMax=12G, MemorySwapMax=0, RuntimeMaxSec=1800).
+# Refuses to run while a root-* user unit is active or while a server of that output root runs.
+# Writes ~/.cache/blaze/work/server-5/probe-track/<side>-record.txt (per case: exit code,
+# stderr, and whether the warning was printed), with every occurrence of the home directory
+# replaced by `~`, and prints the per-case summary and the record's sha256.
+set -euo pipefail
+case "${1:-help}" in
+  help|-h|--help) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  run) ;;
+  *) echo "track-dirs-probe: unknown command $1; see help" >&2; exit 2 ;;
+esac
+side=${2:-}
+case "$side" in
+  oracle) bin=$HOME/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64 ;;
+  blaze) bin=${3:?"track-dirs-probe: run blaze needs the Blaze binary"} ;;
+  *) echo "track-dirs-probe: side must be oracle or blaze; see help" >&2; exit 2 ;;
+esac
+[ -x "$bin" ] || { echo "track-dirs-probe: $bin is not executable" >&2; exit 2; }
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+lock=$repo/crates/blaze/tests/data/run_environment/MODULE.bazel.lock
+[ -s "$lock" ] || { echo "track-dirs-probe: $lock is missing" >&2; exit 2; }
+active=$(systemctl --user list-units --state=active --plain --no-legend 'root-*' | awk '{print $1}')
+if [ -n "$active" ]; then echo "root unit(s) active: $active; try again later" >&2; exit 2; fi
+dir=$HOME/.cache/blaze/work/server-5/probe-track
+sd=$dir/$side
+ws=$sd/ws
+mkdir -p "$ws/dir" "$sd/out" "$dir/home"
+if pgrep -u "$(id -u)" -f -- "--output_user_root=$sd/out" > /dev/null; then
+  echo "a server of $sd/out is still running; shut it down first" >&2; exit 2
+fi
+: > "$ws/MODULE.bazel"
+cp "$lock" "$ws/MODULE.bazel.lock"
+: > "$ws/.bazelrc"
+echo x > "$ws/dir/file.txt"
+cases="a b c d e f g"
+flags() {
+  local p=--host_jvm_args=-DBAZEL_TRACK_SOURCE_DIRECTORIES
+  case "$1" in
+    a) ;;
+    b) echo "$p=0" ;;
+    c) echo "$p=1" ;;
+    d) echo "$p=1 $p=0" ;;
+    e) echo "$p" ;;
+    f) echo "$p=0 $p=1" ;;
+    g) echo "$p=0 $p" ;;
+  esac
+}
+for c in $cases; do : > "$sd/$c.err"; : > "$sd/$c.rc"; done
+: > "$sd/shutdown.log"
+runner=$sd/runner.sh
+{
+  echo '#!/bin/bash'
+  echo '# Made by scripts/server/track-dirs-probe.'
+  printf 'cd %q\n' "$ws"
+  printf 'e=(env -i %q PATH=/usr/bin:/bin LANG=C.UTF-8 BLAZE_SERVER_MODE=daemon)\n' "HOME=$dir/home"
+  printf 'b=%q\n' "$bin"
+  printf 's=(--max_idle_secs=60 %q)\n' "--output_user_root=$sd/out"
+  printf 'o=(--jobs=4 %q --repository_disable_download --lockfile_mode=error)\n' \
+    "--repository_cache=$HOME/.cache/blaze/repo-cache"
+  printf 'd=%q\n' "$sd"
+  for c in $cases; do
+    printf 'printf %q > BUILD\n' "genrule(\n    name = \"g\",\n    srcs = [\"dir\"],\n    outs = [\"g.txt\"],\n    cmd = \"echo $c > \$@\",\n)\n"
+    printf '"${e[@]}" "$b" "${s[@]}" %s build "${o[@]}" //:g 2> "$d/%s.err"; echo $? > "$d/%s.rc"\n' \
+      "$(flags "$c")" "$c" "$c"
+  done
+  printf '"${e[@]}" "$b" "${s[@]}" %s shutdown > "$d/shutdown.log" 2>&1\n' "$(flags g)"
+} > "$runner"
+systemd-run --user --collect --wait -q -p MemoryMax=12G -p MemorySwapMax=0 -p RuntimeMaxSec=1800 \
+  --setenv=HOME="$HOME" --setenv=PATH="$PATH" --working-directory="$ws" \
+  bash "$runner"
+warning='is a directory; dependency checking of directories is unsound'
+home_to_tilde() { sed "s|$HOME|~|g"; }
+record=$dir/$side-record.txt
+{
+  echo "== track-dirs-probe, side $side, binary $(basename "$bin")"
+  for c in $cases; do
+    n=$(grep -c -F -- "$warning" "$sd/$c.err" || true)
+    echo "== case $c flags [$(flags "$c" | sed 's/--host_jvm_args=//g')] rc=$(cat "$sd/$c.rc") warning_lines=$n"
+    echo "== case $c stderr"; cat "$sd/$c.err"
+  done
+  echo "== shutdown"; cat "$sd/shutdown.log"
+  echo "== BUILD of the last case"; cat "$ws/BUILD"
+} | home_to_tilde > "$record.tmp"
+[ -s "$record.tmp" ] && mv "$record.tmp" "$record"
+if grep -q -F -- "$HOME" "$record"; then echo "track-dirs-probe: home path left in $record" >&2; exit 1; fi
+grep '^== case . flags' "$record"
+sha256sum "$record" | home_to_tilde

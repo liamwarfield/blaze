@@ -1,0 +1,143 @@
+#!/bin/bash
+# Usage: scripts/remote/pluggable-auth-probe run [--out DIR] [--cases LIST]
+#        scripts/remote/pluggable-auth-probe help
+#
+# Records what the install base's google-auth library (A-server.jar) throws when a PluggableAuth
+# credential's executable does not finish. The credential is built through the public
+# PluggableAuthCredentials builder with made-up values only (audience "probe-audience", token URL
+# https://127.0.0.1:1/token, which is never contacted) and the command "/bin/sleep 30"; the probe
+# calls the public retrieveSubjectToken() alone, so no token exchange is attempted. Cases, one
+# record line each:
+#   interrupt  timeout_millis 30000; the calling thread is interrupted 500 ms after the call
+#              starts: the thrown exception's chain, and the interrupt flag afterwards.
+#   timeout    timeout_millis 5000 (the library's minimum), shorter than the sleep: the thrown
+#              exception's chain.
+# Each chain entry is the class name, getMessage() and toString(); in a message a backslash is
+# doubled and a line break is written as \n; a null message is written as null.
+# LIST is a comma-separated choice of the cases above (default: interrupt,timeout).
+#
+# Writes the Java source, classes, the record (record.txt: only the lines the program prints) and
+# the JVM's stderr (stderr.txt, kept apart) under DIR (default
+# ~/.cache/blaze/work/remote-9/pluggable-auth-probe), outside the repository. Compiles with the
+# compiler module of the system `java`; runs on the install base's embedded java inside one
+# systemd-run --user job (MemoryMax=1G, RuntimeMaxSec=120, PrivateNetwork=yes: loopback only)
+# with GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES=1. No Bazel server, no network, no Cargo.
+set -euo pipefail
+case "${1:-help}" in
+  help|-h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  run) shift ;;
+  *) echo "pluggable-auth-probe: unknown command $1; see help" >&2; exit 2 ;;
+esac
+out="$HOME/.cache/blaze/work/remote-9/pluggable-auth-probe"
+cases="interrupt,timeout"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --out) out="$2"; shift 2 ;;
+    --cases) cases="$2"; shift 2 ;;
+    *) echo "pluggable-auth-probe: unknown option $1; see help" >&2; exit 2 ;;
+  esac
+done
+base="$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9"
+java_bin="$base/embedded_tools/jdk/bin/java"
+server_jar="$base/A-server.jar"
+mkdir -p "$out/classes"
+cat > "$out/PluggableAuthProbe.java" <<'JAVA'
+import com.google.auth.oauth2.PluggableAuthCredentialSource;
+import com.google.auth.oauth2.PluggableAuthCredentials;
+import java.util.HashMap;
+import java.util.Map;
+
+public class PluggableAuthProbe {
+  static String escape(String m) {
+    return m == null ? "null" : m.replace("\\", "\\\\").replace("\n", "\\n");
+  }
+
+  static String chain(Throwable t) {
+    StringBuilder sb = new StringBuilder();
+    for (Throwable c = t; c != null; c = c.getCause()) {
+      if (sb.length() > 0) {
+        sb.append("\tcaused by ");
+      }
+      sb.append(c.getClass().getName()).append(": [").append(escape(c.getMessage())).append("]");
+      sb.append(" toString=[").append(escape(c.toString())).append("]");
+    }
+    return sb.toString();
+  }
+
+  static PluggableAuthCredentials credentials(int timeoutMillis) {
+    Map<String, Object> executable = new HashMap<>();
+    executable.put("command", "/bin/sleep 30");
+    executable.put("timeout_millis", timeoutMillis);
+    Map<String, Object> source = new HashMap<>();
+    source.put("executable", executable);
+    return PluggableAuthCredentials.newBuilder()
+        .setAudience("probe-audience")
+        .setSubjectTokenType("urn:ietf:params:oauth:token-type:jwt")
+        .setTokenUrl("https://127.0.0.1:1/token")
+        .setCredentialSource(new PluggableAuthCredentialSource(source))
+        .build();
+  }
+
+  public static void main(String[] args) throws Exception {
+    String c = args[0];
+    switch (c) {
+      case "interrupt": {
+        PluggableAuthCredentials creds = credentials(30000);
+        Thread caller = Thread.currentThread();
+        Thread interrupter =
+            new Thread(
+                () -> {
+                  try {
+                    Thread.sleep(500);
+                  } catch (InterruptedException e) {
+                    return;
+                  }
+                  caller.interrupt();
+                });
+        interrupter.start();
+        String result;
+        try {
+          result = "returned [" + escape(creds.retrieveSubjectToken()) + "]";
+        } catch (Throwable t) {
+          result = "threw " + chain(t);
+        }
+        boolean flag = Thread.interrupted();
+        interrupter.interrupt();
+        interrupter.join();
+        System.out.println("interrupt: " + result + "\tinterrupt flag afterwards=" + flag);
+        break;
+      }
+      case "timeout": {
+        PluggableAuthCredentials creds = credentials(5000);
+        String result;
+        try {
+          result = "returned [" + escape(creds.retrieveSubjectToken()) + "]";
+        } catch (Throwable t) {
+          result = "threw " + chain(t);
+        }
+        System.out.println("timeout: " + result);
+        break;
+      }
+      default:
+        System.out.println(c + ": unknown case");
+    }
+  }
+}
+JAVA
+java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -cp "$server_jar" -d "$out/classes" \
+  "$out/PluggableAuthProbe.java"
+"$java_bin" -version > "$out/java-version.txt" 2>&1
+: > "$out/stderr.txt"
+runner="$out/run-cases.sh"
+cat > "$runner" <<EOF
+#!/bin/bash
+set -u
+export GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES=1
+for c in ${cases//,/ }; do
+  "$java_bin" -Xmx128m -XX:+UseSerialGC -cp "$out/classes:$server_jar" PluggableAuthProbe "\$c" 2>>"$out/stderr.txt"
+done
+EOF
+chmod +x "$runner"
+systemd-run --user --collect --wait --quiet --pipe -p MemoryMax=1G -p MemorySwapMax=0 \
+  -p RuntimeMaxSec=120 -p PrivateNetwork=yes "$runner" | tee "$out/record.txt"
+sha256sum "$out/record.txt"
