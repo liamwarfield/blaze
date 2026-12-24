@@ -8390,3 +8390,44 @@ Each entry: date, decision, why, who decided.
   Owners now write every answer to a file and name its path and sum; root reads it from disk.
   Disk: 125 GB free after the fifth clean (00:23:44), 118 GB at 00:33.
   B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
+- 2026-12-24, 00:46. **Four more landings (62 steps since checkpoint 59's suite); R1's fill step approved in a new shape; probes and rulings.**
+  Verified by root from disk (tree sums against the approved copies, `test result:` lines):
+  - root, the execution-requirement constants: `blaze_rules` kept eight private copies in four
+    files; they now come from the one port (`cpp/cpp_compile_action.rs` 95998803,
+    `java/java_compilation_helper.rs` 4b9bc4aa, `java/java_header_compile_action.rs` 67b92c98,
+    `java/resource_jar_action_builder.rs` 7167bbee); log 20261224-003949-3788573, 11 and 5 passed.
+    The other copies are rows: the patch owner's dd1 (approved, 217cbf09), exec-6's row 52, and
+    `blaze_packages` `target_utils.rs` (the constants file is to move down to `blaze_packages`).
+  - remote-9, item 6 (the PluggableAuth executable on JavaProcessBuilder):
+    `blaze_remote/src/authandtls/google_credentials.rs` f626411b; the held run failed in the
+    interrupt test alone, as agreed (log 20261224-003509-3194330, 6 passed, 1 failed); landing log
+    20261224-003855-3783337, 36 and 18 passed. A third probe case (record f1e14977) shows no child
+    process left after the interruption.
+  - query-6, row 5 (three comments; log 20261224-003733-3671791, 23 and 12) and row 22 (the
+    package preloader takes the executor's bug reporter; `query_transitive_package_preloader.rs`
+    1db302b0, `query_adapters.rs` 4371928f; log 20261224-004202-3798286, 9, 51, 4, 8).
+  R1 (review 59), second half: exec-6's plan (918ec18c) keeps the whole change in its two crates.
+  The factory is made inside `register_execution_functions` over the action executor, which already
+  stands for the output service, so no caller changes; this replaces the three-owner shape root
+  had ordered. Analysis 2 gave its yes on its one comment line and remote-9 confirmed the placement
+  in its own file (4d6de71e). Root read fill.diff c551a446 and approved the six outputs; the step
+  is released. The no-regression check is a pair run by remote-9: one fresh oracle run, Blaze
+  before (binary 666d67b1) and Blaze after, compared by `bep-uris`; the November figure is not the
+  measure. `scripts/remote/oracle-run` gains `--startup` for it (80fbe5d6, read).
+  Analysis 2's 13a (origin logging of an unexpected exception class; uxo.diff 75892953) is approved.
+  Its red run stopped because the two new tests failed earlier than predicted (no panic at all on
+  today's code); root read the log and ruled it red for the right reason
+  (SkyframeErrorProcessor.java:775-790, :856-858), and the landing run goes. The skipped report at
+  :631 for an unknown class becomes a row.
+  server-5's oracle run of `scripts/server/sysprop-probe` (record 66591d1b, 447 lines): eleven of
+  fifteen cases recorded; nothing left loopback. The four plain-http proxy cases recorded nothing
+  because Bazel drops an http URL without a checksum; they rerun with a checksum that cannot match.
+  The JDK record (summary ecb67479) shows all five standard properties take a `-D` value, so rows
+  74 to 77 get readers. The reader steps for rows 67, 68, 71, 73 may start.
+  test-port's rr2 step 3 (the include scanner on its pool; step3.diff e2e32800) carries one
+  `unsafe` lifetime-only transmute with a guard. Root ordered an independent read-only review
+  bound to that sum (`docs/reviews/2026-12-24-rr2-step3.md`) and asked I3, Analysis 2 and server-5
+  for their yes on their hunks; only its tests-only held run is released.
+  `docs/not-ported.md` (e56caee6): SkyQuery's package semaphore row; `docs/missing-features.md`
+  (58bc64ae): 299 rows. Disk: 93 GB free at 00:45; the sixth clean is queued.
+  B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
