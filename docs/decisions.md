@@ -8079,3 +8079,51 @@ Each entry: date, decision, why, who decided.
   piece (c), Analysis 2's lu and bia. Remote-9's download-catch shape accepted
   (RemoteExecutionService.java:886-935, :1374-1382): the first step after (b).
   B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
+- 2026-12-23, 20:48. **Seven steps landed since the suite; N3 and P-env records; rulings.**
+  (1) Landed in the tree after checkpoint 59's suite, each checked by root from disk (tree
+  sums and summed result lines), for checkpoint 60: sweep's Random nextLong and nextDouble
+  (java_random.rs a7535ee4…, expected.txt 78ae2542…, 212 rows); exec-6's mk (blaze_sky_exec
+  output_checker.rs e1a1ffa6…); the patch owner's apr (blaze_actions actions/mod.rs
+  da723bb5…, artifact_path_resolver.rs 4e3e3fcc…); Analysis 2's mcc (test file 5e3bfbb3…);
+  config's r1819 (parsed_flags.rs 1a7b57f3…, java_configuration.rs fd8ad8ad…, blaze_rules
+  java_helper.rs 0f069da0…); sweep's bounded cache (blaze_util bounded_cache.rs eca55e14…);
+  remote-9's step (b), review 59 F2 (errors.rs 6e23b8f7…, runtime.rs d3ed8472…, utils.rs
+  4cdc9efa…, virtual_thread_executor.rs ab52b25b…, combined_cache.rs 42d16de4…; log
+  20261223-204327-2918078, 357 passed, 0 failed, 3 ignored).
+  (2) N3 control record (patch owner, n3-record.txt 4c494620…, oracle side only): an
+  unreadable or missing template in post-analysis aquery ends as "ERROR: build interrupted",
+  exit 8, empty stdout. Traced at the pin: OutputFormatterCallback.java:52-58 keeps the
+  IOException and throws InterruptedException; PostAnalysisQueryProcessor.java:240 calls
+  process directly. The `--skyframe_state` arm (AqueryProcessor.java:117-120) is not covered
+  by that record and stays an open row of query-6, a step after D step 4. The Blaze side
+  (scripts/n3-aquery-template-probe-blaze) runs on checkpoint 60's binary.
+  (3) P-env oracle record (server-5, oracle-record.txt 3eeddaf3…; it holds a home path, so
+  only counts, names and order are used): the run binary's environment has 18 entries in
+  default mode and 19 in batch mode (LC_ALL added between BLAZE_SERVER_MODE and PATH); the
+  batch server has 7. F4-2's expectations T4 and T5 come from it. The Blaze side waits for a
+  binary built after F4-1.
+  (4) Rulings. A full bounded cache's choice of entry to drop is not ported (row in
+  docs/not-ported.md, 0ff63f6f); Caffeine is not read. scripts/java-marker-fix (3603a73d)
+  writes copies only and refuses files under the repository. Review 59 R1: the path resolver
+  factory is Analysis 2's (SkyframeExecutor.java:657-669), on blaze_exec's types after
+  exec-6 moves ActionInputMap, CompletionContext, ArtifactReceiver and PathResolverFactory
+  there; no output service stands for LocalOutputService, with a row for it as an
+  implementor. The interrupted-build arm is one joint step of four owners and nine files
+  (Analysis 2 runs it; go.sh d2a664a3…, prepare.sh 7886bf2c… read whole): build_tool.rs
+  356fca3a…, blaze_cquery commands/mod.rs b8df6713…, blaze_runtime build.rs cf30917a…,
+  build_remote.rs 38deecf2…, cquery.rs 5a4c0c84…, aquery.rs 20aa8a3d…, blaze_buildtool
+  test_command_support.rs 7a50877d…, aggregating_test_listener.rs 39fa4569…,
+  aggregating_test_listener_test.rs 9058d060…. If blaze_runtime build.rs has moved by then
+  (the four-owner mos step), the prepare script regenerates and stops for root's comparison.
+  Row 27 (phase marks PREPARE and EXECUTE): both go into blaze_runtime's execute_build at
+  Java's places (ExecutionTool.java:617 and :458), not into execution_tool.rs; r27.diff
+  1279f18b… has root's yes and waits for server-5's, after mos and the joint step.
+  x5a's four rows that stop loudly under `--internal_starlark_utf_8_byte_strings=false` are
+  the one recorded failure site (patch 0108), not a new one.
+  (5) Other yeses of this stretch, bound to sums read from disk: Analysis 2's rwst-b
+  (655545a3…, three comment lines; a stale copy made before gpc was caught and remade) and
+  ctc (a55cbbb6…); exec-6's lsr (3a24a10b…) and remade mos (b9e154db…, the same 65 changed
+  lines); config's rnd (138215bc…); I3's step 3 recut (42939dad…) and K-2 (4416ae75…).
+  (6) Commits: 3603a73d, fc55aea8 (probe tools), 2154d752, af305b7a (missing-features, 302
+  rows), 0ff63f6f.
+  B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
