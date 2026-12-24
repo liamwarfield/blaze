@@ -1,0 +1,99 @@
+#!/bin/bash
+# Usage: scripts/x5a-replace-probe run
+#        scripts/x5a-replace-probe help
+#
+# Oracle side only. Records what Bazel 9.3.2 prints for string.replace with an empty `old` on a
+# string that holds a character outside the BMP, with
+# --internal_starlark_utf_8_byte_strings=false (the X5 (a) cases of the patch owner
+# (debugger-fix), x5a/cases.md). The string comes from json.decode of a \u escape pair; a .bzl
+# prints "name len result" per row and the unit-exact comparison rows, at loading time.
+#
+# Workspace and output root, shared with scripts/envorder-probe and reused across runs:
+#   ~/.cache/blaze/work/debugger-fix/probe/ws   (this tool writes only the package x5a/)
+#   ~/.cache/blaze/work/debugger-fix/probe/out  (--output_user_root)
+# Runs `query --internal_starlark_utf_8_byte_strings=false //x5a:all`, then `shutdown`, inside
+# one systemd-run --user job (MemoryMax=12G, MemorySwapMax=0). Startup option
+# --max_idle_secs=60; the shared repository cache. Refuses to run while a root-* user unit is
+# active or while another server of this output root answers.
+# Writes ~/.cache/blaze/work/debugger-fix/probe/x5a-record.txt (the query's exit code, stderr
+# and stdout, and the BUILD and .bzl texts) and prints its sha256.
+set -euo pipefail
+case "${1:-help}" in
+  help|-h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  run) ;;
+  *) echo "x5a-replace-probe: unknown command $1; see help" >&2; exit 2 ;;
+esac
+oracle=$HOME/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64
+active=$(systemctl --user list-units --state=active --plain --no-legend 'root-*' | awk '{print $1}')
+if [ -n "$active" ]; then echo "root unit(s) active: $active; try again later" >&2; exit 2; fi
+dir=$HOME/.cache/blaze/work/debugger-fix/probe
+ws=$dir/ws
+pkg=$ws/x5a
+mkdir -p "$pkg" "$dir/out"
+if pgrep -u "$(id -u)" -f -- "--output_user_root=$dir/out" > /dev/null; then
+  echo "a server of $dir/out is still running; shut it down first" >&2; exit 2
+fi
+: > "$ws/MODULE.bazel"
+: > "$ws/.bazelrc"
+cat > "$pkg/BUILD" <<'EOF'
+load(":cases.bzl", "run")
+
+run()
+
+filegroup(name = "t")
+EOF
+cat > "$pkg/cases.bzl" <<'EOF'
+def run():
+    s = json.decode('"a\\ud83d\\ude39b"')
+    pair = json.decode('"\\ud83d\\ude39"')
+    rows = [
+        ("c2", s.replace("", "-", 2)),
+        ("c3", s.replace("", "-", 3)),
+        ("c4", s.replace("", "-", 4)),
+        ("cdefault", s.replace("", "-")),
+        ("cminus1", s.replace("", "-", -1)),
+        ("c0", s.replace("", "-", 0)),
+        ("empty_new_c3", s.replace("", "", 3)),
+        ("empty_new_all", s.replace("", "")),
+        ("old_pair", s.replace(pair, "X")),
+        ("old_b", s.replace("b", "-")),
+    ]
+    for name, r in rows:
+        print(name, len(r), r)
+    print("len_s", len(s))
+    print("c3_units", s.replace("", "-", 3) == "-a-" + s[1] + "-" + s[2] + "b")
+    print("c4_units", s.replace("", "-", 4) == "-a-" + s[1] + "-" + s[2] + "-b")
+    print("call_units", s.replace("", "-") == "-a-" + s[1] + "-" + s[2] + "-b-")
+    print("c2_same", s.replace("", "-", 2) == "-a-" + pair + "b")
+    print("empty_new_same", s.replace("", "", 3) == s)
+EOF
+for f in x5a.stdout x5a.stderr x5a.rc x5a-shutdown.log; do : > "$dir/$f"; done
+runner=$dir/x5a-runner.sh
+{
+  echo '#!/bin/bash'
+  echo '# Made by scripts/x5a-replace-probe.'
+  printf 'cd %q\n' "$ws"
+  printf 'b=%q\n' "$oracle"
+  printf 's=(--max_idle_secs=60 %q)\n' "--output_user_root=$dir/out"
+  printf 'c=(%q --internal_starlark_utf_8_byte_strings=false)\n' \
+    "--repository_cache=$HOME/.cache/blaze/repo-cache"
+  printf 'd=%q\n' "$dir"
+  echo '"$b" "${s[@]}" query "${c[@]}" //x5a:all > "$d/x5a.stdout" 2> "$d/x5a.stderr"; echo $? > "$d/x5a.rc"'
+  echo '"$b" "${s[@]}" shutdown > "$d/x5a-shutdown.log" 2>&1'
+} > "$runner"
+systemd-run --user --collect --wait -q -p MemoryMax=12G -p MemorySwapMax=0 \
+  --setenv=HOME="$HOME" --setenv=PATH="$PATH" --working-directory="$ws" \
+  bash "$runner"
+record=$dir/x5a-record.txt
+{
+  echo "== x5a-replace-probe, oracle $(basename "$oracle")"
+  echo "== query rc=$(cat "$dir/x5a.rc" 2>/dev/null)"
+  echo "== stderr"; cat "$dir/x5a.stderr" 2>/dev/null
+  echo "== stdout"; cat "$dir/x5a.stdout" 2>/dev/null
+  echo "== x5a/BUILD"; cat "$pkg/BUILD"
+  echo "== x5a/cases.bzl"; cat "$pkg/cases.bzl"
+} > "$record.tmp"
+[ -s "$record.tmp" ] && mv "$record.tmp" "$record"
+cat "$record"
+echo "== shutdown: $(cat "$dir/x5a-shutdown.log" 2>/dev/null | tr '\n' ' ')"
+sha256sum "$record"

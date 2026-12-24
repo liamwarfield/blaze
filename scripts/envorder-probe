@@ -1,0 +1,115 @@
+#!/bin/bash
+# Usage: scripts/envorder-probe run
+#        scripts/envorder-probe help
+#
+# Oracle side only. Records the order of the environment a local action's process receives from
+# Bazel 9.3.2, with the server's own environment fixed and known (the env-order plan of the patch
+# owner (debugger-fix), envorder/envorder-plan.md).
+# The package envorder/ holds one Starlark rule whose action runs /usr/bin/cp with the arguments
+# /proc/self/environ and its output, with use_default_shell_env = True, so the output file holds
+# the process's environment block byte for byte (NUL-separated) in the order it received it.
+# The build passes twenty --action_env NAME=value entries, in a fixed shuffled order.
+#
+# Workspace and output root, shared with scripts/x5a-replace-probe and reused across runs:
+#   ~/.cache/blaze/work/debugger-fix/probe/ws   (this tool writes only the package envorder/)
+#   ~/.cache/blaze/work/debugger-fix/probe/out  (--output_user_root)
+# Every client command runs under `env -i` with five fixed variables (HOME, PATH=/usr/bin:/bin,
+# LANG=C.UTF-8, EO_SERVER_ONE=1, EO_SERVER_TWO=2), so the server starts with that environment
+# plus what the client adds. Commands, in one systemd-run --user job (MemoryMax=12G,
+# MemorySwapMax=0): `build --spawn_strategy=standalone --jobs=4 //envorder:env`, `info
+# server_pid` (then /proc/<pid>/environ is copied while the server runs), `aquery
+# --output=jsonproto` with the same options, `info bazel-bin`, then `shutdown`. Startup option
+# --max_idle_secs=60; the shared repository cache. Refuses to run while a root-* user unit is
+# active or while another server of this output root runs.
+# Writes ~/.cache/blaze/work/debugger-fix/probe/envorder-record.txt (exit codes, the build's
+# stderr, the server environment and the action environment one entry per line with their
+# counts, the aquery output, the BUILD and .bzl texts) and prints its sha256. The record holds
+# home-directory paths; it stays under ~/.cache/blaze/work/debugger-fix/.
+set -euo pipefail
+case "${1:-help}" in
+  help|-h|--help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  run) ;;
+  *) echo "envorder-probe: unknown command $1; see help" >&2; exit 2 ;;
+esac
+oracle=$HOME/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64
+active=$(systemctl --user list-units --state=active --plain --no-legend 'root-*' | awk '{print $1}')
+if [ -n "$active" ]; then echo "root unit(s) active: $active; try again later" >&2; exit 2; fi
+dir=$HOME/.cache/blaze/work/debugger-fix/probe
+ws=$dir/ws
+pkg=$ws/envorder
+mkdir -p "$pkg" "$dir/out"
+if pgrep -u "$(id -u)" -f -- "--output_user_root=$dir/out" > /dev/null; then
+  echo "a server of $dir/out is still running; shut it down first" >&2; exit 2
+fi
+: > "$ws/MODULE.bazel"
+: > "$ws/.bazelrc"
+cat > "$pkg/defs.bzl" <<'EOF'
+def _impl(ctx):
+    out = ctx.actions.declare_file(ctx.label.name + ".environ")
+    ctx.actions.run(
+        outputs = [out],
+        executable = "/usr/bin/cp",
+        arguments = ["/proc/self/environ", out.path],
+        use_default_shell_env = True,
+        mnemonic = "EnvDump",
+    )
+    return [DefaultInfo(files = depset([out]))]
+
+env_dump = rule(implementation = _impl)
+EOF
+cat > "$pkg/BUILD" <<'EOF'
+load(":defs.bzl", "env_dump")
+
+env_dump(name = "env")
+EOF
+names=(KILO ECHO TANGO ALPHA ROMEO GOLF NOVEMBER CHARLIE SIERRA HOTEL
+  BRAVO PAPA JULIET QUEBEC DELTA MIKE FOXTROT OSCAR LIMA INDIA)
+for f in eo.build.stdout eo.build.stderr eo.build.rc eo.server_pid eo.server.environ eo.aquery.json \
+  eo.aquery.stderr eo.aquery.rc eo.action.environ envorder-shutdown.log; do : > "$dir/$f"; done
+runner=$dir/envorder-runner.sh
+{
+  echo '#!/bin/bash'
+  echo '# Made by scripts/envorder-probe.'
+  printf 'cd %q\n' "$ws"
+  printf 'e=(env -i %q PATH=/usr/bin:/bin LANG=C.UTF-8 EO_SERVER_ONE=1 EO_SERVER_TWO=2)\n' "HOME=$HOME"
+  printf 'b=%q\n' "$oracle"
+  printf 's=(--max_idle_secs=60 %q)\n' "--output_user_root=$dir/out"
+  printf 'c=(--spawn_strategy=standalone --jobs=4 %q' "--repository_cache=$HOME/.cache/blaze/repo-cache"
+  i=0
+  for n in "${names[@]}"; do i=$((i + 1)); printf ' --action_env=%s=v%d' "$n" "$i"; done
+  echo ')'
+  printf 'd=%q\n' "$dir"
+  echo '"${e[@]}" "$b" "${s[@]}" build "${c[@]}" //envorder:env > "$d/eo.build.stdout" 2> "$d/eo.build.stderr"; echo $? > "$d/eo.build.rc"'
+  echo 'pid=$("${e[@]}" "$b" "${s[@]}" info server_pid 2> /dev/null)'
+  echo 'echo "$pid" > "$d/eo.server_pid"'
+  echo '[ -n "$pid" ] && cp "/proc/$pid/environ" "$d/eo.server.environ"'
+  echo '"${e[@]}" "$b" "${s[@]}" aquery "${c[@]}" --output=jsonproto //envorder:env > "$d/eo.aquery.json" 2> "$d/eo.aquery.stderr"; echo $? > "$d/eo.aquery.rc"'
+  echo 'bin=$("${e[@]}" "$b" "${s[@]}" info "${c[@]}" bazel-bin 2> /dev/null)'
+  echo '[ -n "$bin" ] && cp "$bin/envorder/env.environ" "$d/eo.action.environ"'
+  echo '"${e[@]}" "$b" "${s[@]}" shutdown > "$d/envorder-shutdown.log" 2>&1'
+} > "$runner"
+systemd-run --user --collect --wait -q -p MemoryMax=12G -p MemorySwapMax=0 \
+  --setenv=HOME="$HOME" --setenv=PATH="$PATH" --working-directory="$ws" \
+  bash "$runner"
+nul_lines() { if [ -f "$1" ]; then tr '\0' '\n' < "$1"; fi; }
+record=$dir/envorder-record.txt
+{
+  echo "== envorder-probe, oracle $(basename "$oracle")"
+  echo "== build rc=$(cat "$dir/eo.build.rc" 2>/dev/null)"
+  echo "== build stderr"; cat "$dir/eo.build.stderr" 2>/dev/null
+  echo "== server pid $(cat "$dir/eo.server_pid" 2>/dev/null)"
+  echo "== server environ ($(nul_lines "$dir/eo.server.environ" | grep -c . || true) entries, in /proc order)"
+  nul_lines "$dir/eo.server.environ"
+  echo "== action environ ($(nul_lines "$dir/eo.action.environ" | grep -c . || true) entries, in block order)"
+  nul_lines "$dir/eo.action.environ"
+  echo "== aquery rc=$(cat "$dir/eo.aquery.rc" 2>/dev/null)"
+  echo "== aquery stderr"; cat "$dir/eo.aquery.stderr" 2>/dev/null
+  echo "== aquery jsonproto"; cat "$dir/eo.aquery.json" 2>/dev/null
+  echo "== --action_env order on the command line: ${names[*]}"
+  echo "== envorder/BUILD"; cat "$pkg/BUILD"
+  echo "== envorder/defs.bzl"; cat "$pkg/defs.bzl"
+} > "$record.tmp"
+[ -s "$record.tmp" ] && mv "$record.tmp" "$record"
+sed -n '/^== server pid/,/^== aquery rc/p' "$record"
+echo "== build rc=$(cat "$dir/eo.build.rc" 2>/dev/null), shutdown: $(tr '\n' ' ' < "$dir/envorder-shutdown.log" 2>/dev/null)"
+sha256sum "$record"
