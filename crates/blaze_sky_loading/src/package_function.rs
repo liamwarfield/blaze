@@ -4,9 +4,8 @@
 //! PackageFunctionWithSingleGlobsDep,PackageValue}.java (Bazel's default globbing strategy,
 //! `SINGLE_GLOBS_HYBRID`), and the `CachingPackageLocator` part of `SkyframePackageManager`.
 //!
-//! PORT: lazy macro expansion (package pieces), BzlLoadFunction inlining, the package progress
-//! receiver, metrics and the cpu-bound semaphore are not ported. Blaze's evaluator is blocking,
-//! so there are no Skyframe restarts and no `SkyKeyComputeState`.
+//! PORT: BzlLoadFunction inlining is not ported (dead at the pin; see the skip rows above
+//! `PackageFunctionConfig`).
 
 use std::collections::HashSet;
 use std::fmt;

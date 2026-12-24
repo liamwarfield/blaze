@@ -42,6 +42,12 @@ pub fn runtime() -> &'static Runtime {
 // Java: com/google/devtools/build/lib/remote/util/Utils.java:108 Utils.getFromFuture
 pub fn get_from_future<T>(f: impl Future<Output = io::Result<T>>) -> io::Result<T> {
     match block_on_interruptibly(f) {
+        // throwIfUnchecked(e.getCause()): an unchecked exception leaves as it is, which ends
+        // Bazel as a crash; the port crashes with its toString().
+        Some(Err(e)) => match errors::unchecked_exception_to_string(&e) {
+            Some(unchecked) => panic!("{unchecked}"),
+            None => Err(e),
+        },
         Some(result) => result,
         // catch (InterruptedException e): `f.cancel(true)` (the future was dropped) and the
         // exception rethrown.
@@ -200,5 +206,28 @@ mod tests {
         let e = helper.join().unwrap().unwrap_err();
         assert!(errors::is_interrupted(&e));
         assert!(!thread_interrupt::is_current_interrupted());
+    }
+
+    /// Not in the Java tests: an unchecked exception a future fails with leaves
+    /// `getFromFuture` as it is (Utils.java:117), a crash with its `toString()`; an
+    /// `IOException` comes back as the error.
+    #[test]
+    fn blaze_only_unchecked_cause_leaves_get_from_future_as_a_crash() {
+        let payload = std::panic::catch_unwind(|| {
+            get_from_future(async {
+                Err::<(), _>(
+                    crate::authandtls::google_json::runtime_exception_without_message(
+                        "java.util.concurrent.RejectedExecutionException",
+                    ),
+                )
+            })
+        })
+        .expect_err("an unchecked exception is a crash");
+        assert_eq!(
+            payload.downcast_ref::<String>().map(String::as_str),
+            Some("java.util.concurrent.RejectedExecutionException")
+        );
+        let e = get_from_future(async { Err::<(), _>(errors::io_exception("x")) }).unwrap_err();
+        assert_eq!(errors::java_to_string(&e), "java.io.IOException: x");
     }
 }

@@ -156,9 +156,8 @@ fn a_builtin_module_resolves_from_its_local_path_without_a_registry() {
     );
 
     let no_registry = format!("--registry=file://{}/no_registry", scratch.root.display());
-    // PORT: the command's executor derives the default repository cache only for the client's
-    // default output base (SkyframeExecutor::create_with_output_user_root); the harness passes
-    // one as well.
+    // The test keeps its repository cache under its scratch root; the default one would be
+    // `<output_user_root>/cache/repos/v1` (BazelRepositoryModule.java:322-330).
     let repository_cache = format!("--repository_cache={}/repo_cache", scratch.root.display());
     // @bazel_tools comes from the install base unless overridden (RepoDefinitionFunction.java:102);
     // Java's harness overrides it with the mock tools (BuildIntegrationTestCase.java:679).

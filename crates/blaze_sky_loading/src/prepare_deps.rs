@@ -35,6 +35,7 @@ use crate::directories::LoadingDirectories;
 use crate::ignored_subdirectories::{IgnoredSubdirectories, IgnoredSubdirectoriesKey};
 use crate::io::IOException;
 use crate::package_function::PackageKey;
+use crate::pattern_expanding_error::ParsingFailedEvent;
 use crate::pkgcache::PathPackageLocator;
 use crate::recursive_pkg::{
     PackageErrorMessageKey, PackageErrorMessageValue, ProcessPackageDirectory,
@@ -1166,17 +1167,6 @@ impl PrepareDepsOfPatternsValue {
     }
 }
 
-/// Java `ParsingFailedEvent(originalPattern, message)`, posted for a universe pattern that
-/// cannot be parsed.
-// Java: com/google/devtools/build/lib/pkgcache/ParsingFailedEvent.java:25 ParsingFailedEvent
-#[derive(Debug, Clone)]
-pub struct ParsingFailedEvent {
-    pub pattern: String,
-    pub message: String,
-}
-
-impl blaze_events::Postable for ParsingFailedEvent {}
-
 /// The PREPARE_DEPS_OF_PATTERN keys of a universe key; the patterns that cannot be parsed are
 /// reported.
 // Java: com/google/devtools/build/lib/skyframe/PrepareDepsOfPatternsFunction.java:46 PrepareDepsOfPatternsFunction.getSkyKeys
@@ -1199,10 +1189,10 @@ pub fn get_sky_keys(
         // We post an event here rather than in handleTargetParsingException because the
         // TargetPatternFunction already posts an event unless the pattern cannot be parsed, in
         // which case the caller (i.e., us) needs to post an event.
-        event_handler.post(Arc::new(ParsingFailedEvent {
-            pattern: sky_key_exception.original_pattern.clone(),
-            message: e.get_message().to_owned(),
-        }));
+        event_handler.post(Arc::new(ParsingFailedEvent::new(
+            sky_key_exception.original_pattern.clone(),
+            e.get_message(),
+        )));
         handle_target_parsing_exception(event_handler, &sky_key_exception.original_pattern, e);
     }
     sky_keys_and_exceptions.values

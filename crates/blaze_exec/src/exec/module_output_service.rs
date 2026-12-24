@@ -70,6 +70,31 @@ impl OutputServiceFileStatus {
     }
 }
 
+/// The failure of a module output service's `startBuild` or `finalizeBuild`: the
+/// `AbruptExitException` it throws, or an `InterruptedException` (both in the `throws` clauses
+/// at OutputService.java:153 and :164).
+///
+/// PORT: those clauses also name `BuildFailedException`, which is left out: no implementer at
+/// the pin throws it. BazelOutputService declares `AbruptExitException, InterruptedException`
+/// (BazelOutputService.java:205, :370); LocalOutputService and RemoteOutputService declare
+/// `AbruptExitException` on `startBuild` (LocalOutputService.java:61, RemoteOutputService.java:127)
+/// and nothing on `finalizeBuild` (LocalOutputService.java:89, RemoteOutputService.java:158).
+// Java: com/google/devtools/build/lib/vfs/OutputService.java:151 OutputService.startBuild
+// Java: com/google/devtools/build/lib/vfs/OutputService.java:163 OutputService.finalizeBuild
+#[derive(Debug, Clone, PartialEq)]
+pub enum AbruptExitOrInterrupted {
+    /// `AbruptExitException`.
+    Abrupt(AbruptExitException),
+    /// `InterruptedException`.
+    Interrupted,
+}
+
+impl From<AbruptExitException> for AbruptExitOrInterrupted {
+    fn from(e: AbruptExitException) -> Self {
+        AbruptExitOrInterrupted::Abrupt(e)
+    }
+}
+
 /// The `OutputService` operations of a module's output service that Bazel calls outside the
 /// remote module (see the module documentation). The symlink-tree operations are the
 /// supertrait's, so the service is also the one `SymlinkTreeStrategy` gets.
@@ -87,11 +112,11 @@ pub trait ModuleOutputService: OutputService + Send + Sync {
         build_id: &str,
         workspace_name: &str,
         finalize_actions: bool,
-    ) -> Result<ModifiedFileSet, AbruptExitException>;
+    ) -> Result<ModifiedFileSet, AbruptExitOrInterrupted>;
 
     /// `finalizeBuild(buildSuccessful)`.
     // Java: com/google/devtools/build/lib/vfs/OutputService.java:164 OutputService.finalizeBuild
-    fn finalize_build(&self, build_successful: bool) -> Result<(), AbruptExitException>;
+    fn finalize_build(&self, build_successful: bool) -> Result<(), AbruptExitOrInterrupted>;
 
     /// `clean()`.
     // Java: com/google/devtools/build/lib/vfs/OutputService.java:195 OutputService.clean

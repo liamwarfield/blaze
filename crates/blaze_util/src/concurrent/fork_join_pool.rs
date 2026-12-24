@@ -26,7 +26,11 @@
 //!   waits for work, not between forked tasks: an interrupt a forked task leaves on its thread is
 //!   seen by the next forked task on that worker (JDK 25.0.1 src.zip, ForkJoinTask.java:1650
 //!   `InterruptibleTask.exec`, ForkJoinPool.java:2098 `awaitWork`; the oracle's JDK is 25.0.2,
-//!   which ships no source).
+//!   which ships no source). Recorded on the oracle's JDK 25.0.2 with the pool
+//!   `NamedForkJoinPool.newNamedPool` builds: ~/.cache/blaze/work/i3/java-concurrent-record/
+//!   record-interrupt.txt (sha256 207a82d3…, scripts/java-concurrent-record), rows
+//!   `leftoverInterrupt namedForkJoinPool(2)` `submitted-by-task-1` (false), `forked-by-task-1`
+//!   (true) and `submitted-when-parked` (false).
 //! - A task given to `execute` that throws completes exceptionally and its throwable goes to the
 //!   thread's uncaught exception handler, called on the worker itself; the worker goes on and runs
 //!   the tasks left on its deque (JDK 25.0.1 src.zip, ForkJoinTask.java:1742-1763
@@ -46,9 +50,10 @@
 //!   the pool terminates once its workers have ended. It returns an empty list, and does nothing
 //!   on a terminated pool.
 //!
-//! Left out: `asyncMode` true (no caller passes it: `unreachable!`), `submit` / `invoke` / joins
-//! and results, the common pool (no caller forks from a thread outside every pool:
-//! `unreachable!`), `close`,
+//! Left out: `asyncMode` true (no caller passes it: `unreachable!`), `invoke`, the joins and
+//! results of a forked task, the timed `get` (`submit`, `invokeAll` and the untimed `get` are
+//! ported: [`ForkJoinPool::submit`], [`ForkJoinPool::invoke_all`], [`InterruptibleTask::get`]),
+//! the common pool (no caller forks from a thread outside every pool: `unreachable!`), `close`,
 //! `awaitQuiescence`, the statistics (`getStealCount`, ...), custom uncaught exception handlers,
 //! `getParallelism` and the other accessors, saturation and minimum-runnable settings.
 //!

@@ -17,7 +17,6 @@ use blaze_actions::actions::action_lookup::ActionLookupKeyRef;
 use blaze_analysis::configured_target::ConfiguredTarget;
 use blaze_analysis::providers::file_provider::FileProvider;
 use blaze_analysis::providers::output_group_info::ValidationMode;
-use blaze_bep::events::buildtool_events::BuildInterruptedEvent;
 use blaze_build_config::build_configuration_value::BuildConfigurationValue;
 use blaze_build_config::top_level::create_build_options;
 use blaze_buildtool::buildtool::action_execution_inactivity_watchdog::ActionExecutionInactivityWatchdog;
@@ -746,6 +745,7 @@ fn run_build_with_bep(
         remote.set_merged_analysis_and_execution(merged_analysis_and_execution);
         if let Some(execution) = skyframe_executor.get_execution() {
             remote.set_was_rewound(execution.prepared.executor.clone());
+            remote.register_remote_execution_service(env.get_event_bus());
         }
         remote.set_rewinding_action_graph(skyframe_executor.get_walkable_graph());
     }
@@ -955,6 +955,12 @@ fn run_build_with_bep(
         spawn_log: &spawn_log,
         cache_file_digests_initialized: Cell::new(false),
     };
+    // `env` and `result` of BuildTool.processRequest, as its `catch (InterruptedException e)`
+    // block reads them.
+    let interruption_environment = CommandInterruptionEnvironment {
+        env: &*env,
+        build_result: &execution_phase.build_result,
+    };
     let build_tool = BuildTool::new(
         &skyframe_executor,
         reporter.clone(),
@@ -963,6 +969,7 @@ fn run_build_with_bep(
         env.tracks_state_for_incrementality(),
     )
     .with_execution_phase(&execution_phase)
+    .with_command_environment(&interruption_environment)
     // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:409 AnalysisPhaseRunner.runAnalysisPhase
     .with_quiescing_executors(env.get_quiescing_executors());
     // BuildTool.dumpSkyframeStateAfterBuild (--experimental_aquery_dump_after_build_format).
@@ -1052,26 +1059,6 @@ fn run_build_with_bep(
     // (BuildTool.buildTargets); RunCommand reads that parser after the build.
     // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:352 BuildTool.buildTargets
     let updated_options = project_options_applier.take_updated_options();
-    // BuildTool.processRequest, `catch (InterruptedException e)`:
-    // `env.getEventBus().post(new BuildInterruptedEvent())`.
-    // PORT: blaze_sky_top's BuildTool cannot name the event (blaze_bep declares it); the exit
-    // code of an interrupted build is the only one it returns with the category Interrupted.
-    // AggregatingTestListener.buildInterrupted is called directly (blaze_buildtool does not see
-    // the event's type either).
-    // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:957 BuildTool.processRequest
-    if detailed_exit_code
-        .get_failure_detail()
-        .is_some_and(|f| matches!(f.category, Some(Category::Interrupted(_))))
-    {
-        blaze_events::EventBus::post(&**env.get_event_bus(), Arc::new(BuildInterruptedEvent));
-        if let Some(test_support) = &test_support {
-            test_support.listener().build_interrupted();
-        }
-        // RemoteExecutionService.onBuildInterrupted (an event-bus subscriber).
-        if let Some(remote) = remote {
-            remote.build_interrupted();
-        }
-    }
 
     // BuildTool.stopRequest.
     // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:1155 BuildTool.stopRequest
@@ -1420,14 +1407,19 @@ pub(crate) fn module_execution_hooks(
 ///
 /// With a build event stream, the `BuildCompleteEvent` then reaches its BEP subscribers and the
 /// `BuildToolLogs` event is posted ([`BepCommandSupport::build_complete`]).
+///
+/// `build_result` is the `result` of `BuildTool.processRequest`
+/// (`new BuildResult(request.getStartTime())`, the command's start time), the one its
+/// `catch (InterruptedException e)` block may have marked as a catastrophe.
 // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:1155 BuildTool.stopRequest
 pub(crate) fn stop_request_without_execution(
     env: &CommandEnvironment,
+    build_result: &RefCell<BuildResult>,
     detailed_exit_code: &blaze_query_engine::DetailedExitCode,
     collector: &ExecutionEventCollector,
 ) {
     let reporter = reporter(env);
-    let mut result = BuildResult::new(env.get_command_start_time());
+    let mut result = build_result.borrow_mut();
     // The stop time has to be captured before we send the BuildCompleteEvent.
     result.set_stop_time(JavaClock.current_time_millis());
     // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:1174 BuildTool.stopRequest
@@ -1464,6 +1456,73 @@ fn to_util_detailed_exit_code(code: &DetailedExitCode) -> blaze_util::DetailedEx
         // The same type (crate::exit_code re-exports blaze_util's): the ExitCode is kept, an
         // unregistered one (PARSING_FAILURE) included.
         Some(_) => code.clone(),
+    }
+}
+
+/// The runtime's `DetailedExitCode` as the query engine's (what `BuildTool` returns). The
+/// stored `ExitCode` is kept, an unregistered one included; the reverse of
+/// `crate::commands::query::to_runtime_detailed_exit_code`.
+fn to_query_engine_detailed_exit_code(
+    code: &DetailedExitCode,
+) -> blaze_query_engine::DetailedExitCode {
+    match code.get_failure_detail() {
+        None if code.is_success() => blaze_query_engine::DetailedExitCode::success(),
+        None => panic!(
+            "IllegalStateException: exit code {} without FailureDetail",
+            code.get_exit_code().get_numeric_exit_code()
+        ),
+        Some(failure_detail) => blaze_query_engine::DetailedExitCode::of_code(
+            code.get_exit_code(),
+            failure_detail.clone(),
+        ),
+    }
+}
+
+/// What the `catch (InterruptedException e)` block of `BuildTool.processRequest` reads from the
+/// command that constructed the `BuildTool`: `env` (its runtime's crash exit code, a module's
+/// pending exception, the event bus) and `result`, the request's `BuildResult`. One for each
+/// command that constructs a `BuildTool`: build, test and run here, cquery and aquery through
+/// `PostAnalysisCommandEnvironment` (blaze_cquery).
+// Java: com/google/devtools/build/lib/buildtool/BuildTool.java:892 BuildTool.processRequest
+pub(crate) struct CommandInterruptionEnvironment<'a> {
+    pub(crate) env: &'a CommandEnvironment,
+    pub(crate) build_result: &'a RefCell<BuildResult>,
+}
+
+impl blaze_sky_top::build_tool::CommandEnvironmentForInterruption
+    for CommandInterruptionEnvironment<'_>
+{
+    /// `env.getRuntime().getCrashExitCode()`.
+    // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:713 BlazeRuntime.getCrashExitCode
+    fn get_crash_exit_code(&self) -> Option<blaze_query_engine::DetailedExitCode> {
+        self.env
+            .get_runtime()
+            .get_crash_exit_code()
+            .map(|code| to_query_engine_detailed_exit_code(&code))
+    }
+
+    /// `env.getPendingException()`: its message (the FailureDetail's message, which
+    /// AbruptExitException's constructors pass to `super`) and its detailed exit code.
+    // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:823 CommandEnvironment.getPendingException
+    fn get_pending_exception(&self) -> Option<blaze_sky_top::build_tool::PendingException> {
+        self.env
+            .get_pending_exception()
+            .map(|e| blaze_sky_top::build_tool::PendingException {
+                message: e.get_message().to_owned(),
+                detailed_exit_code: to_query_engine_detailed_exit_code(e.get_detailed_exit_code()),
+            })
+    }
+
+    /// `env.getEventBus()`.
+    // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:511 CommandEnvironment.getEventBus
+    fn get_event_bus(&self) -> Arc<dyn blaze_events::EventBus> {
+        self.env.get_event_bus().clone()
+    }
+
+    /// `result.setCatastrophe()`.
+    // Java: com/google/devtools/build/lib/buildtool/BuildResult.java:132 BuildResult.setCatastrophe
+    fn set_catastrophe(&self) {
+        self.build_result.borrow_mut().set_catastrophe();
     }
 }
 
@@ -2510,6 +2569,11 @@ impl ExecutionPhase for RuntimeExecutionPhase {
         // The loading and analysis BEP events are posted by BuildTool's hooks
         // (blaze_sky_top BuildEventHooks, crate::commands::bep).
 
+        // prepare(packageRoots), called first in executeBuild (:380): markPhase(PREPARE) at
+        // :617, then the symlink forest.
+        blaze_util::profiler::Profiler::instance()
+            .mark_phase(blaze_util::profiler::ProfilePhase::PREPARE);
+
         // Without merged analysis and execution, ExecutionTool.executeBuild plants the symlink
         // forest of the exec root ("plantSymlinkForest"); Skymeld planted it incrementally
         // (prepare_incremental_package_roots).
@@ -2558,7 +2622,7 @@ impl ExecutionPhase for RuntimeExecutionPhase {
                 },
                 /* merged= */ false,
             )
-            .map_err(abrupt_exit_build_tool_error)?;
+            .map_err(abrupt_exit_or_interrupted_build_tool_error)?;
         set_salt_and_delete_actions_if_changed(skyframe_executor);
         // RemoteModule.executorInit's RemoteLeaseExtension, now that the evaluator and the action
         // cache exist.
@@ -2809,6 +2873,10 @@ impl ExecutionPhase for RuntimeExecutionPhase {
         // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:372 ExecutionTool.executeBuild
         // (skyframeExecutor.drainChangedFiles() at :452, after the listeners)
         skyframe_executor.drain_changed_files();
+        // markPhase(EXECUTE) at :458, after configureResourceManager (here in
+        // prepare_for_execution_phase) and before builder.buildArtifacts.
+        blaze_util::profiler::Profiler::instance()
+            .mark_phase(blaze_util::profiler::ProfilePhase::EXECUTE);
 
         // new ExecutionProgressReceiver(countTestActions(exclusiveTests), eventBus): the exclusive
         // tests are `analysisResult.getExclusiveTests()` and `getExclusiveIfLocalTests()` without
@@ -3101,7 +3169,7 @@ impl ExecutionPhase for RuntimeExecutionPhase {
         state
             .prepared
             .finalize_build(&state.config, is_build_successful)
-            .map_err(abrupt_exit_build_tool_error)?;
+            .map_err(abrupt_exit_or_interrupted_build_tool_error)?;
 
         if let Some(execution_error) = execution_error {
             return Err(execution_error);
@@ -3327,7 +3395,7 @@ impl ExecutionPhase for RuntimeExecutionPhase {
         state
             .prepared
             .finalize_build(&state.config, is_build_successful)
-            .map_err(abrupt_exit_build_tool_error)
+            .map_err(abrupt_exit_or_interrupted_build_tool_error)
     }
 }
 
@@ -3436,7 +3504,7 @@ impl blaze_sky_top::skyframe_build_view::SkymeldExecutionHooks for RuntimeExecut
                     },
                     /* merged= */ true,
                 )
-                .map_err(abrupt_exit_build_tool_error)?;
+                .map_err(abrupt_exit_or_interrupted_build_tool_error)?;
         }
         set_salt_and_delete_actions_if_changed(skyframe_executor);
         // RemoteModule.executorInit's RemoteLeaseExtension (see execute_build).
@@ -4133,6 +4201,32 @@ mod tests {
 
     use super::*;
 
+    /// Not a Java test. The crash exit code and the pending exception's code reach
+    /// `BuildTool` (the query engine's type) with the exit code the runtime stored, and its
+    /// FailureDetail; success stays success. Not oracle-checked: a conversion between two Blaze
+    /// types of one Java class.
+    #[test]
+    fn blaze_only_runtime_exit_code_reaches_build_tool_unchanged() {
+        let failure_detail = FailureDetail {
+            message: "crashed".to_owned(),
+            category: Some(Category::Crash(failure_details::Crash {
+                code: failure_details::crash::Code::CrashUnknown as i32,
+                ..Default::default()
+            })),
+        };
+        let stored = DetailedExitCode::of_exit_code(
+            crate::exit_code::ExitCode::BLAZE_INTERNAL_ERROR,
+            failure_detail.clone(),
+        );
+        let converted = to_query_engine_detailed_exit_code(&stored);
+        assert_eq!(
+            converted.get_exit_code(),
+            stored.get_exit_code().get_numeric_exit_code()
+        );
+        assert_eq!(converted.get_failure_detail(), Some(&failure_detail));
+        assert!(to_query_engine_detailed_exit_code(&DetailedExitCode::success()).is_success());
+    }
+
     /// `process_execution_errors` of an evaluation without cycles.
     fn process_execution_errors_without_cycles(
         result: &blaze_skyframe::EvaluationResult,
@@ -4364,6 +4458,25 @@ fn abrupt_exit_build_tool_error(
         Some(code) => blaze_query_engine::DetailedExitCode::of_exit_code(code, e.failure_detail),
         None => blaze_query_engine::DetailedExitCode::of(e.failure_detail),
     })
+}
+
+/// The failure of the execution tool's `prepareForExecution` or of the output service's
+/// `finalizeBuild` as the build's error. An `AbruptExitException` keeps its `DetailedExitCode`
+/// ([`abrupt_exit_build_tool_error`]). An `InterruptedException` (both methods declare it,
+/// ExecutionTool.java:261-265 and :534-539) leaves `buildTargets` and is caught by
+/// `processRequest`'s `catch (InterruptedException e)` (BuildTool.java:943), which is the
+/// `BuildToolError::Interrupted` arm of blaze_sky_top's `process_request`.
+fn abrupt_exit_or_interrupted_build_tool_error(
+    e: blaze_exec::exec::module_output_service::AbruptExitOrInterrupted,
+) -> BuildToolError {
+    match e {
+        blaze_exec::exec::module_output_service::AbruptExitOrInterrupted::Abrupt(e) => {
+            abrupt_exit_build_tool_error(e)
+        }
+        blaze_exec::exec::module_output_service::AbruptExitOrInterrupted::Interrupted => {
+            BuildToolError::Interrupted
+        }
+    }
 }
 
 fn execution_tool_error(message: &str) -> BuildToolError {

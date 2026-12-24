@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use blaze_actions::skyframe::actiongraph::v2::action_graph_dump::{
     ActionGraphDump, ActionGraphDumpError, AqueryActionFilter as AqueryActionFilterTrait,
-    DumpedTarget,
+    DumpedRuleTarget, DumpedTarget,
 };
 use blaze_analysis::configured_target::ConfiguredTarget;
 use blaze_protos::failure_details::{ActionQuery, FailureDetail, action_query, failure_detail};
@@ -138,13 +138,19 @@ impl AqueryProcessor {
                 aquery_options.include_file_write_contents,
                 aquery_output_handler.as_output_handler(),
             ));
-            dump_action_graph(
+            let dumped = dump_action_graph(
                 skyframe_executor,
                 &aquery_output_handler,
                 &action_graph_dump,
-            )?;
+            );
             drop(action_graph_dump);
-            aquery_output_handler.close()?;
+            // try (AqueryOutputHandler aqueryOutputHandler = ...): the handler is closed whether
+            // the dump ended normally or threw, before the outer try's catch clauses report the
+            // error (:113-128). The dump's exception wins; close's is then suppressed into it.
+            // Java: com/google/devtools/build/lib/buildtool/AqueryProcessor.java:88 AqueryProcessor.dumpActionGraphFromSkyframe
+            let closed = aquery_output_handler.close();
+            dumped?;
+            closed?;
             Ok(())
         })();
         let flushed = output.lock().flush();
@@ -156,8 +162,12 @@ impl AqueryProcessor {
                     .handle(&blaze_events::Event::error(message.clone()));
                 get_failure_result(&message, action_query::Code::CommandLineExpansionFailure)
             }
-            Err(ActionGraphDumpError::TemplateExpansion(m)) => {
-                let message = format!("Error while expanding template: {m}");
+            // catch (TemplateExpansionException e) at AqueryProcessor.java:117-120: the message is
+            // `e.getMessage()`, the user-visible message `dumpSingleAction` gives the exception for
+            // a substitution's EvalException at ActionGraphDump.java:290 ("Failed to expand
+            // template", the error's Display), not the cause's text.
+            Err(e @ ActionGraphDumpError::TemplateExpansion(_)) => {
+                let message = format!("Error while expanding template: {e}");
                 self.reporter
                     .handle(&blaze_events::Event::error(message.clone()));
                 get_failure_result(&message, action_query::Code::TemplateExpansionFailure)
@@ -821,18 +831,31 @@ fn dump_skyframe_state(
     Ok(())
 }
 
-/// The target `ActionGraphDump.dumpSingleAction` records for a configured target: its actual
-/// target (aliases dereferenced), which must be a rule.
-// Java: com/google/devtools/build/lib/skyframe/actiongraph/v2/ActionGraphDump.java:143 ActionGraphDump.dumpSingleAction
+/// The configured target `dumpAspect` and `dumpConfiguredTarget` pass on: its `getLabel()`
+/// (their filter, ActionGraphDump.java:311, :325) and its actual target (aliases dereferenced,
+/// :164) when that is a rule. Nothing is checked here: `dumpSingleAction` checks the actual
+/// target only for an action that passed the filters (:166), so an aspect over a file or
+/// package-group base, whose `AspectValue` has no actions (AspectFunction.java:332-340), dumps
+/// nothing.
+// Java: com/google/devtools/build/lib/skyframe/actiongraph/v2/ActionGraphDump.java:310 ActionGraphDump.dumpAspect
 fn dumped_target(configured_target: &ConfiguredTarget) -> DumpedTarget {
-    let actual = configured_target.get_actual();
-    let ConfiguredTarget::Rule(rule_configured_target) = &actual else {
-        panic!("IllegalStateException: not a RuleConfiguredTarget");
-    };
     DumpedTarget {
+        label: configured_target.get_label().to_string(),
+        actual_rule: dumped_rule_target(&configured_target.get_actual()),
+    }
+}
+
+/// The target identifier of `dumpSingleAction` (ActionGraphDump.java:167-170) for an actual
+/// target that is a `RuleConfiguredTarget`; `None` for any other.
+// Java: com/google/devtools/build/lib/skyframe/actiongraph/v2/ActionGraphDump.java:164 ActionGraphDump.dumpSingleAction
+pub(crate) fn dumped_rule_target(actual: &ConfiguredTarget) -> Option<DumpedRuleTarget> {
+    let ConfiguredTarget::Rule(rule_configured_target) = actual else {
+        return None;
+    };
+    Some(DumpedRuleTarget {
         label: actual.get_label().to_string(),
         rule_class_string: Some(rule_configured_target.get_rule_class_string().to_owned()),
-    }
+    })
 }
 
 /// `BuildTool.dumpSkyframeStateAfterBuild` (the build command's
@@ -964,13 +987,20 @@ impl blaze_sky_top::build_tool::AqueryDumpAfterBuild for DumpSkyframeStateAfterB
                 /* include_file_write_contents= */ false,
                 aquery_output_handler.as_output_handler(),
             ));
-            dump_action_graph(
+            let dumped = dump_action_graph(
                 skyframe_executor,
                 &aquery_output_handler,
                 &action_graph_dump,
-            )?;
+            );
             drop(action_graph_dump);
-            aquery_output_handler.close()?;
+            // The handler is the last resource of the try-with-resources, so it is closed first,
+            // whether the dump ended normally or threw; then the print stream and the output
+            // stream (the flush below). The dump's exception wins; close's is then suppressed
+            // into it.
+            // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:814 BuildTool.dumpSkyframeStateAfterBuild
+            let closed = aquery_output_handler.close();
+            dumped?;
+            closed?;
             Ok(())
         })();
         let flushed = output.lock().flush();

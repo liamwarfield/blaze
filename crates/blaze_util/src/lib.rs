@@ -1,5 +1,6 @@
 //! Shared utilities for Blaze: porting macros and small ports of `lib/util`.
 
+pub mod bounded_cache;
 pub mod bug_report;
 pub mod build_arena;
 pub mod concurrent;

@@ -46,6 +46,54 @@ pub fn set_single_shot_fast_exit(enabled: bool) {
     SINGLE_SHOT_FAST_EXIT.store(enabled, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The JVM flag that sets the system property `BAZEL_TRACK_SOURCE_DIRECTORIES`.
+const TRACK_SOURCE_DIRECTORIES_FLAG: &str = "-DBAZEL_TRACK_SOURCE_DIRECTORIES";
+
+/// What the server's JVM does with its flags (the arguments of the server's command line
+/// before `-jar`) before `Bazel.main`, as far as the server can observe it. The `blaze` binary
+/// calls this once per server process, before the server starts:
+/// - `java.util.logging` reads its configuration ([`crate::server_log::configure_from_jvm_flags`]);
+/// - the system property `BAZEL_TRACK_SOURCE_DIRECTORIES`, which TrackSourceDirectoriesFlag
+///   reads once per process (TrackSourceDirectoriesFlag.java:28-33), takes its value from the
+///   flags ([`track_source_directories_property`]). Without a flag for it the property is
+///   unset and the flag keeps Bazel's default.
+///
+/// PORT: Blaze has no JVM; the `blaze` binary calls this where the JVM would start.
+pub fn configure_from_jvm_flags(jvm_flags: &[String]) {
+    use blaze_sky_exec::recursive_filesystem_traversal_function::TrackSourceDirectoriesFlag;
+    crate::server_log::configure_from_jvm_flags(jvm_flags);
+    if let Some(value) = track_source_directories_property(jvm_flags) {
+        // The JVM sets its system properties before any class reads them. Here a read of the
+        // flag before this call would already have fixed Bazel's default for the process;
+        // nothing reads it before the server starts, so a set that does not take is a bug.
+        let took = TrackSourceDirectoriesFlag::set_system_property(value);
+        assert!(
+            took,
+            "TrackSourceDirectoriesFlag was read before the server's JVM flags were applied"
+        );
+    }
+}
+
+/// The value the system property `BAZEL_TRACK_SOURCE_DIRECTORIES` gets from `jvm_flags`, or
+/// `None` without a flag for it: the text after `=` of the last flag for it, or "" for a bare
+/// `-DBAZEL_TRACK_SOURCE_DIRECTORIES` (which TrackSourceDirectoriesFlag maps to the default).
+///
+/// What the oracle shows (the F3 probe record, `~/.cache/blaze/work/server-5/probe-track/
+/// oracle-record.txt` sha256 1b0bef697016dda58231e6eecfe8519dcd4c5ea92709fa0cbbd16e15e093b53a,
+/// seven builds with `--host_jvm_args`): `=0` turns tracking off and `=1` leaves it on; of two
+/// flags the last one wins (`=1` then `=0` is off, `=0` then `=1` is on); the bare flag
+/// behaves as the default, alone and after `=0`.
+fn track_source_directories_property(jvm_flags: &[String]) -> Option<&str> {
+    jvm_flags.iter().rev().find_map(|flag| {
+        let rest = flag.strip_prefix(TRACK_SOURCE_DIRECTORIES_FLAG)?;
+        if rest.is_empty() {
+            Some("")
+        } else {
+            rest.strip_prefix('=')
+        }
+    })
+}
+
 /// The startup options classes of Blaze core.
 // Java: com/google/devtools/build/lib/runtime/BlazeCommandUtils.java:33 BlazeCommandUtils.DEFAULT_STARTUP_OPTIONS
 fn default_startup_options() -> Vec<OptionsClassRef> {
@@ -1834,6 +1882,30 @@ mod tests {
     // adds_idle_tasks_from_modules: ported in dispatcher_tests::blaze_runtime_idle_tasks.
 
     // adds_commands_from_modules: ported in dispatcher_tests::blaze_runtime_commands_from_modules.
+
+    /// Not a Java test. The value `configure_from_jvm_flags` gives the system property, for
+    /// the seven cases of the F3 probe record (see `track_source_directories_property`) and
+    /// for flags that only start with the property's name.
+    #[test]
+    fn blaze_only_track_source_directories_property_takes_the_last_flag() {
+        let property = |flags: &[&str]| -> Option<String> {
+            track_source_directories_property(&s(flags)).map(str::to_owned)
+        };
+        let zero = "-DBAZEL_TRACK_SOURCE_DIRECTORIES=0";
+        let one = "-DBAZEL_TRACK_SOURCE_DIRECTORIES=1";
+        let bare = "-DBAZEL_TRACK_SOURCE_DIRECTORIES";
+        let other = "-DBAZEL_TRACK_SOURCE_DIRECTORIESX=1";
+        assert_eq!(None, property(&[]));
+        assert_eq!(None, property(&["-Xmx1g", "-Dfoo=0"]));
+        assert_eq!(Some("0".to_owned()), property(&[zero]));
+        assert_eq!(Some("1".to_owned()), property(&[one]));
+        assert_eq!(Some("0".to_owned()), property(&[one, zero]));
+        assert_eq!(Some(String::new()), property(&[bare]));
+        assert_eq!(Some("1".to_owned()), property(&[zero, one]));
+        assert_eq!(Some(String::new()), property(&[zero, bare]));
+        assert_eq!(None, property(&[other]));
+        assert_eq!(Some("0".to_owned()), property(&[zero, other]));
+    }
 
     #[test]
     #[ignore = "needs BlazeService"]

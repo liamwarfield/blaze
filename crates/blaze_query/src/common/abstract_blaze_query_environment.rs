@@ -406,8 +406,7 @@ pub trait AbstractBlazeQueryEnvironment: QueryEnvironment<Target> {
     /// one only from `BlazeQueryEnvironment`); `None` for the other environments.
     fn get_result_graph(
         &self,
-    ) -> Option<std::rc::Rc<std::cell::RefCell<crate::query::blaze_query_environment::TargetDigraph>>>
-    {
+    ) -> Option<Arc<parking_lot::Mutex<crate::query::blaze_query_environment::TargetDigraph>>> {
         None
     }
 }

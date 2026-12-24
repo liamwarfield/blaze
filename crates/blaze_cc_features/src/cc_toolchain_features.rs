@@ -1,13 +1,13 @@
 //! Port of `com.google.devtools.build.lib.rules.cpp.CcToolchainFeatures`: access to the features
 //! supported by a specific toolchain, feature selection and flag/environment expansion.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use blaze_util::bounded_cache::BoundedCache;
 use blaze_vfs::PathFragment;
 use indexmap::{IndexMap, IndexSet};
-use parking_lot::Mutex;
 
 use crate::actions::{InputMetadataProvider, NOOP, PathMapper};
 use crate::artifact_category::ArtifactCategory;
@@ -1236,15 +1236,19 @@ pub struct CcToolchainFeatures {
 
     /// A cache of feature selection results, so we do not recalculate the feature selection for
     /// all actions.
-    // PORT: unbounded; Java's Caffeine cache has maximumSize(10000)
-    // (CcToolchainFeatures.java:1225). Not owed: a cached value is a pure function of its key, so
-    // eviction changes only memory and recomputation; callers see the configuration only through
-    // a new FeatureConfigurationForStarlark per call (identity equality), and nothing compares
-    // configurations outside the serialization interner. Keys are compared as sets, as
-    // ImmutableSet.equals does.
-    configuration_cache: Mutex<HashMap<BTreeSet<String>, Arc<FeatureConfiguration>>>,
+    // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainFeatures.java:1087 CcToolchainFeatures.configurationCache
+    // Keys are compared as sets, as ImmutableSet.equals does. Which entry leaves a full cache is
+    // BoundedCache's (see its PORT note).
+    configuration_cache: BoundedCache<BTreeSet<String>, Arc<FeatureConfiguration>>,
 
     cc_toolchain_path: PathFragment,
+}
+
+/// An empty feature configuration cache, holding at most 10000 configurations.
+// Java: com/google/devtools/build/lib/rules/cpp/CcToolchainFeatures.java:1222 CcToolchainFeatures.buildConfigurationCache
+fn build_configuration_cache() -> BoundedCache<BTreeSet<String>, Arc<FeatureConfiguration>> {
+    // maximumSize(10000), CcToolchainFeatures.java:1225.
+    BoundedCache::new(Some(10000))
 }
 
 impl CcToolchainFeatures {
@@ -1326,7 +1330,7 @@ impl CcToolchainFeatures {
             provides: IndexMap::new(),
             required_by: vec![Vec::new(); n],
             default_selectables,
-            configuration_cache: Mutex::new(HashMap::new()),
+            configuration_cache: build_configuration_cache(),
             cc_toolchain_path,
         };
 
@@ -1394,16 +1398,11 @@ impl CcToolchainFeatures {
         requested_selectables: &IndexSet<String>,
     ) -> Result<Arc<FeatureConfiguration>, CollidingProvidesException> {
         let key: BTreeSet<String> = requested_selectables.iter().cloned().collect();
-        if let Some(cached) = self.configuration_cache.lock().get(&key) {
-            return Ok(cached.clone());
-        }
-        let computed = Arc::new(self.compute_feature_configuration(requested_selectables)?);
-        Ok(self
-            .configuration_cache
-            .lock()
-            .entry(key)
-            .or_insert(computed)
-            .clone())
+        self.configuration_cache.try_get_or_insert_with(key, |_| {
+            Ok(Arc::new(
+                self.compute_feature_configuration(requested_selectables)?,
+            ))
+        })
     }
 
     /// Given `requested_selectables`, returns a FeatureConfiguration with all requested features

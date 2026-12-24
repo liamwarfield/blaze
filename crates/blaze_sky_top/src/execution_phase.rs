@@ -94,7 +94,7 @@ impl ExecutionState {
         drain_changed_files: &dyn Fn(),
         detect_modified_output_files: &dyn Fn(&blaze_vfs::ModifiedFileSet),
         merged: bool,
-    ) -> Result<(), blaze_exec::exec::spawn_strategy_registry::AbruptExitException> {
+    ) -> Result<(), blaze_exec::exec::module_output_service::AbruptExitOrInterrupted> {
         self.prepared.prepare_for_execution_phase(
             &self.config,
             reporter,

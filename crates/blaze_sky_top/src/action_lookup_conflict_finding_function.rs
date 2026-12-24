@@ -57,8 +57,10 @@ pub fn register_debug_print() {
             .0
             .entries()
             .map(|(action, exception)| {
-                // PORT: `WithAspectKeyInfo` (Skymeld's aspect conflicts) is not ported (see
-                // ActionConflictException); every exception is of the base class.
+                // Every exception here is of the base class: Java wraps one in
+                // `WithAspectKeyInfo` only when it rethrows it from ToplevelStarlarkAspectFunction
+                // (ToplevelStarlarkAspectFunction.java:170; blaze_sky_analysis
+                // `toplevel_starlark_aspect_function.rs`).
                 format!(
                     "{}=com.google.devtools.build.lib.actions.ActionConflictException: {}",
                     action.to_string_java(),

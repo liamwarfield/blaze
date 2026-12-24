@@ -41,8 +41,9 @@ type DebugPrintFn = Box<dyn Fn(&(dyn Any + Send + Sync)) -> String + Send + Sync
 /// `Arc<dyn Any>`, so each crate that defines a value type whose Java `toString` (or
 /// `debugPrint` override) is deterministic registers it here with [`register_to_string`] or
 /// [`register_debug_print`]. A value type that is not registered fails loudly in
-/// [`dump_values`]: either its Java text is not ported yet, or it holds an identity hash code
-/// (`Object.toString`), which no port can reproduce.
+/// [`dump_values`] (its Java text is not ported yet); a type whose Java text holds an identity
+/// hash code (`Object.toString`) registers a printer that uses Blaze's own hash
+/// (`PORT: java-identity-hash`).
 static DEBUG_PRINTS: LazyLock<RwLock<HashMap<TypeId, DebugPrintFn>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 

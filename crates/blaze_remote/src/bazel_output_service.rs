@@ -22,6 +22,7 @@ use blaze_exec::actions::cache::output_metadata_store::{
     IoOrInterruptedException, OutputMetadataStore,
 };
 use blaze_exec::actions::exec_exception::EnvironmentalExecException;
+use blaze_exec::exec::module_output_service::AbruptExitOrInterrupted;
 use blaze_exec::exec::spawn_strategy_registry::AbruptExitException;
 use blaze_protos::bazel_output_service::{
     BatchStatRequest, BatchStatResponse, CleanRequest, CleanResponse, FinalizeArtifactsRequest,
@@ -355,7 +356,8 @@ impl BazelOutputService {
 
     /// `startBuild(buildId, workspaceName, eventHandler, finalizeActions)`: StartBuild, then the
     /// output path planted as a symlink to the server's output path; everything is modified, or
-    /// deleted when the server's initial contents are of another build than the last one.
+    /// deleted when the server's initial contents are of another build than the last one. An
+    /// interruption of the call is `AbruptExitOrInterrupted::Interrupted`.
     // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:203 BazelOutputService.startBuild
     ///
     /// `build_id` is the build's `UUID` as a string (Java's `buildId.toString()`).
@@ -364,7 +366,7 @@ impl BazelOutputService {
         build_id: &str,
         _workspace_name: &str,
         finalize_actions: bool,
-    ) -> Result<ModifiedFileSet, AbruptExitException> {
+    ) -> Result<ModifiedFileSet, AbruptExitOrInterrupted> {
         let build_id = build_id.to_string();
         {
             let mut state = self.state.lock().unwrap();
@@ -379,7 +381,8 @@ impl BazelOutputService {
                     "--experimental_remote_output_service_path_prefix must be an absolute path, got '{output_path_prefix}'"
                 ),
                 failure_details::execution::Code::ExecutionUnknown,
-            ));
+            )
+            .into());
         }
         let output_path = (self.output_path_supplier)();
         let request = StartBuildRequest {
@@ -409,13 +412,18 @@ impl BazelOutputService {
                 &request,
             )
             .map_err(|e| {
-                execution_failure(
+                // `catch (IOException e)` only: an InterruptedException passes it, as startBuild
+                // declares (BazelOutputService.java:205, :241-252).
+                if crate::common::errors::is_interrupted(&e) {
+                    return AbruptExitOrInterrupted::Interrupted;
+                }
+                AbruptExitOrInterrupted::Abrupt(execution_failure(
                     format!(
                         "StartBuild failed: {}",
                         grpc_aware_error_message(&e, self.verbose_failures)
                     ),
                     failure_details::execution::Code::ExecutionUnknown,
-                )
+                ))
             })?;
         let output_path_target = {
             let state = self.state.lock().unwrap();
@@ -508,9 +516,9 @@ impl BazelOutputService {
     }
 
     /// `finalizeBuild(buildSuccessful)`: FinalizeBuild; the build's state is cleared whatever
-    /// the outcome.
+    /// the outcome. An interruption of the call is `AbruptExitOrInterrupted::Interrupted`.
     // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:369 BazelOutputService.finalizeBuild
-    pub fn finalize_build(&self, build_successful: bool) -> Result<(), AbruptExitException> {
+    pub fn finalize_build(&self, build_successful: bool) -> Result<(), AbruptExitOrInterrupted> {
         let build_id = self
             .state
             .lock()
@@ -533,6 +541,11 @@ impl BazelOutputService {
             state.output_path_target = None;
         }
         result.map(|_| ()).map_err(|e| {
+            // `catch (IOException e)` only: an InterruptedException passes it, as finalizeBuild
+            // declares (BazelOutputService.java:370, :376-388); the `finally` above has run.
+            if crate::common::errors::is_interrupted(&e) {
+                return AbruptExitOrInterrupted::Interrupted;
+            }
             execution_failure(
                 format!(
                     "FinalizeBuild failed: {}",
@@ -540,6 +553,7 @@ impl BazelOutputService {
                 ),
                 failure_details::execution::Code::ExecutionUnknown,
             )
+            .into()
         })
     }
 
@@ -671,20 +685,26 @@ impl BazelOutputService {
     }
 
     /// `clean()`: Clean of the output base's state on the server; a failure is an
-    /// `EnvironmentalExecException` (`UNEXPECTED_EXCEPTION`).
+    /// `EnvironmentalExecException` (`UNEXPECTED_EXCEPTION`), an interruption is
+    /// `ExecException::Interrupted` (`InterruptedException`).
     // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:733 BazelOutputService.clean
-    pub fn clean(&self) -> Result<(), EnvironmentalExecException> {
+    pub fn clean(&self) -> Result<(), blaze_exec::actions::ExecException> {
         let request = CleanRequest {
             output_base_id: self.output_base_id.clone(),
         };
         let result: io::Result<CleanResponse> =
             self.call(methods::CLEAN, "BazelOutputService.Clean", &request);
         result.map(|_| ()).map_err(|e| {
+            // `catch (IOException e)` only: an InterruptedException passes it, as clean()
+            // declares (BazelOutputService.java:733-739).
+            if crate::common::errors::is_interrupted(&e) {
+                return blaze_exec::actions::ExecException::Interrupted;
+            }
             // new EnvironmentalExecException(e, code): super(cause), so the message is the
             // cause's toString(); the failure detail gets that message when it is read
             // (getFailureDetail(message)).
             let message = crate::common::errors::java_to_string(&e);
-            EnvironmentalExecException {
+            blaze_exec::actions::ExecException::Environmental(EnvironmentalExecException {
                 message: message.clone(),
                 failure_detail: FailureDetail {
                     message,
@@ -695,7 +715,7 @@ impl BazelOutputService {
                     )),
                 },
                 lost_inputs: None,
-            }
+            })
         })
     }
 
@@ -895,18 +915,18 @@ impl blaze_exec::exec::module_output_service::ModuleOutputService for BazelOutpu
         build_id: &str,
         workspace_name: &str,
         finalize_actions: bool,
-    ) -> Result<ModifiedFileSet, AbruptExitException> {
+    ) -> Result<ModifiedFileSet, AbruptExitOrInterrupted> {
         BazelOutputService::start_build(self, build_id, workspace_name, finalize_actions)
     }
 
     // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:369 BazelOutputService.finalizeBuild
-    fn finalize_build(&self, build_successful: bool) -> Result<(), AbruptExitException> {
+    fn finalize_build(&self, build_successful: bool) -> Result<(), AbruptExitOrInterrupted> {
         BazelOutputService::finalize_build(self, build_successful)
     }
 
     // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:733 BazelOutputService.clean
     fn clean(&self) -> Result<(), blaze_exec::actions::ExecException> {
-        BazelOutputService::clean(self).map_err(blaze_exec::actions::ExecException::Environmental)
+        BazelOutputService::clean(self)
     }
 
     // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:654 BazelOutputService.getBatchStatter

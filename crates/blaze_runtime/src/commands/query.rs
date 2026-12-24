@@ -357,12 +357,17 @@ fn create_skyframe_executor_internal(
         // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:851 CommandEnvironment.syncPackageLoading
         package_locator: env.get_package_locator().cloned(),
     };
-    // The ModuleFileFunction's built-in modules, from BazelRepositoryModule.workspaceInit; the
-    // runtime's rule class provider (Java: the server's executor is built with it,
-    // BlazeRuntime.java:1728).
+    // The server's output user root, under which the default repository cache lives
+    // (BazelRepositoryModule.java:322-330); the ModuleFileFunction's built-in modules, from
+    // BazelRepositoryModule.workspaceInit; the runtime's rule class provider (Java: the server's
+    // executor is built with it, BlazeRuntime.java:1728).
     let created = SkyframeExecutor::create_with_rule_class_providers(
         inputs,
-        None,
+        Some(
+            env.get_directories()
+                .get_server_directories()
+                .get_output_user_root(),
+        ),
         env.get_blaze_workspace()
             .get_module_file_function_builtin_modules()
             .cloned(),

@@ -31,6 +31,7 @@ use crate::build_view::{self, AnalysisResult, BuildViewUpdateOptions};
 use crate::skyframe_executor::TargetPatternPhaseError;
 use crate::testing::UpdateError;
 use crate::testing::build_view_test_case::{LOADING_PHASE_THREADS, parse_label};
+use crate::testing::mock_cc_support::{BazelMockCcSupport, CcToolchainConfig};
 use crate::testing::test_aspects::DepsVisitingFileAspect;
 use crate::testing::test_rule_class_provider::MockRule;
 use crate::testing::{AnalysisTestCase, BuildViewTestCase, assert_contains_exactly};
@@ -243,14 +244,14 @@ platform(
 )
 "##],
     );
-    // PORT: Java then calls
-    //   getAnalysisMock().ccSupport().setupCcToolchainConfig(mockToolsConfig,
-    //       CcToolchainConfig.builder()
-    //           .withToolchainTargetConstraints("@@//platforms:constraint_1")
-    //           .withToolchainExecConstraints("@@//platforms:constraint_1")
-    //           .withCpu("fake"));
-    // The mock C++ toolchain (`MockCcSupport`) is not ported (testing/analysis_mock.rs). No test of
-    // this class analyzes a C++ rule; the crosstool only adds an unused registered toolchain.
+    // getAnalysisMock().ccSupport().setupCcToolchainConfig(mockToolsConfig, ...)
+    BazelMockCcSupport.setup_cc_toolchain_config_with(
+        &t.mock_tools_config,
+        CcToolchainConfig::builder()
+            .with_toolchain_target_constraints(&["@@//platforms:constraint_1"])
+            .with_toolchain_exec_constraints(&["@@//platforms:constraint_1"])
+            .with_cpu("fake"),
+    );
 }
 
 // -----------------------------------------------------------------------------------------------

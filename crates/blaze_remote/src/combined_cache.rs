@@ -615,7 +615,9 @@ impl CombinedCache {
         // `virtualThreadExecutor.submit(...)` when the upload deduplication starts the task (Java
         // calls this method from the dedup's supplier). A rejection (the cache was released)
         // fails the upload: RxFutures.toCompletable hands the supplier's exception to its
-        // subscriber (RxFutures.java:108-113), so dedupUpload's future fails with it. A
+        // subscriber (RxFutures.java:108-113), so dedupUpload's future fails with it, and as it
+        // is unchecked a waiting getFromFuture rethrows it (Utils.java:117; the crash is at
+        // get_from_future and wait_for_bulk_transfer). A
         // cancellation by `shutdown_now` interrupts the uploader where it waits for its calls
         // (ChunkedBlobUploader's getFromFuture waits).
         async move {
@@ -861,8 +863,9 @@ impl CombinedCache {
             // `virtualThreadExecutor.submit(...)`. A rejection (the cache was released) is thrown
             // inside the fallback of downloadBlob's catchingAsync (CombinedCache.java:556-560),
             // which fails the download's future with it; a waiting caller's getFromFuture
-            // rethrows it as the unchecked exception it is (Utils.java:117). PORT: here it is the
-            // error of the download, as this crate carries every failure in its io::Result. A
+            // rethrows it as the unchecked exception it is (Utils.java:117). It travels in the
+            // io::Result as the unchecked carrier, and the crash is where the port waits
+            // (get_from_future, wait_for_bulk_transfer). A
             // cancellation by `shutdown_now` interrupts the downloader where it waits for its
             // calls (ChunkedBlobDownloader's getFromFuture waits).
             return match self

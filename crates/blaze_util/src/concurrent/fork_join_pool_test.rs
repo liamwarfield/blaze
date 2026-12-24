@@ -540,7 +540,10 @@ fn a_throwing_execute_task_calls_the_handler_on_its_worker_which_goes_on() {
 /// The worker clears its interrupt status at the start of a task given to `execute`, not between
 /// forked tasks: a forked task that interrupts its own thread leaves the next forked task on
 /// that worker interrupted, and a later `execute` task starts clear (JDK 25.0.1 src.zip:
-/// ForkJoinTask.java:1650; the auditor's probe on the oracle's 25.0.2).
+/// ForkJoinTask.java:1650; the auditor's probe on the oracle's 25.0.2; the record
+/// ~/.cache/blaze/work/i3/java-concurrent-record/record-interrupt.txt, sha256 207a82d3…, rows
+/// `leftoverInterrupt namedForkJoinPool(2)` `forked-by-task-1` (true) and
+/// `submitted-by-task-1` (false)).
 #[test]
 fn an_interrupt_a_forked_task_leaves_reaches_the_next_forked_task_but_not_an_execute_task() {
     use super::fork_join_pool::fork;

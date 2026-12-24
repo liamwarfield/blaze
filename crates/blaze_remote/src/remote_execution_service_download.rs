@@ -45,7 +45,10 @@ use crate::remote_action::RemoteAction;
 use crate::remote_execution_service::{RemoteActionResult, RemoteExecutionService};
 use crate::runtime::get_from_future;
 use crate::util::digest_util::DigestUtil;
-use crate::util::utils::{InMemoryOutput, get_in_memory_output_path, wait_for_bulk_transfer};
+use crate::util::utils::{
+    BulkTransferWaitError, InMemoryOutput, get_in_memory_output_path, wait_for_bulk_transfer,
+    wait_for_bulk_transfer_keeping_unchecked,
+};
 
 /// A `java.util.HashMap<Path, V>`, as far as its iteration order goes.
 ///
@@ -1425,13 +1428,25 @@ impl RemoteExecutionService {
         let downloads = downloads_builder;
         let downloaded = {
             let _c = Profiler::instance().profile_info("Remote.download");
-            wait_for_bulk_transfer(downloads)
+            wait_for_bulk_transfer_keeping_unchecked(downloads)
         };
-        if let Err(mut e) = downloaded {
+        if let Err(failure) = downloaded {
+            // `catch (Exception e)` takes an unchecked exception too: it goes through the same
+            // block and is rethrown at its end, a crash.
+            // PORT: a Java `Error` would pass this catch untouched; the port carries none (its
+            // only unchecked carrier is google_json's `JavaRuntimeException`).
+            let (mut e, unchecked) = match failure {
+                BulkTransferWaitError::Checked(e) => (e, None),
+                BulkTransferWaitError::Unchecked(e, unchecked) => (e, Some(unchecked)),
+            };
             // TODO(bazel-team): Consider adding better case-by-case exception handling instead of
             // just rethrowing
             self.capture_corrupted_outputs(&mut e);
             self.delete_partial_downloaded_outputs(&real_to_tmp_path, &tmp_out_err, &e)?;
+            if let Some(unchecked) = unchecked {
+                // throw e: a crash, as at get_from_future.
+                panic!("{unchecked}");
+            }
             return Err(e.into());
         }
 

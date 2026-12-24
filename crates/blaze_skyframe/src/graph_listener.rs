@@ -188,9 +188,15 @@ impl Default for GraphListeners {
 
 impl GraphListeners {
     /// Java: `injectGraphTransformerForTesting(NotifyingHelper.makeNotifyingTransformer(listener))`.
+    /// Only a process that runs in a test may inject (`TestType::is_in_test`); anything else
+    /// fails with Java's `IllegalStateException`, which has no message. Every way in comes here:
+    /// [`crate::Evaluator::inject_graph_listener_for_testing`], the crate's tests, and a new
+    /// graph's pending listeners ([`inject_into_new_graphs_for_testing`]).
     /// PORT: a listener already injected into this graph (the same `Arc`) is not injected again
     /// (a graph reused by a later evaluator keeps its listeners).
     pub(crate) fn inject(&self, listener: Arc<dyn Listener>) {
+        // Java: com/google/devtools/build/skyframe/InMemoryMemoizingEvaluator.java:191 InMemoryMemoizingEvaluator.injectGraphTransformerForTesting
+        blaze_util::check_state!(blaze_util::test_type::TestType::is_in_test());
         let mut listeners = self.listeners.write();
         if listeners.iter().any(|l| Arc::ptr_eq(l, &listener)) {
             return;
@@ -240,6 +246,13 @@ static PENDING_FOR_NEW_GRAPHS: parking_lot::RwLock<Vec<Arc<dyn Listener>>> =
     parking_lot::RwLock::new(Vec::new());
 
 /// Injects `listener` into every graph created from now on.
+///
+/// PORT: Java's counterpart is the test harness's `injectListenerAtStartOfNextBuild`
+/// (BuildIntegrationTestCase.java:301), whose subscriber wraps the evaluator at the next build
+/// through `injectGraphTransformerForTesting`, where the in-test check is
+/// (InMemoryMemoizingEvaluator.java:191). Here the listener reaches [`GraphListeners::inject`],
+/// and so the same check, when the next graph is made: outside a test that graph's creation
+/// fails, as Java's next build does.
 pub fn inject_into_new_graphs_for_testing(listener: Arc<dyn Listener>) {
     PENDING_FOR_NEW_GRAPHS.write().push(listener);
 }
@@ -254,9 +267,6 @@ impl crate::Evaluator {
     /// Wraps this evaluator's graph so that `listener` is told about the calls on its node
     /// entries.
     // Java: com/google/devtools/build/skyframe/MemoizingEvaluator.java:171 MemoizingEvaluator.injectGraphTransformerForTesting
-    // PORT: not ported yet: the in-test check of InMemoryMemoizingEvaluator.java:191
-    // (`checkState(TestType.isInTest())`, TestType.java:38-48); it is its own step (review of
-    // 58d, K-2).
     // Java: src/test/java/com/google/devtools/build/skyframe/NotifyingHelper.java:38 NotifyingHelper.makeNotifyingTransformer
     pub fn inject_graph_listener_for_testing(&self, listener: Arc<dyn Listener>) {
         self.graph.listeners_for_testing.inject(listener);

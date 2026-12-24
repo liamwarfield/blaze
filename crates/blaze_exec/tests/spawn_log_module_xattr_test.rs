@@ -13,13 +13,13 @@ use std::sync::{Arc, Mutex};
 use blaze_events::EventHandler;
 use blaze_exec::actions::ExecException;
 use blaze_exec::exec::io::{BinaryInputStreamWrapper, MessageInputStream};
+use blaze_exec::exec::module_output_service::AbruptExitOrInterrupted;
 use blaze_exec::exec::module_output_service::{ModuleOutputService, OutputServiceFileStatus};
 use blaze_exec::exec::spawn_log_context::SpawnLogContext;
 use blaze_exec::exec::spawn_log_module::{
     SpawnLogModule, SpawnLogModuleEnv, create_spawn_log_context,
 };
 use blaze_exec::exec::spawn_log_reconstructor::SpawnLogReconstructor;
-use blaze_exec::exec::spawn_strategy_registry::AbruptExitException;
 use blaze_exec::exec::symlink_tree_strategy::OutputService;
 use blaze_optdefs::command::execution_options::ExecutionOptions;
 use blaze_optdefs::misc::remote_options::RemoteOptions;
@@ -83,11 +83,11 @@ impl ModuleOutputService for RecordingOutputService {
         _build_id: &str,
         _workspace_name: &str,
         _finalize_actions: bool,
-    ) -> Result<ModifiedFileSet, AbruptExitException> {
+    ) -> Result<ModifiedFileSet, AbruptExitOrInterrupted> {
         panic!("the spawn log does not call startBuild")
     }
 
-    fn finalize_build(&self, _build_successful: bool) -> Result<(), AbruptExitException> {
+    fn finalize_build(&self, _build_successful: bool) -> Result<(), AbruptExitOrInterrupted> {
         panic!("the spawn log does not call finalizeBuild")
     }
 

@@ -8,7 +8,7 @@
 
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use blaze_actions::Artifact;
 use blaze_cmdline::{PackageIdentifier, RepositoryName};
@@ -40,23 +40,42 @@ pub struct TrackSourceDirectoriesFlag;
 
 impl TrackSourceDirectoriesFlag {
     /// The default value, which differs between Bazel and Blaze (rewritten by Copybara).
-    // Java: com/google/devtools/build/lib/skyframe/TrackSourceDirectoriesFlag.java:26 TrackSourceDirectoriesFlag.TRACK_SOURCE_DIRECTORIES_DEFAULT
+    // Java: com/google/devtools/build/lib/skyframe/TrackSourceDirectoriesFlag.java:25 TrackSourceDirectoriesFlag.TRACK_SOURCE_DIRECTORIES_DEFAULT
     const TRACK_SOURCE_DIRECTORIES_DEFAULT: bool = true;
 
-    /// The effective value.
+    /// The value that the system property `BAZEL_TRACK_SOURCE_DIRECTORIES` gives: the switch at
+    /// :28-33 ("0" false, "1" true, anything else the default; an unset property is "").
+    pub fn from_system_property(value: &str) -> bool {
+        match value {
+            "0" => false,
+            "1" => true,
+            _ => Self::TRACK_SOURCE_DIRECTORIES_DEFAULT,
+        }
+    }
+
+    /// Fixes the effective value from the system property's value, as the class initialisation
+    /// at :28-33 does. The first call wins and returns true; it returns false when the value
+    /// was already fixed, by an earlier call or by a read of `track_source_directories`.
     ///
-    /// PORT: Java reads the JVM system property `BAZEL_TRACK_SOURCE_DIRECTORIES` ("0" false,
-    /// "1" true, anything else the default), which a user can only set through the startup
-    /// option `--host_jvm_args=-DBAZEL_TRACK_SOURCE_DIRECTORIES=...`. Blaze has no JVM and no
-    /// system properties, so the effective value is always the documented default; the client
-    /// must refuse that `--host_jvm_args` (StartupOptions.unported_host_jvm_arg_error, owned by
-    /// blaze_client) rather than ignore it.
-    // Java: com/google/devtools/build/lib/skyframe/TrackSourceDirectoriesFlag.java:30 TrackSourceDirectoriesFlag.TRACK_SOURCE_DIRECTORIES
-    // Java: com/google/devtools/build/lib/skyframe/TrackSourceDirectoriesFlag.java:37 TrackSourceDirectoriesFlag.trackSourceDirectories
+    /// blaze_runtime calls it at server start with the value that the host JVM args give the
+    /// property.
+    pub fn set_system_property(value: &str) -> bool {
+        TRACK_SOURCE_DIRECTORIES
+            .set(Self::from_system_property(value))
+            .is_ok()
+    }
+
+    /// The effective value. A read before any `set_system_property` fixes the default for the
+    /// rest of the process, as the class initialisation does.
+    // Java: com/google/devtools/build/lib/skyframe/TrackSourceDirectoriesFlag.java:35 TrackSourceDirectoriesFlag.trackSourceDirectories
     pub fn track_source_directories() -> bool {
-        Self::TRACK_SOURCE_DIRECTORIES_DEFAULT
+        *TRACK_SOURCE_DIRECTORIES.get_or_init(|| Self::TRACK_SOURCE_DIRECTORIES_DEFAULT)
     }
 }
+
+/// The effective value, fixed once per process (a static final in Java).
+// Java: com/google/devtools/build/lib/skyframe/TrackSourceDirectoriesFlag.java:28 TrackSourceDirectoriesFlag.TRACK_SOURCE_DIRECTORIES
+static TRACK_SOURCE_DIRECTORIES: OnceLock<bool> = OnceLock::new();
 
 /// `SkyFunctions.RECURSIVE_FILESYSTEM_TRAVERSAL`.
 pub const RECURSIVE_FILESYSTEM_TRAVERSAL: SkyFunctionName =

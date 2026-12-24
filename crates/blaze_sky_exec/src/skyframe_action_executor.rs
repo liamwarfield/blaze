@@ -2216,6 +2216,20 @@ impl SkyframeActionExecutor {
                     })
                 };
                 if let Err(e) = prepared {
+                    // The deletions are file system operations, whose exceptions the native
+                    // layer throws.
+                    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1140 ActionRunner.run
+                    blaze_util::server_logger::warning(
+                        "com.google.devtools.build.lib.skyframe.SkyframeActionExecutor$ActionRunner",
+                        "run",
+                        &format!(
+                            "failed to delete output files before executing action: '{}'",
+                            action.to_string_java()
+                        ),
+                        Some(&blaze_vfs::java_exception_class::vfs_exception_to_string(
+                            &e,
+                        )),
+                    );
                     return Err(self
                         .to_action_execution_exception(
                             "failed to delete output files before executing action",

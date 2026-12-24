@@ -1,25 +1,26 @@
 //! Port of `query2/engine/DigraphQueryEvalResult.java`.
 
-use std::cell::{Ref, RefCell};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use blaze_util::graph::Digraph;
+use parking_lot::{Mutex, MutexGuard};
 
 use crate::query_eval_result::QueryEvalResult;
 
 /// `QueryEvalResult` along with a digraph giving the structure of the results.
 ///
 /// PORT: the graph is shared with the environment that built it (Java hands out the
-/// environment's own `Digraph`).
+/// environment's own `Digraph`). The graph sits behind a lock because the environment's
+/// `LabelVisitor` writes it from its worker threads (BlazeQueryEnvironment.java:413-436).
 // Java: com/google/devtools/build/lib/query2/engine/DigraphQueryEvalResult.java:22 DigraphQueryEvalResult
 pub struct DigraphQueryEvalResult<T> {
     result: QueryEvalResult,
-    graph: Rc<RefCell<Digraph<T>>>,
+    graph: Arc<Mutex<Digraph<T>>>,
 }
 
 impl<T> DigraphQueryEvalResult<T> {
     // Java: com/google/devtools/build/lib/query2/engine/DigraphQueryEvalResult.java:26 DigraphQueryEvalResult.<init>
-    pub fn new(result: QueryEvalResult, graph: Rc<RefCell<Digraph<T>>>) -> Self {
+    pub fn new(result: QueryEvalResult, graph: Arc<Mutex<Digraph<T>>>) -> Self {
         DigraphQueryEvalResult { result, graph }
     }
 
@@ -30,7 +31,7 @@ impl<T> DigraphQueryEvalResult<T> {
 
     /// Returns the recorded graph
     // Java: com/google/devtools/build/lib/query2/engine/DigraphQueryEvalResult.java:33 DigraphQueryEvalResult.getGraph
-    pub fn get_graph(&self) -> Ref<'_, Digraph<T>> {
-        self.graph.borrow()
+    pub fn get_graph(&self) -> MutexGuard<'_, Digraph<T>> {
+        self.graph.lock()
     }
 }

@@ -1,6 +1,6 @@
 //! Ports of the `MemoizingEvaluatorTest` methods. The graph listener of `NotifyingHelper` is the
-//! test hook in `graph_listener.rs`. The ones that need what is not ported (rewinding, external
-//! deps, ...) are in `not_ported.rs`.
+//! test hook in `graph_listener.rs`. A Java method with no port gets an ignored stub in
+//! `not_ported.rs` (none at present).
 
 use super::*;
 use crate::node_entry::NodeEntry;

@@ -1156,9 +1156,10 @@ fn blaze_only_shutdown_now_cancels_an_in_flight_chunked_download() {
 
 /// Not in the Java tests: after the cache is released (`deallocate`, CombinedCache.java:859
 /// `virtualThreadExecutor.shutdown()`), a chunked download is refused with a
-/// `RejectedExecutionException`, whose `toString()` is the class alone (record
+/// `RejectedExecutionException`, unchecked, whose `toString()` is the class alone (record
 /// `~/.cache/blaze/work/remote-9/jdk-thread-per-task/record.txt`, sha256
-/// 74dcfa7e3045ee828b68887a96e1cc1ad7fe0dd354c0b3a3fbfa8e9c0dbbbc71, the `reject` lines). A
+/// 74dcfa7e3045ee828b68887a96e1cc1ad7fe0dd354c0b3a3fbfa8e9c0dbbbc71, the `reject` lines): a
+/// caller waiting with getFromFuture or waitForBulkTransfer crashes with it (Utils.java:117). A
 /// first download settles the chunking support, which Java checks before the submit.
 #[test]
 fn blaze_only_chunked_download_after_release_is_refused() {
@@ -1188,10 +1189,32 @@ fn blaze_only_chunked_download_after_release_is_refused() {
     );
     combined_cache.release();
 
-    let e = block_on(combined_cache.download_blob_to(&context, &blob_digest, &mut Vec::new()))
-        .unwrap_err();
+    let crash = |wait: &dyn Fn()| {
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(wait))
+            .expect_err("the rejection is a crash");
+        payload.downcast_ref::<String>().cloned()
+    };
     assert_eq!(
-        errors::java_to_string(&e),
-        "java.util.concurrent.RejectedExecutionException"
+        crash(&|| {
+            let _ = get_from_future(combined_cache.download_blob_to(
+                &context,
+                &blob_digest,
+                &mut Vec::new(),
+            ));
+        })
+        .as_deref(),
+        Some("java.util.concurrent.RejectedExecutionException")
+    );
+    assert_eq!(
+        crash(&|| {
+            let mut out = Vec::new();
+            let _ = wait_for_bulk_transfer([combined_cache.download_blob_to(
+                &context,
+                &blob_digest,
+                &mut out,
+            )]);
+        })
+        .as_deref(),
+        Some("java.util.concurrent.RejectedExecutionException")
     );
 }

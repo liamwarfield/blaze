@@ -29,7 +29,7 @@ use crate::action_execution_value::ActionExecutionValue;
 use crate::keys::ActionExecutionKey;
 
 /// Callback for modified output files for logging/metrics.
-// Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:196 FilesystemValueChecker.ModifiedOutputsReceiver
+// Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:198 FilesystemValueChecker.ModifiedOutputsReceiver
 pub trait ModifiedOutputsReceiver: Sync {
     /// Called on every modified artifact detected by [`get_dirty_action_values`].
     ///
@@ -43,7 +43,7 @@ pub trait ModifiedOutputsReceiver: Sync {
 /// `syscall_cache` is the checker's (`new FilesystemValueChecker(tsgm, syscallCache, ...)`);
 /// without a module output service its `XattrProvider` is the syscall cache itself
 /// (`XattrProviderOverrider.NO_OVERRIDE`, FilesystemValueChecker.java:92).
-// Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:210 FilesystemValueChecker.getDirtyActionValues
+// Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:213 FilesystemValueChecker.getDirtyActionValues
 pub fn get_dirty_action_values(
     values_map: &HashMap<SkyKey, Option<SkyValue>>,
     syscall_cache: Arc<dyn blaze_vfs::syscall_cache::SyscallCache>,
@@ -131,8 +131,9 @@ pub fn get_dirty_action_values_with_output_service(
         });
 
     let dirty_keys: Mutex<HashSet<SkyKey>> = Mutex::new(HashSet::new());
-    // Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:398 FilesystemValueChecker.outputStatJob
-    // `xattrProviderOverrider.getXattrProvider(syscallCache)`.
+    // Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:313 FilesystemValueChecker.batchStatJob
+    // Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:520 FilesystemValueChecker.artifactIsDirtyWithDirectSystemCalls
+    // `xattrProviderOverrider.getXattrProvider(syscallCache)`, called at :398 and :533.
     let xattr_provider: Arc<dyn blaze_vfs::syscall_cache::XattrProvider> = match batch_statter {
         Some(service) => Arc::clone(service).get_xattr_provider(syscall_cache),
         None => syscall_cache,
@@ -216,7 +217,7 @@ struct OutputStatContext<'a> {
 
 /// The `outputStatJob`s of the action values, as a pool of at most `num_threads` threads that
 /// check one action value at a time.
-// Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:443 FilesystemValueChecker.outputStatJob
+// Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:444 FilesystemValueChecker.outputStatJob
 fn output_stat_job(
     dirty_keys: &Mutex<HashSet<SkyKey>>,
     action_keys: &[(&SkyKey, Option<&SkyValue>)],
@@ -395,7 +396,8 @@ fn batch_stat_job(
 /// `"Error for %s (%s %s %s)"` of `batchStatJob`: the artifact, the stat (the output service's
 /// record, `null` for a missing path), the `Map.Entry<SkyKey, ActionExecutionValue>` (`key=value`)
 /// and the last known `FileArtifactValue`, each by its `toString()`.
-// Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:409 FilesystemValueChecker.batchStatJob
+// The log call at :412.
+// Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:313 FilesystemValueChecker.batchStatJob
 fn error_for_message(
     artifact: &Artifact,
     stat: Option<&blaze_exec::exec::module_output_service::OutputServiceFileStatus>,
@@ -415,7 +417,7 @@ fn error_for_message(
 
 /// The exec paths of the files present now under a tree artifact's directory, against the local
 /// children of its value.
-// Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:476 FilesystemValueChecker.treeArtifactIsDirty
+// Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:478 FilesystemValueChecker.treeArtifactIsDirty
 fn tree_artifact_is_dirty(artifact: &Artifact, value: &TreeArtifactValue) -> bool {
     let path = artifact.get_path();
     if path.is_symbolic_link() {
@@ -455,7 +457,7 @@ fn tree_artifact_is_dirty(artifact: &Artifact, value: &TreeArtifactValue) -> boo
     current_local_children != last_known_local_children
 }
 
-// Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:527 FilesystemValueChecker.artifactIsDirtyWithDirectSystemCalls
+// Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:520 FilesystemValueChecker.artifactIsDirtyWithDirectSystemCalls
 fn artifact_is_dirty_with_direct_system_calls(
     context: &OutputStatContext<'_>,
     file: &Artifact,
@@ -527,7 +529,7 @@ fn artifact_is_dirty_with_direct_system_calls(
     }
 }
 
-// Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:582 FilesystemValueChecker.actionValueIsDirtyWithDirectSystemCalls
+// Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:569 FilesystemValueChecker.actionValueIsDirtyWithDirectSystemCalls
 fn action_value_is_dirty_with_direct_system_calls(
     action_value: &ActionExecutionValue,
     context: &OutputStatContext<'_>,
@@ -576,17 +578,48 @@ fn action_value_is_dirty_with_direct_system_calls(
     is_dirty
 }
 
-// Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:637 FilesystemValueChecker.getBestEffortModifiedTime
+/// `logger.atWarning().atMostEvery(1, MINUTES).withCause(e)` of `getBestEffortModifiedTime`.
+static BEST_EFFORT_MODIFIED_TIME_RATE_LIMIT: blaze_util::rate_limit::RateLimitPeriod =
+    blaze_util::rate_limit::RateLimitPeriod::new(1, blaze_util::rate_limit::TimeUnit::MINUTES);
+
+// Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:622 FilesystemValueChecker.getBestEffortModifiedTime
 fn get_best_effort_modified_time(artifact: &Artifact) -> i64 {
     let path = artifact.get_path();
     if !path.exists() {
         return -1;
     }
-    // path.exists() ? path.getLastModifiedTime() : -1; an IOException logs and gives -1.
-    path.get_last_modified_time().unwrap_or(-1)
+    match path.get_last_modified_time() {
+        Ok(time) => time,
+        Err(e) => {
+            // Flogger's `atWarning()` does nothing for a level the logger does not log, so the
+            // rate limit counts only records that would be written.
+            const CLASS: &str = "com.google.devtools.build.lib.skyframe.FilesystemValueChecker";
+            if blaze_util::server_logger::is_loggable(
+                blaze_util::server_logger::Level::Warning,
+                CLASS,
+            ) && let Some(skipped) =
+                BEST_EFFORT_MODIFIED_TIME_RATE_LIMIT.check(std::time::Instant::now())
+            {
+                // Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:626 FilesystemValueChecker.getBestEffortModifiedTime
+                blaze_util::server_logger::warning(
+                    CLASS,
+                    "getBestEffortModifiedTime",
+                    &format!(
+                        "Failed to get modified time for output at: {}{}",
+                        path.get_path_string(),
+                        BEST_EFFORT_MODIFIED_TIME_RATE_LIMIT.log_context(skipped)
+                    ),
+                    Some(&blaze_vfs::java_exception_class::vfs_exception_to_string(
+                        &e,
+                    )),
+                );
+            }
+            -1
+        }
+    }
 }
 
-// Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:647 FilesystemValueChecker.shouldCheckFile
+// Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:632 FilesystemValueChecker.shouldCheckFile
 fn should_check_file(
     known_modified_output_files: Option<&IndexSet<PathFragment>>,
     artifact: &Artifact,
@@ -594,7 +627,7 @@ fn should_check_file(
     known_modified_output_files.is_none_or(|known| known.contains(artifact.get_exec_path()))
 }
 
-// Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:653 FilesystemValueChecker.shouldCheckTreeArtifact
+// Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:638 FilesystemValueChecker.shouldCheckTreeArtifact
 fn should_check_tree_artifact(
     known_modified_output_files: Option<&[PathFragment]>,
     tree_artifact: &Artifact,
@@ -762,7 +795,7 @@ mod tests {
             }
         }
 
-        // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1270 FilesystemValueCheckerTest.createDerivedArtifact
+        // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1275 FilesystemValueCheckerTest.createDerivedArtifact
         fn create_derived_artifact(&self, rel_path: &str) -> Artifact {
             let output_path = self.root.get_child("bin");
             let _ = output_path.create_directory();
@@ -876,7 +909,7 @@ mod tests {
         tsgm.wait_for_timestamp_granularity();
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:804 FilesystemValueCheckerTest.checkActionDirtiedByFile
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:807 FilesystemValueCheckerTest.checkActionDirtiedByFile
     fn check_action_dirtied_by_file(
         values: &HashMap<SkyKey, SkyValue>,
         file: &Artifact,
@@ -966,14 +999,14 @@ mod tests {
                 _finalize_actions: bool,
             ) -> Result<
                 ModifiedFileSet,
-                blaze_exec::exec::spawn_strategy_registry::AbruptExitException,
+                blaze_exec::exec::module_output_service::AbruptExitOrInterrupted,
             > {
                 unreachable!("only batch_stat is called by getDirtyActionValues")
             }
             fn finalize_build(
                 &self,
                 _build_successful: bool,
-            ) -> Result<(), blaze_exec::exec::spawn_strategy_registry::AbruptExitException>
+            ) -> Result<(), blaze_exec::exec::module_output_service::AbruptExitOrInterrupted>
             {
                 unreachable!("only batch_stat is called by getDirtyActionValues")
             }
@@ -1448,7 +1481,8 @@ mod tests {
     /// `toString` (text format: `hash: "<hex>"`, `size_bytes: <n>`, each line ending in a
     /// newline); the artifact, the `key=value` entry and the last known value are printed by
     /// their own ported `toString`s, tested where they are ported.
-    // Java: src/main/java/com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:409 FilesystemValueChecker.batchStatJob
+    // The log call at :412.
+    // Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:313 FilesystemValueChecker.batchStatJob
     #[test]
     fn error_for_message_prints_each_stat_record() {
         use blaze_exec::exec::module_output_service::OutputServiceFileStatus;
@@ -1543,7 +1577,7 @@ mod tests {
     ];
 
     impl ModifiedSetReporting {
-        // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:868 FilesystemValueCheckerTest.ModifiedSetReporting.getModifiedFileSet
+        // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:899 FilesystemValueCheckerTest.ModifiedSetReporting.getModifiedFileSet
         fn get_modified_file_set(self, path: &PathFragment) -> ModifiedFileSet {
             match self {
                 ModifiedSetReporting::EverythingModified => ModifiedFileSet::EVERYTHING_MODIFIED,
@@ -2166,5 +2200,88 @@ mod tests {
     fn sha2_digest(data: &[u8]) -> Vec<u8> {
         use sha2::Digest;
         sha2::Sha256::digest(data).to_vec()
+    }
+
+    /// `(level, class, message, cause)` of the `getBestEffortModifiedTime` records.
+    type ModifiedTimeRecord = (
+        blaze_util::server_logger::Level,
+        String,
+        String,
+        Option<String>,
+    );
+
+    /// The `getBestEffortModifiedTime` records of the server logger (one sink per process; the
+    /// only sink of this crate's unit tests).
+    static MODIFIED_TIME_RECORDS: std::sync::Mutex<Vec<ModifiedTimeRecord>> =
+        std::sync::Mutex::new(Vec::new());
+
+    fn capture_modified_time_records(
+        level: blaze_util::server_logger::Level,
+        class: &str,
+        method: &str,
+        message: &str,
+        cause: Option<&str>,
+    ) {
+        if method == "getBestEffortModifiedTime" {
+            MODIFIED_TIME_RECORDS.lock().unwrap().push((
+                level,
+                class.to_string(),
+                message.to_string(),
+                cause.map(str::to_string),
+            ));
+        }
+    }
+
+    // PORT: FilesystemValueCheckerTest has no case for getBestEffortModifiedTime's IOException.
+    // Java (FilesystemValueChecker.java:622-630): an output that exists but whose modification
+    // time cannot be read gives -1 and a warning with the exception as its cause, at most once a
+    // minute. Here the file system says the output exists (a stat hook) while the stat of its
+    // modification time finds no file (ENOENT: the native layer's FileNotFoundException).
+    #[test]
+    fn blaze_only_best_effort_modified_time_logs_a_failure_at_most_every_minute() {
+        blaze_util::server_logger::set_sink(capture_modified_time_records);
+        let dir = tempfile::tempdir().unwrap();
+        let fs = blaze_vfs::testing::FaultInjectingFileSystem::new(
+            UnixFileSystem::create(DigestHashFunction::Sha256),
+            blaze_vfs::testing::Hooks {
+                stat: Some(Box::new(|path: &str, _follow_symlinks: bool| {
+                    path.ends_with("/bin/ghost")
+                        .then(|| Ok(blaze_vfs::FileStatus::new(0o100644, 0, 0, 0, 1)))
+                })),
+                ..Default::default()
+            },
+        ) as blaze_vfs::FileSystemRef;
+        let root = fs.get_path(dir.path().to_str().unwrap());
+        let artifact_root = ArtifactRoot::as_derived_root(&root, RootType::OUTPUT, &["bin"]);
+        let exec_path = artifact_root.get_exec_path().get_relative_str("ghost");
+        let ghost = Artifact::create_derived_artifact(
+            artifact_root,
+            exec_path,
+            ActionLookupKeyRef(Arc::new(Key("//foo:foo".to_string()))),
+        );
+        let path = ghost.get_path().get_path_string().to_string();
+
+        assert_eq!(get_best_effort_modified_time(&ghost), -1);
+        assert_eq!(
+            *MODIFIED_TIME_RECORDS.lock().unwrap(),
+            vec![(
+                blaze_util::server_logger::Level::Warning,
+                "com.google.devtools.build.lib.skyframe.FilesystemValueChecker".to_string(),
+                format!(
+                    "Failed to get modified time for output at: {path} [CONTEXT \
+                     ratelimit_period=\"1 MINUTES\" ]"
+                ),
+                // The native layer's message: POST_EXCEPTION_FROM_ERRNO prefixes the file and
+                // line of the failed stat (unix_jni.cc:151-154, the stat at unix_jni.cc:382).
+                Some(format!(
+                    "java.io.FileNotFoundException: [unix_jni.cc:382] {path} (No such file or \
+                     directory)"
+                )),
+            )]
+        );
+
+        // A second failure within the minute is skipped.
+        assert_eq!(get_best_effort_modified_time(&ghost), -1);
+        assert_eq!(MODIFIED_TIME_RECORDS.lock().unwrap().len(), 1);
     }
 }

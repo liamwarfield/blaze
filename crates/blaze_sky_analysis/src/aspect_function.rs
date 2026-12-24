@@ -8,8 +8,9 @@
 //!
 //! PORT: Java's `State` (a `SkyKeyComputeState` memoizing work across restarts) lives for one
 //! `compute` call here: the evaluator blocks instead of restarting. Remote analysis caching
-//! (`RemoteAnalysisCachingDependenciesProvider`, `retrieveRemoteSkyValue`) is not ported:
-//! retrieval is never enabled, as in `configured_target_function.rs`.
+//! (`RemoteAnalysisCachingDependenciesProvider`, `retrieveRemoteSkyValue`) is skipped, out of
+//! scope (docs/not-ported.md, row "remote analysis caching", 2026-12-04): retrieval is never
+//! enabled, as in `configured_target_function.rs`.
 
 use std::sync::Arc;
 
@@ -233,7 +234,8 @@ impl AspectFunction {
         key: &AspectKey,
         env: &mut Environment<'_>,
     ) -> Result<Option<Arc<AspectValue>>, ComputeError> {
-        // PORT: remote analysis caching is not ported (`isRetrievalEnabled()` is false).
+        // PORT: skipped, remote analysis caching, out of scope (docs/not-ported.md, row "remote
+        // analysis caching", 2026-12-04): `isRetrievalEnabled()` is false.
         let mut state = DependencyResolverState::new(self.store_transitive_packages);
         state
             .transitive_state
@@ -327,8 +329,10 @@ impl AspectFunction {
                 Vec::with_capacity(ordered_keys.len() + 1);
             for aspect_key in &ordered_keys {
                 let Some(aspect_value) = aspect_values.get_typed(aspect_key) else {
-                    // PORT: BugReport.logUnexpected("aspectValue for: '%s' was missing, this
-                    // should never happen", aspectKey) is not ported.
+                    // BugReport.logUnexpected (AspectFunction.java:357, in compute).
+                    blaze_util::bug_report::log_unexpected(&format!(
+                        "aspectValue for: '{aspect_key:?}' was missing, this should never happen"
+                    ));
                     return Ok(None);
                 };
                 topological_aspect_path_builder.push(aspect_value.get_aspect().clone());
@@ -1206,8 +1210,11 @@ fn get_initial_values(
                     {
                         Ok(Some(v)) => v,
                         Ok(None) => {
-                            // PORT: BugReport.logUnexpected("Unexpected exception with %s and
-                            // AspectKey %s", bzlLoadKey, key) is not ported.
+                            // BugReport.logUnexpected (AspectFunction.java:765, in
+                            // getInitialValues).
+                            blaze_util::bug_report::log_unexpected(&format!(
+                                "Unexpected exception with {bzl_load_key:?} and AspectKey {key:?}"
+                            ));
                             return Ok(None);
                         }
                         Err(e) => {

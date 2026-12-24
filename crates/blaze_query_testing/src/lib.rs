@@ -41,9 +41,7 @@
 //!   `useRuleClassProvider`; Blaze's rule class providers have no native test rules, so those
 //!   tests are ignored with that reason.
 
-use std::cell::RefCell;
 use std::collections::HashSet;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use blaze_analysis::aspect_key_creator::AspectKey;
@@ -124,7 +122,7 @@ pub struct ResultAndTargets {
     pub query_eval_result: QueryEvalResult,
     pub targets: Vec<Target>,
     /// The graph of a `DigraphQueryEvalResult` (only a `BlazeQueryEnvironment` returns one).
-    pub graph: Option<Rc<RefCell<TargetDigraph>>>,
+    pub graph: Option<Arc<parking_lot::Mutex<TargetDigraph>>>,
     /// `helper.getLabel(t)` of each element of the result set, in its order.
     pub labels: Vec<String>,
     /// The nodes of a post-analysis query (`targets` is empty then).
@@ -142,7 +140,7 @@ impl ResultAndTargets {
 
     /// `((DigraphQueryEvalResult<T>) getQueryEvalResult()).getGraph()`; panics as Java's cast
     /// fails when the environment returned a plain `QueryEvalResult`.
-    pub fn get_graph(&self) -> Rc<RefCell<TargetDigraph>> {
+    pub fn get_graph(&self) -> Arc<parking_lot::Mutex<TargetDigraph>> {
         self.graph
             .clone()
             .expect("ClassCastException: not a DigraphQueryEvalResult")

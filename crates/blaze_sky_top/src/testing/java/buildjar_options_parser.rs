@@ -96,9 +96,10 @@ impl From<InvalidCommandLineException> for OptionsParserError {
 /// `com.google.devtools.build.buildjar.javac.JavacOptions`, the javacopts normalizer of the
 /// two-argument constructor.
 ///
-/// PORT: JavacOptions is not ported (it is JavaBuilder's javac flag normalizer, which no Blaze
-/// code runs). The type has no values, so the normalizing constructor can only be given `None`
-/// and [`OptionsParser::get_javac_opts`] always returns the options as parsed.
+/// PORT: skipped (docs/not-ported.md, row "JavaBuilder's `JavacOptions`", 2026-12-23): it is
+/// JavaBuilder's javac flag normalizer, which no Blaze code runs. The type has no values, so the
+/// normalizing constructor can only be given `None` and [`OptionsParser::get_javac_opts`] always
+/// returns the options as parsed.
 #[derive(Debug)]
 pub enum JavacOptions {}
 

@@ -40,7 +40,7 @@ use crate::file_state::{
     ExternalFileAction, ExternalFilesHelper, ExternalFilesKnowledgeState, FileStateFunction,
     FileStateKey,
 };
-use crate::globs::{GlobDescriptor, GlobsKey, glob_function, globs_function};
+use crate::globs::{GlobDescriptor, GlobFunction, GlobsFunction, GlobsKey};
 use crate::ignored_subdirectories::{IgnoredSubdirectoriesKey, ignored_subdirectories_function};
 use crate::local_repository_lookup::{LocalRepositoryLookupKey, local_repository_lookup_function};
 use crate::package_function::{
@@ -154,6 +154,13 @@ pub struct LoadingFunctionsConfig {
     /// it), used by FILE_STATE, DIRECTORY_LISTING_STATE and the package factory's globs.
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:399 SkyframeExecutor.syscallCache
     pub syscall_cache: Arc<dyn SyscallCache>,
+    /// Java `SkyframeExecutor`'s GLOBS function (made with the executor, so once per server;
+    /// a server hands its own in), whose pattern cache lives as long.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:805 SkyframeExecutor.skyFunctions
+    pub globs_function: Arc<GlobsFunction>,
+    /// Java `SkyframeExecutor.globFunction`, whose `complete` ends each command.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1004 SkyframeExecutor.newGlobFunction
+    pub glob_function: Arc<GlobFunction>,
 }
 
 impl LoadingFunctionsConfig {
@@ -213,6 +220,8 @@ impl LoadingFunctionsConfig {
             external_files_knowledge: Arc::default(),
             tsgm: None,
             syscall_cache: blaze_vfs::syscall_cache::no_cache(),
+            globs_function: Arc::default(),
+            glob_function: Arc::default(),
         }
     }
 
@@ -454,6 +463,8 @@ pub fn register_loading_functions(
         config.native_registry.clone(),
         Root::from_path(config.directories.get_workspace().clone()),
     );
+    let globs_function = config.globs_function.clone();
+    let glob_function = config.glob_function.clone();
 
     builder
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:776 SkyframeExecutor.skyFunctions
@@ -489,9 +500,9 @@ pub fn register_loading_functions(
         .typed_function::<StarlarkBuiltinsKey, _>(move |k, env| {
             starlark_builtins_function.compute(k, env)
         })
-        .typed_function::<GlobsKey, _>(globs_function)
+        .typed_function::<GlobsKey, _>(move |k, env| globs_function.compute(k, env))
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1004 SkyframeExecutor.newGlobFunction
-        .typed_function::<GlobDescriptor, _>(glob_function)
+        .typed_function::<GlobDescriptor, _>(move |k, env| glob_function.compute(k, env))
         .typed_function::<RecursivePkgKey, _>(move |k, env| recursive_pkg_function.compute(k, env))
         .typed_function::<PackageErrorMessageKey, _>(package_error_message_function)
         .typed_function::<PackageErrorKey, _>(package_error_function)

@@ -93,6 +93,16 @@ fn test_cache() {
     assert_eq!(get_digest_counter.load(Ordering::SeqCst), 2); // Not cached.
 }
 
+/// Not in Java's tests: a negative size reaches the cache builder's maximumSize, which refuses
+/// it. The oracle crashes with java.lang.IllegalArgumentException "maximum size must not be
+/// negative" for `--cache_computed_file_digests=-1`.
+#[test]
+#[should_panic(expected = "IllegalArgumentException: maximum size must not be negative")]
+fn blaze_only_negative_maximum_size_is_refused() {
+    let _tear_down = set_up();
+    DigestUtils::configure_cache(/* maximum_size= */ -1);
+}
+
 // Java: src/test/java/com/google/devtools/build/lib/vfs/DigestUtilsTest.java:78 DigestUtilsTest.manuallyComputeDigest
 #[test]
 fn manually_compute_digest() {

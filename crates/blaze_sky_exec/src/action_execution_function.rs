@@ -1657,6 +1657,20 @@ impl<'a> ActionExecutionFunctionExceptionHandler<'a> {
             // eagerly adds a dep group to a dirty node if all prior dep groups are clean. If the
             // pruned input is in error, it propagates during error bubbling, and we reach this
             // point.
+            // `key` is not an ArtifactKey (returned above), so it is the key of a generating
+            // action (`artifact_key`): an ActionExecutionKey, whose Debug is
+            // ActionLookupData.toString.
+            // Java: com/google/devtools/build/lib/skyframe/ActionExecutionFunction.java:1451 ActionExecutionFunctionExceptionHandler.handleActionExecutionExceptionFromSkykey
+            blaze_util::server_logger::warning(
+                "com.google.devtools.build.lib.skyframe.ActionExecutionFunction$ActionExecutionFunctionExceptionHandler",
+                "handleActionExecutionExceptionFromSkykey",
+                &format!(
+                    "While handling errors for {}, encountered error from {key:?} which is not \
+                     associated with any inputs",
+                    self.action.pretty_print()
+                ),
+                None,
+            );
             if self.first_action_execution_exception.is_none() {
                 self.first_action_execution_exception = Some(e.clone());
                 self.transitive_causes.push(e.get_root_causes().to_vec());

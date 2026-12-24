@@ -251,6 +251,9 @@ pub struct SkyframeIncrementalState {
     mode: KeepGraphMode,
     /// Java `externalFilesHelper`'s knowledge (one helper per server in Java).
     external_files_knowledge: Arc<ExternalFilesKnowledgeState>,
+    /// Java `SkyframeExecutor`'s GLOBS function, made once per server (SkyframeExecutor.java:805)
+    /// with its pattern cache; each executor's loading functions use it.
+    globs_function: Arc<blaze_sky_loading::globs::GlobsFunction>,
     inner: Mutex<Inner>,
     /// Java `diffAwarenessManager` and `ignoredPaths` (`--watchfs`).
     diff_awareness: Mutex<DiffAwarenessSync>,
@@ -468,6 +471,7 @@ impl SkyframeIncrementalState {
             mode,
             allow_external_repositories: std::sync::atomic::AtomicBool::new(true),
             external_files_knowledge: Arc::default(),
+            globs_function: Arc::default(),
             syscall_cache: Mutex::new(Arc::new(
                 blaze_vfs::syscall_cache::DefaultSyscallCache::new(),
             )),
@@ -521,6 +525,11 @@ impl SkyframeIncrementalState {
     /// The knowledge the loading functions' `ExternalFilesHelper` notes into.
     pub fn external_files_knowledge(&self) -> Arc<ExternalFilesKnowledgeState> {
         self.external_files_knowledge.clone()
+    }
+
+    /// The server's GLOBS function (see the field).
+    pub fn globs_function(&self) -> Arc<blaze_sky_loading::globs::GlobsFunction> {
+        self.globs_function.clone()
     }
 
     /// The server's action counts by mnemonic (see the field).
@@ -1938,7 +1947,7 @@ impl SkyframeIncrementalState {
             }
         }
         // modifiedFiles.addAndGet(getNumberOfModifiedFiles(...) of both key sets): FILE_STATE keys.
-        // PORT: numSourceFilesCheckedBecauseOfMissingDiffs is not ported.
+        // PORT: skipped, no reader at the pin (ExecutionFinishedEvent's field is never read): SkyframeExecutor.numSourceFilesCheckedBecauseOfMissingDiffs
         let modified = keys_to_be_changed_later_in_this_build
             .iter()
             .chain(changed_keys_with_new_values.iter().map(|(k, _)| k))

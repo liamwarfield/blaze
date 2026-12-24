@@ -371,7 +371,7 @@ fn add_files_directly_to_proto_field<'a>(
             let uri = self
                 .converters
                 .path_converter()
-                .apply(&self.completion_context.to_path(artifact));
+                .apply(&self.completion_context.path_resolver().to_path(artifact));
             let file = new_file(artifact, metadata, uri);
             if file.file.is_some() {
                 self.add_file.push(file);
@@ -508,7 +508,7 @@ impl BuildEvent for TargetCompleteEvent {
         impl ArtifactReceiver for Receiver<'_> {
             fn accept(&mut self, artifact: &Artifact, metadata: &FileArtifactValue) {
                 self.builder.push(LocalFile::new(
-                    self.completion_context.to_path(artifact),
+                    self.completion_context.path_resolver().to_path(artifact),
                     LocalFileType::for_artifact(artifact, Some(metadata)),
                     Some(metadata.clone()),
                 ));

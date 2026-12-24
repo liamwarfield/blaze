@@ -1,13 +1,14 @@
 //! Port of `lib/actions/ActionOutputDirectoryHelper.java`: creates the output directories of
 //! actions, replacing files or symlinks left in the way by earlier builds.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashSet;
 use std::fmt;
 use std::io;
 use std::sync::{Arc, OnceLock};
 
 use blaze_actions::Artifact;
 use blaze_options::caffeine_spec::{CaffeineSpec, UNSET_INT};
+use blaze_util::bounded_cache::BoundedCache;
 use blaze_vfs::{Path, PathFragment, Symlinks};
 use parking_lot::Mutex;
 
@@ -25,87 +26,20 @@ enum DirectoryState {
 /// `forceCreateDirectoryAndParents` is one lock.
 // Java: com/google/devtools/build/lib/actions/ActionOutputDirectoryHelper.java:39 ActionOutputDirectoryHelper
 pub struct ActionOutputDirectoryHelper {
-    known_directories: Mutex<KnownDirectories>,
+    /// `knownDirectories`: the Caffeine cache of `--directory_creation_cache`
+    /// (`BuildRequestOptions.directoryCreationCacheSpec`, default `maximumSize=100000`), seen as
+    /// a map. An entry missing from it only makes a later call look at the directory again.
+    ///
+    /// PORT: of the spec only `maximumSize` bounds the map, a [`BoundedCache`]; which entry
+    /// leaves a full cache, and at what moment, is not ported (docs/not-ported.md, 2026-12-22
+    /// `knownDirectories` and 2026-12-23). `expireAfterWrite`, `expireAfterAccess`, weak or soft
+    /// keys and values and `recordStats` keep entries that Caffeine could drop; nothing reads the
+    /// statistics. The keys that make Caffeine throw are ported in
+    /// [`ActionOutputDirectoryHelper::from_spec`].
+    // Java: com/google/devtools/build/lib/actions/ActionOutputDirectoryHelper.java:46 ActionOutputDirectoryHelper.knownDirectories
+    known_directories: BoundedCache<PathFragment, DirectoryState>,
     output_directory_deletion_lock: Mutex<()>,
 }
-
-/// `knownDirectories`: the Caffeine cache of `--directory_creation_cache`
-/// (`BuildRequestOptions.directoryCreationCacheSpec`, default `maximumSize=100000`), seen as a
-/// map. An entry missing from it only makes a later call look at the directory again.
-///
-/// PORT: of the spec only `maximumSize` bounds the map here; which entry goes when the map is
-/// full is Blaze's own (Caffeine's W-TinyLFU order is skipped: docs/not-ported.md, 2026-12-22,
-/// `knownDirectories`), as is the moment (at once,
-/// where Caffeine evicts in its maintenance). `expireAfterWrite`, `expireAfterAccess`, weak or
-/// soft keys and values and `recordStats` keep entries that Caffeine could drop; nothing reads
-/// the statistics. The keys that make Caffeine throw are ported in
-/// [`ActionOutputDirectoryHelper::from_spec`].
-// Java: com/google/devtools/build/lib/actions/ActionOutputDirectoryHelper.java:46 ActionOutputDirectoryHelper.knownDirectories
-struct KnownDirectories {
-    /// Each entry's state and the sequence number of its insertion.
-    map: HashMap<PathFragment, (DirectoryState, u64)>,
-    /// The insertion order, oldest first: each key with the sequence number it was inserted
-    /// under. An item whose key was removed (or removed and inserted again) since is stale and
-    /// skipped.
-    order: VecDeque<(PathFragment, u64)>,
-    next_sequence: u64,
-    /// `maximumSize`; `None` when the spec sets none (an unbounded cache).
-    maximum_size: Option<usize>,
-}
-
-impl KnownDirectories {
-    fn contains_key(&self, key: &PathFragment) -> bool {
-        self.map.contains_key(key)
-    }
-
-    fn get(&self, key: &PathFragment) -> Option<&DirectoryState> {
-        self.map.get(key).map(|(state, _)| state)
-    }
-
-    fn is_live(&self, key: &PathFragment, sequence: u64) -> bool {
-        self.map.get(key).is_some_and(|(_, s)| *s == sequence)
-    }
-
-    /// Past `maximumSize` the oldest entries go first (the map keeps insertion order; a key put
-    /// again keeps its place).
-    fn insert(&mut self, key: PathFragment, state: DirectoryState) {
-        if let Some(entry) = self.map.get_mut(&key) {
-            entry.0 = state;
-            return;
-        }
-        let sequence = self.next_sequence;
-        self.next_sequence += 1;
-        self.map.insert(key.clone(), (state, sequence));
-        self.order.push_back((key, sequence));
-        if let Some(maximum_size) = self.maximum_size {
-            while self.map.len() > maximum_size {
-                let (oldest, sequence) = self
-                    .order
-                    .pop_front()
-                    .expect("every entry of the map is in the order");
-                if self.is_live(&oldest, sequence) {
-                    self.map.remove(&oldest);
-                }
-            }
-        }
-        self.compact();
-    }
-
-    fn remove(&mut self, key: &PathFragment) {
-        self.map.remove(key);
-        self.compact();
-    }
-
-    /// Drops the stale items of the order once they outnumber the live ones.
-    fn compact(&mut self) {
-        if self.order.len() > 2 * self.map.len() + 16 {
-            let map = &self.map;
-            self.order
-                .retain(|(key, sequence)| map.get(key).is_some_and(|(_, s)| s == sequence));
-        }
-    }
-}
-
 /// An exception that occurred while attempting to create an output directory.
 // Java: com/google/devtools/build/lib/actions/ActionOutputDirectoryHelper.java:317 ActionOutputDirectoryHelper.CreateOutputDirectoryException
 #[derive(Debug)]
@@ -206,16 +140,11 @@ impl ActionOutputDirectoryHelper {
             panic!("java.lang.IllegalStateException: refreshAfterWrite requires a LoadingCache");
         }
         let maximum_size = (cache_builder_spec.maximum_size != UNSET_INT).then(|| {
-            usize::try_from(cache_builder_spec.maximum_size)
+            u64::try_from(cache_builder_spec.maximum_size)
                 .expect("CaffeineSpec.parse refuses a negative maximumSize")
         });
         ActionOutputDirectoryHelper {
-            known_directories: Mutex::new(KnownDirectories {
-                map: HashMap::new(),
-                order: VecDeque::new(),
-                next_sequence: 0,
-                maximum_size,
-            }),
+            known_directories: BoundedCache::new(maximum_size),
             output_directory_deletion_lock: Mutex::new(()),
         }
     }
@@ -235,7 +164,7 @@ impl ActionOutputDirectoryHelper {
     /// PORT: no Java counterpart (the map is private); a view for tests that see which helper
     /// an action's output directories went through.
     pub fn is_known_directory(&self, directory: &PathFragment) -> bool {
-        self.known_directories.lock().contains_key(directory)
+        self.known_directories.contains_key(directory)
     }
 
     /// Creates output directories, including missing ancestor directories, for the given set of
@@ -305,7 +234,6 @@ impl ActionOutputDirectoryHelper {
         for output in action_outputs {
             if output.is_tree_artifact() {
                 self.known_directories
-                    .lock()
                     .remove(output.get_path().as_fragment());
             }
         }
@@ -397,9 +325,7 @@ impl ActionOutputDirectoryHelper {
                 if stat.is_directory() {
                     // If this directory used to be a tree artifact it won't be writable.
                     path.set_writable(true)?;
-                    self.known_directories
-                        .lock()
-                        .insert(p.clone(), DirectoryState::Found);
+                    self.known_directories.put(p.clone(), DirectoryState::Found);
                 } else {
                     // p may be a file or symlink (possibly from a Fileset in a previous build).
                     path.delete()?; // throws IOException
@@ -422,25 +348,23 @@ impl ActionOutputDirectoryHelper {
     fn create_and_check_for_symlinks(&self, dir: &Path, root: &PathFragment) -> io::Result<()> {
         let fs = dir.get_file_system();
         // If the output root has not been created yet, do so now.
-        if !self.known_directories.lock().contains_key(root) {
+        if !self.known_directories.contains_key(root) {
             let root_path = Path::create(root.clone(), fs);
             let stat = root_path.stat_nullable(Symlinks::Nofollow);
             if stat.is_none() {
                 root_path.create_directory_and_parents()?;
                 self.known_directories
-                    .lock()
-                    .insert(root.clone(), DirectoryState::Created);
+                    .put(root.clone(), DirectoryState::Created);
             } else {
                 self.known_directories
-                    .lock()
-                    .insert(root.clone(), DirectoryState::Found);
+                    .put(root.clone(), DirectoryState::Found);
             }
         }
 
         // Walk up until the first known directory is found (must be root or below).
         let mut check_dirs: Vec<PathFragment> = Vec::new();
         let mut dir_fragment = dir.as_fragment().clone();
-        while dir_fragment != *root && !self.known_directories.lock().contains_key(&dir_fragment) {
+        while dir_fragment != *root && !self.known_directories.contains_key(&dir_fragment) {
             check_dirs.push(dir_fragment.clone());
             dir_fragment = dir_fragment
                 .get_parent_directory()
@@ -449,7 +373,7 @@ impl ActionOutputDirectoryHelper {
 
         // Check in reverse order (parent directory first).
         let parent_created =
-            self.known_directories.lock().get(&dir_fragment) == Some(&DirectoryState::Created);
+            self.known_directories.get_if_present(&dir_fragment) == Some(DirectoryState::Created);
         for path_fragment in check_dirs.into_iter().rev() {
             let path = Path::create(path_fragment.clone(), fs);
             if parent_created {
@@ -459,8 +383,7 @@ impl ActionOutputDirectoryHelper {
                 // directory exists afterwards.
                 path.create_directory()?;
                 self.known_directories
-                    .lock()
-                    .insert(path_fragment, DirectoryState::Created);
+                    .put(path_fragment, DirectoryState::Created);
                 continue;
             }
 
@@ -486,8 +409,7 @@ impl ActionOutputDirectoryHelper {
                         path.chmod(perms | 0o700)?;
                     }
                     self.known_directories
-                        .lock()
-                        .insert(path_fragment, DirectoryState::Found);
+                        .put(path_fragment, DirectoryState::Found);
                 }
                 None => {
                     // Create the directory. Even if a parallel thread has created it in the
@@ -495,8 +417,7 @@ impl ActionOutputDirectoryHelper {
                     // directory exists afterwards.
                     path.create_directory()?;
                     self.known_directories
-                        .lock()
-                        .insert(path_fragment, DirectoryState::Created);
+                        .put(path_fragment, DirectoryState::Created);
                 }
             }
         }
@@ -514,52 +435,9 @@ mod tests {
 
     use blaze_vfs::{DigestHashFunction, FileSystemExt, Path, PathFragment, UnixFileSystem};
 
-    use super::{ActionOutputDirectoryHelper, DirectoryState, KnownDirectories};
+    use blaze_options::caffeine_spec::CaffeineSpec;
 
-    fn known_directories(maximum_size: usize) -> KnownDirectories {
-        KnownDirectories {
-            map: std::collections::HashMap::new(),
-            order: std::collections::VecDeque::new(),
-            next_sequence: 0,
-            maximum_size: Some(maximum_size),
-        }
-    }
-
-    /// The live keys, oldest first.
-    fn keys(known: &KnownDirectories) -> Vec<String> {
-        known
-            .order
-            .iter()
-            .filter(|(k, s)| known.is_live(k, *s))
-            .map(|(k, _)| k.get_path_string().to_owned())
-            .collect()
-    }
-
-    // PORT: no Java counterpart (Caffeine's eviction order is skipped: docs/not-ported.md,
-    // 2026-12-22, `knownDirectories`); Blaze's bound drops
-    // the oldest entries first.
-    #[test]
-    fn known_directories_evict_the_oldest_entries_past_the_bound() {
-        let mut known = known_directories(2);
-        for dir in ["/a", "/b", "/c", "/d"] {
-            known.insert(PathFragment::create(dir), DirectoryState::Found);
-        }
-        assert_eq!(keys(&known), ["/c", "/d"]);
-    }
-
-    // PORT: no Java counterpart (see above): a removal keeps the order of the others.
-    #[test]
-    fn known_directories_keep_their_order_after_a_removal() {
-        let mut known = known_directories(3);
-        for dir in ["/a", "/b", "/c"] {
-            known.insert(PathFragment::create(dir), DirectoryState::Created);
-        }
-        known.remove(&PathFragment::create("/a"));
-        for dir in ["/d", "/e"] {
-            known.insert(PathFragment::create(dir), DirectoryState::Created);
-        }
-        assert_eq!(keys(&known), ["/c", "/d", "/e"]);
-    }
+    use super::ActionOutputDirectoryHelper;
 
     fn root() -> (tempfile::TempDir, Path) {
         let dir = tempfile::tempdir().unwrap();
@@ -567,6 +445,31 @@ mod tests {
         let root = fs.get_path(dir.path().to_str().unwrap()).get_child("out");
         std::fs::create_dir_all(root.get_path_string()).unwrap();
         (dir, root)
+    }
+
+    /// Not in Java's tests: the spec's `maximumSize` is the bound of `knownDirectories` (:54-58):
+    /// with `maximumSize=0` the helper keeps no directory, with the testing spec it keeps the one
+    /// it created.
+    // Java: com/google/devtools/build/lib/actions/ActionOutputDirectoryHelper.java:53 ActionOutputDirectoryHelper.<init>
+    #[test]
+    fn blaze_only_the_spec_maximum_size_bounds_the_known_directories() {
+        let (_d, root) = root();
+        let dir = root.get_relative(&PathFragment::create("a"));
+
+        let keeps_nothing = ActionOutputDirectoryHelper::from_spec(
+            &CaffeineSpec::parse("maximumSize=0").expect("a valid spec"),
+        );
+        keeps_nothing
+            .create_output_directory(&dir, root.as_fragment())
+            .unwrap();
+        assert!(dir.is_directory());
+        assert!(!keeps_nothing.is_known_directory(dir.as_fragment()));
+
+        let keeps = ActionOutputDirectoryHelper::create_for_testing();
+        keeps
+            .create_output_directory(&dir, root.as_fragment())
+            .unwrap();
+        assert!(keeps.is_known_directory(dir.as_fragment()));
     }
 
     #[test]

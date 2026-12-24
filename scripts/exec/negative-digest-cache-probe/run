@@ -1,0 +1,65 @@
+#!/bin/bash
+# Probe for a negative --cache_computed_file_digests (REMAINING row 43). The option
+# (ExecutionOptions.java:407) reaches CacheFileDigestsModule.executorInit, which calls
+# DigestUtils.configureCache (vfs/DigestUtils.java:84) with the value.
+# usage: scripts/exec/negative-digest-cache-probe/run OUTDIR
+#        scripts/exec/negative-digest-cache-probe/run help
+# Writes a workspace under OUTDIR/ws (an empty MODULE.bazel and one genrule //:g) and runs, in one
+# output user root (OUTDIR/ur) with --max_idle_secs=60:
+#   neg     build --jobs=4 --cache_computed_file_digests=-1 //:g
+#   after   build --jobs=4 //:g   (the default size, to see whether the server survived)
+# then shuts the server down. Each case writes OUTDIR/<case>.out, OUTDIR/<case>.err and
+# OUTDIR/<case>.exit, and OUTDIR/<case>.pid holds the server pid after the case (from
+# `info server_pid`). Every server log of the output base (java.log and the rotated
+# java.log.*, one per server that ran; a crash ends a server and the next command starts a new
+# one) and jvm.out are copied to OUTDIR/logs/, and their lines naming the digest cache or an
+# exception, with the two lines after each, go to OUTDIR/cache.log under a header per file.
+# The tool exits 0 when it ran to the end (the cases' own exit codes are in the .exit files).
+# Run it under
+#   systemd-run --user --collect --wait -P --same-dir -p MemoryMax=12G -p MemorySwapMax=0 ...
+# PROBE_BINARY=<path> runs that binary instead of the oracle (a Blaze binary: also set
+# BLAZE_SERVER_MODE=daemon, so the cases share one server as the oracle's do).
+set -u
+if [ "${1:-}" = help ] || [ $# -lt 1 ]; then sed -n 2,21p "$0"; exit 0; fi
+out=$(readlink -f "$1")
+bin=${PROBE_BINARY:-$HOME/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64}
+ws=$out/ws
+mkdir -p "$ws"
+: > "$ws/MODULE.bazel"
+cat > "$ws/BUILD" <<'BLD'
+genrule(
+    name = "g",
+    outs = ["g.txt"],
+    cmd = "echo g > $@",
+)
+BLD
+cd "$ws"
+run() {
+  "$bin" --output_user_root="$out/ur" --max_idle_secs=60 "$@"
+}
+for case in neg after; do
+  extra=()
+  [ $case = neg ] && extra=(--cache_computed_file_digests=-1)
+  run build --jobs=4 "${extra[@]}" \
+    --repository_cache="$HOME/.cache/blaze/repo-cache" --color=no --curses=no \
+    //:g > "$out/$case.out" 2> "$out/$case.err"
+  echo $? > "$out/$case.exit"
+  run info server_pid > "$out/$case.pid" 2>> "$out/info.err"
+done
+base=$(run info output_base 2>> "$out/info.err")
+run shutdown
+: > "$out/cache.log"
+mkdir -p "$out/logs"
+if [ -n "$base" ] && [ -d "$base" ]; then
+  for f in "$base"/java.log* "$base/server/jvm.out"; do
+    [ -e "$f" ] || continue
+    name=$(basename "$f")
+    cp -L "$f" "$out/logs/$name"
+    echo "== $name" >> "$out/cache.log"
+    grep -n -A2 -e 'CacheFileDigests' -e 'DigestUtils' -e 'Reconfiguring cache' -e 'Exception' \
+      "$out/logs/$name" >> "$out/cache.log" || echo "(no match)" >> "$out/cache.log"
+  done
+else
+  echo "== no output base '$base'" >> "$out/cache.log"
+fi
+exit 0

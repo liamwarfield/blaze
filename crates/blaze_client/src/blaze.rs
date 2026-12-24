@@ -1100,17 +1100,22 @@ fn execute_exec_request_if_requested(final_response: &RunResponse) -> Option<i32
         // Clear environment variables before setting the requested ones so that users can
         // still explicitly override the clearing.
         // The request's bytes are the client's platform strings: internal strings here.
+        // PORT: the C++ unsets and sets them in its own environment before execv; here the
+        // block is built aside (exec_request_environment) and the shared environment is left
+        // alone, because nothing establishes that the process has no other thread at this
+        // point (the in-process server has run a command; a server-process mode has its gRPC
+        // runtime).
         let decode = |bytes: &[u8]| latin1_decode(bytes).into_owned();
-        for variable_name in &request.environment_variable_to_clear {
-            // SAFETY: the cancel thread has been joined; the command's threads are done.
-            unsafe { crate::platform::unset_env(&decode(variable_name)) };
-        }
-
         let argv: Vec<String> = request.argv.iter().map(|a| decode(a)).collect();
-        for variable in &request.environment_variable {
-            // SAFETY: as above.
-            unsafe { crate::platform::set_env(&decode(&variable.name), &decode(&variable.value)) };
-        }
+        let to_set: Vec<(Vec<u8>, Vec<u8>)> = request
+            .environment_variable
+            .iter()
+            .map(|variable| (variable.name.clone(), variable.value.clone()))
+            .collect();
+        let exec_environment = crate::platform::exec_request_environment(
+            &request.environment_variable_to_clear,
+            &to_set,
+        );
 
         let working_directory = decode(&request.working_directory);
         if !change_directory(&working_directory) {
@@ -1136,7 +1141,7 @@ fn execute_exec_request_if_requested(final_response: &RunResponse) -> Option<i32
             // SAFETY: fflush(NULL) flushes every open stdio stream.
             unsafe { libc::fflush(std::ptr::null_mut()) };
         }
-        crate::platform::execute_run_request(&Path::new(&argv[0]), &argv);
+        crate::platform::execute_run_request(&Path::new(&argv[0]), &argv, &exec_environment);
     }
 
     None
@@ -1726,9 +1731,18 @@ fn run_batch_mode(
         startup_options.io_nice_level,
     );
 
-    // PORT: in-process, the environment PrepareEnvironmentForJvm computes is not applied
-    // (WithEnvVars); the call is kept for its warnings.
-    let _env = prepare_environment_for_jvm();
+    // The in-process batch server takes the place of the JVM the C++ execs inside the
+    // WithEnvVars scope, so the environment stays as WithEnvVars leaves it (the C library's
+    // setenv and unsetenv, in the map's name order, on this process's own environment).
+    // SAFETY (WithEnvVars::set_env_vars): what was checked is that blaze_client starts no
+    // thread before this point (its threads are signal_handler::with_cancel_thread's and the
+    // cancel thread of Communicate; the gRPC runtime exists only when the server is a process,
+    // BlazeServer::new) and that the in-process server has not run yet. A test harness that
+    // calls the client from a thread of its own (client_test's children) keeps its main thread
+    // waiting.
+    // The WithEnvVars scope is blaze.cc:804-805.
+    // Java: src/main/cpp/blaze.cc:754 RunBatchMode
+    std::mem::forget(WithEnvVars::new(&prepare_environment_for_jvm()));
 
     // Java: src/main/cpp/blaze_util_posix.cc:322 ExecuteProgram
     bazel_log(
@@ -2098,9 +2112,17 @@ fn start_server_and_connect(
         return;
     }
 
-    // PORT: in-process, the environment PrepareEnvironmentForJvm computes is not applied (it
-    // would be the daemon's environment); the call is kept for its warnings.
-    let _env = prepare_environment_for_jvm();
+    // The in-process server gets the environment the daemon would get (ExecuteDaemon's envp).
+    // SAFETY: what was checked is that blaze_client starts no thread before this point (its
+    // threads are signal_handler::with_cancel_thread's and the cancel thread of Communicate; the
+    // gRPC runtime exists only when the server is a process, BlazeServer::new) and that the
+    // in-process server has not run yet. A test harness that calls the client from a thread of
+    // its own (client_test's children) keeps its main thread waiting.
+    // The C++ passes the map to ExecuteDaemon at blaze.cc:983-984.
+    // Java: src/main/cpp/blaze.cc:936 StartServerAndConnect
+    unsafe {
+        crate::platform::replace_environ_with_server_environment(&prepare_environment_for_jvm())
+    };
 
     // PORT: ExecuteDaemon + ConnectOrDie: see BlazeServer::connect_in_process.
     blaze_server.connect_in_process();
@@ -3276,10 +3298,11 @@ fn blaze_main(
     );
 
     // PORT: Blaze-only: --host_jvm_args that configure the JVM's TLS trust store or key store
-    // cannot be honoured without a JVM and must not be ignored silently (see
-    // StartupOptions::unported_host_jvm_arg_error). BAD_ARGV: the user must change the command
-    // line or the rc file the provenance message names.
-    if let Some(error) = startup_options.unported_host_jvm_arg_error() {
+    // cannot be honoured without a JVM and must not be ignored silently; a recorded skip
+    // (docs/not-ported.md, row of 2026-12-23; StartupOptions::unsupported_host_jvm_arg_error).
+    // BAD_ARGV: the user must change the command line or the rc file the provenance message
+    // names.
+    if let Some(error) = startup_options.unsupported_host_jvm_arg_error() {
         print_startup_options_provenance_message(startup_options);
         bazel_die(exit_code::BAD_ARGV, BLAZE_RS, line!(), error);
     }

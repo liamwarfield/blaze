@@ -322,7 +322,7 @@ impl NonIncrementalInMemoryNodeEntry {
     // Java: com/google/devtools/build/skyframe/NonIncrementalInMemoryNodeEntry.java:229 NonIncrementalInMemoryNodeEntry.unsupported
     fn unsupported(&self) -> ! {
         panic!(
-            "UnsupportedOperationException: Not keeping edges: {:?}",
+            "java.lang.UnsupportedOperationException: Not keeping edges: {:?}",
             self
         )
     }

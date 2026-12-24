@@ -396,6 +396,7 @@ dependencies = [
  "blaze_options",
  "blaze_packages",
  "blaze_protos",
+ "blaze_shell",
  "blaze_sky_analysis",
  "blaze_sky_loading",
  "blaze_sky_top",
@@ -806,6 +807,7 @@ dependencies = [
  "blaze_protos",
  "blaze_util",
  "indexmap",
+ "parking_lot",
  "regex",
  "thiserror",
 ]

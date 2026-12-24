@@ -318,6 +318,38 @@ impl Fixture {
     }
 }
 
+// PORT: no Java counterpart. GlobsFunction keeps one regex pattern cache for its life
+// (GlobsFunction.java:73) and the GLOB function one that complete() replaces
+// (GlobFunction.java:56-59); PatternWithWildcardProducer passes it to UnixGlob.matches
+// (PatternWithWildcardProducer.java:112), which caches a segment only when it needs a regex
+// (UnixGlob.java:245-247; "b*r*" does, "foo" is no wildcard segment). Not oracle-checked.
+#[test]
+fn blaze_only_wildcard_segments_enter_the_regex_pattern_caches() {
+    let f = Fixture::new();
+    let config = &f.setup.config;
+    f.query_globs_value(&f.globs_key("foo/b*r*", GlobberOperation::FilesAndDirs))
+        .unwrap();
+    assert_eq!(
+        config.globs_function.regex_pattern_cache_keys(),
+        vec!["b*r*"]
+    );
+    assert!(config.glob_function.regex_pattern_cache_keys().is_empty());
+
+    let glob_key = SkyKey::new(f.glob_key("foo/b*r*", GlobberOperation::FilesAndDirs));
+    assert!(!f.evaluate(&glob_key).has_error());
+    assert_eq!(
+        config.glob_function.regex_pattern_cache_keys(),
+        vec!["b*r*"]
+    );
+
+    config.glob_function.complete();
+    assert!(config.glob_function.regex_pattern_cache_keys().is_empty());
+    assert_eq!(
+        config.globs_function.regex_pattern_cache_keys(),
+        vec!["b*r*"]
+    );
+}
+
 fn path_strings(matches: &HashSet<PathFragment>) -> BTreeSet<String> {
     matches
         .iter()

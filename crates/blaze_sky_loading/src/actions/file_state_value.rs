@@ -642,11 +642,12 @@ impl FileStateValue {
                 size,
                 contents_proxy.pretty_print()
             ),
-            // Java: com/google/devtools/build/lib/actions/FileStateValue.java:509 RegularFileStateValueWithMetadata.prettyPrint
-            // PORT: Java prints the FileArtifactValue's toString; Blaze prints its Debug form.
-            FileStateValue::RegularFileWithMetadata(m) => {
-                format!("regular file with size of {} and {:?}", m.size, m.metadata)
-            }
+            // Java: com/google/devtools/build/lib/actions/FileStateValue.java:510 RegularFileStateValueWithMetadata.prettyPrint
+            FileStateValue::RegularFileWithMetadata(m) => format!(
+                "regular file with size of {} and {}",
+                m.size,
+                m.metadata.java_to_string()
+            ),
             FileStateValue::SpecialFile { contents_proxy } => {
                 format!("special file with {}", contents_proxy.pretty_print())
             }
@@ -657,7 +658,7 @@ impl FileStateValue {
     }
 }
 
-// Java: com/google/devtools/build/lib/actions/FileStateValue.java:293 FileStateValue.toString
+// Java: com/google/devtools/build/lib/actions/FileStateValue.java:294 FileStateValue.toString
 impl fmt::Display for FileStateValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -681,11 +682,11 @@ impl fmt::Display for FileStateValue {
                 "RegularFileStateValueWithContentsProxy{{size={}, contentsProxy={}}}",
                 size, contents_proxy
             ),
-            // Java: com/google/devtools/build/lib/actions/FileStateValue.java:504 RegularFileStateValueWithMetadata.toString
+            // Java: com/google/devtools/build/lib/actions/FileStateValue.java:505 RegularFileStateValueWithMetadata.toString
             FileStateValue::RegularFileWithMetadata(m) => write!(
                 f,
-                "RegularFileStateValueWithMetadata{{metadata={:?}}}",
-                m.metadata
+                "RegularFileStateValueWithMetadata{{metadata={}}}",
+                m.metadata.java_to_string()
             ),
             _ => f.write_str(&self.pretty_print()),
         }
@@ -733,6 +734,21 @@ mod regular_file_with_metadata_tests {
             digest: digest.to_vec(),
             size,
         })))
+    }
+
+    // Blaze: Java's toString and prettyPrint format the metadata with its own toString
+    // (FileStateValue.java:505 and :510), which `java_to_string` gives.
+    #[test]
+    fn blaze_only_metadata_prints_its_java_to_string() {
+        let v = value(&[1, 2], 7);
+        assert_eq!(
+            v.to_string(),
+            "RegularFileStateValueWithMetadata{metadata=Remote{size=7}}"
+        );
+        assert_eq!(
+            v.pretty_print(),
+            "regular file with size of 7 and Remote{size=7}"
+        );
     }
 
     #[test]

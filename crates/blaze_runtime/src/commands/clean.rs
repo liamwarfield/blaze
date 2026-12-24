@@ -224,10 +224,16 @@ impl CleanCommand {
         {
             match output_service.clean() {
                 Ok(()) => {}
+                // InterruptedException is not an ExecException: it leaves actuallyClean
+                // (CleanCommand.java:217), and exec ends the command as "clean interrupted"
+                // (CleanCommand.java:148-152).
+                Err(blaze_exec::actions::ExecException::Interrupted) => {
+                    return Err(CleanError::Interrupted);
+                }
                 Err(e) => {
                     return Err(CleanError::Clean(CleanException::new(
                         Code::OutputServiceCleanFailure,
-                        e.message,
+                        e.get_message(),
                     )));
                 }
             }

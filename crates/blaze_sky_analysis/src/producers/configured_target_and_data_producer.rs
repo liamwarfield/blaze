@@ -56,8 +56,9 @@ pub trait ConfiguredTargetAndDataSink {
 /// Computes the [`ConfiguredTargetAndData`] of a key (Java `ConfiguredTargetAndDataProducer`):
 /// the configured target, then its configuration and package.
 ///
-/// PORT: `RemoteConfiguredTargetValue` (remote analysis caching) is not ported: every value is a
-/// local `ConfiguredTargetValue`, whose package is looked up.
+/// PORT: skipped, `RemoteConfiguredTargetValue` (remote analysis caching, out of scope:
+/// docs/not-ported.md, row "remote analysis caching", 2026-12-04): every value is a local
+/// `ConfiguredTargetValue`, whose package is looked up.
 // Java: com/google/devtools/build/lib/analysis/producers/ConfiguredTargetAndDataProducer.java:43 ConfiguredTargetAndDataProducer
 pub struct ConfiguredTargetAndDataProducer<'a> {
     key: ConfiguredTargetKey,

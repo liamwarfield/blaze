@@ -741,14 +741,50 @@ pub fn should_upload_local_results_to_remote_cache(
 /// transfer that ends with an interruption (`errors::is_interrupted`) is Java's
 /// `InterruptedException`: the transfers after it are dropped, which cancels them. So is an
 /// interrupt of the waiting thread (`blaze_shell::thread_interrupt`): every transfer is dropped.
-// Java: com/google/devtools/build/lib/remote/util/Utils.java:555 Utils.waitForBulkTransfer
+/// A transfer that fails with an unchecked exception is a crash, as at `getFromFuture`
+/// (Utils.java:117); the transfers after it are dropped as well, where Java leaves them running.
+///
+/// Utils.java:555 waitForBulkTransfer; its body is
+/// [`wait_for_bulk_transfer_keeping_unchecked`], which carries the marker.
 pub fn wait_for_bulk_transfer<I, F, T>(transfers: I) -> io::Result<()>
+where
+    I: IntoIterator<Item = F>,
+    F: Future<Output = io::Result<T>>,
+{
+    match wait_for_bulk_transfer_keeping_unchecked(transfers) {
+        Ok(()) => Ok(()),
+        Err(BulkTransferWaitError::Checked(e)) => Err(e),
+        // A crash, as at get_from_future.
+        Err(BulkTransferWaitError::Unchecked(_, unchecked)) => panic!("{unchecked}"),
+    }
+}
+
+/// How [`wait_for_bulk_transfer_keeping_unchecked`] fails.
+pub(crate) enum BulkTransferWaitError {
+    /// What `waitForBulkTransfer` throws: an `InterruptedException` or a
+    /// `BulkTransferException`.
+    Checked(io::Error),
+    /// An unchecked exception of a transfer (`getFromFuture`'s `throwIfUnchecked`,
+    /// Utils.java:117), which leaves `waitForBulkTransfer` past its catches; the error and its
+    /// `toString()`. The caller crashes with it after its own `catch (Exception e)`.
+    Unchecked(io::Error, String),
+}
+
+/// [`wait_for_bulk_transfer`] for a caller that catches `Exception` around it
+/// (RemoteExecutionService.java:1374-1382): the unchecked exception comes back as
+/// [`BulkTransferWaitError::Unchecked`] instead of a crash here, so that the caller can run its
+/// catch block first and crash after it.
+// Java: com/google/devtools/build/lib/remote/util/Utils.java:555 Utils.waitForBulkTransfer
+pub(crate) fn wait_for_bulk_transfer_keeping_unchecked<I, F, T>(
+    transfers: I,
+) -> Result<(), BulkTransferWaitError>
 where
     I: IntoIterator<Item = F>,
     F: Future<Output = io::Result<T>>,
 {
     let mut bulk_transfer_exception: Option<BulkTransferException> = None;
     let mut interrupted_exception: Option<io::Error> = None;
+    let mut unchecked_exception: Option<(io::Error, String)> = None;
     let mut interrupted = blaze_shell::thread_interrupt::is_current_interrupted();
     let mut pending: FuturesOrdered<F> = transfers.into_iter().collect();
     // `getFromFuture(transfer)` throws InterruptedException when the waiting thread is
@@ -763,6 +799,12 @@ where
                     break;
                 }
                 Err(e) => {
+                    // getFromFuture's throwIfUnchecked (Utils.java:117): the unchecked exception
+                    // leaves the loop and the method, past their catches.
+                    if let Some(unchecked) = errors::unchecked_exception_to_string(&e) {
+                        unchecked_exception = Some((e, unchecked));
+                        break;
+                    }
                     bulk_transfer_exception
                         .get_or_insert_with(BulkTransferException::new)
                         .add(e);
@@ -770,6 +812,9 @@ where
             }
         }
     });
+    if let Some((e, unchecked)) = unchecked_exception {
+        return Err(BulkTransferWaitError::Unchecked(e, unchecked));
+    }
     if interrupted_exception.is_some() || waited.is_none() {
         // catch (InterruptedException e): interrupted = Thread.interrupted() || interrupted;
         interrupted = blaze_shell::thread_interrupt::interrupted() || interrupted;
@@ -785,10 +830,12 @@ where
     }
     if let Some(interrupted_exception) = interrupted_exception {
         // PORT: `interruptedException.addSuppressed(bulkTransferException)` has no counterpart.
-        return Err(interrupted_exception);
+        return Err(BulkTransferWaitError::Checked(interrupted_exception));
     }
     if let Some(bulk_transfer_exception) = bulk_transfer_exception {
-        return Err(bulk_transfer_exception.into());
+        return Err(BulkTransferWaitError::Checked(
+            bulk_transfer_exception.into(),
+        ));
     }
     Ok(())
 }
@@ -810,7 +857,12 @@ where
         let error = match transfer {
             Ok(()) => continue,
             Err(e) if errors::is_interrupted(&e) => return Err(e),
-            Err(e) => e,
+            // An unchecked cause is wrapped: `new IOException(cause)` (Utils.java:611-613),
+            // whose message is the cause's toString().
+            Err(e) => match errors::unchecked_exception_to_string(&e) {
+                Some(unchecked) => errors::io_exception_with_cause(unchecked, e),
+                None => e,
+            },
         };
 
         bulk_transfer_exception
@@ -862,4 +914,42 @@ pub fn create_exec_exception_from_remote_execution_capabilities_exception(
         },
     )
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rejection() -> io::Error {
+        crate::authandtls::google_json::runtime_exception_without_message(
+            "java.util.concurrent.RejectedExecutionException",
+        )
+    }
+
+    /// Not in the Java tests: `waitForBulkTransfer` waits with `getFromFuture`, whose
+    /// unchecked rethrow (Utils.java:117) leaves the method as a crash; `mergeBulkTransfer`
+    /// wraps the same exception as `new IOException(cause)` (Utils.java:611-613).
+    #[test]
+    fn blaze_only_unchecked_transfer_failure_is_a_crash_or_wrapped() {
+        let payload = std::panic::catch_unwind(|| {
+            wait_for_bulk_transfer([
+                Box::pin(async { Err::<(), _>(errors::io_exception("x")) })
+                    as futures::future::BoxFuture<'static, io::Result<()>>,
+                Box::pin(async { Err::<(), _>(rejection()) })
+                    as futures::future::BoxFuture<'static, io::Result<()>>,
+            ])
+        })
+        .expect_err("an unchecked exception is a crash");
+        assert_eq!(
+            payload.downcast_ref::<String>().map(String::as_str),
+            Some("java.util.concurrent.RejectedExecutionException")
+        );
+        let e = crate::runtime::block_on(merge_bulk_transfer([async { Err(rejection()) }]))
+            .unwrap_err();
+        let bulk = errors::downcast_ref::<BulkTransferException>(&e).expect("bulk");
+        assert_eq!(
+            bulk.get_message(),
+            "java.util.concurrent.RejectedExecutionException"
+        );
+    }
 }

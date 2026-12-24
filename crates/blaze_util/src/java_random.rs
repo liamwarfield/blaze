@@ -13,6 +13,8 @@ const MULTIPLIER: i64 = 0x5DEE_CE66D;
 const ADDEND: i64 = 0xB;
 // Java (JDK): java/util/Random.java:300 Random.mask
 const MASK: i64 = (1_i64 << 48) - 1;
+// Java (JDK): java/util/Random.java:302 Random.DOUBLE_UNIT
+const DOUBLE_UNIT: f64 = 1.0 / (1_u64 << 53) as f64;
 
 /// A seeded `java.util.Random`. Every method takes `&self`: the state is one atomic word that
 /// each draw advances with a compare-and-set loop, so one instance may be shared between threads
@@ -104,6 +106,24 @@ impl Random {
             }
         }
         r
+    }
+
+    /// `nextLong()`: a 32-bit draw shifted into the upper half, plus a second 32-bit draw taken
+    /// as a signed value (a negative second draw lowers the upper half by one).
+    // Java (JDK): java/util/Random.java:584 Random.nextLong
+    pub fn next_long(&self) -> i64 {
+        let high = i64::from(self.next(32));
+        let low = i64::from(self.next(32));
+        (high << 32).wrapping_add(low)
+    }
+
+    /// `nextDouble()`: 53 bits, 26 from one draw above 27 from the next, times 2^-53, so the
+    /// result lies in `[0, 1)`.
+    // Java (JDK): java/util/Random.java:691 Random.nextDouble
+    pub fn next_double(&self) -> f64 {
+        let high = i64::from(self.next(26));
+        let low = i64::from(self.next(27));
+        ((high << 27) + low) as f64 * DOUBLE_UNIT
     }
 
     /// `nextBoolean()`: one bit of one draw.

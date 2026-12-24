@@ -2,6 +2,8 @@
 //!
 //! PORT: `DigestUtils` belongs to `lib/vfs`; it lives here, beside its users.
 
+use blaze_util::bounded_cache::BoundedCache;
+
 /// Keys used to cache the values of the digests for files where we don't have fast digests. The
 /// cache keys are derived from many properties of the file metadata in an attempt to be able to
 /// detect most file changes.
@@ -28,7 +30,8 @@ impl CacheKey {
     }
 }
 
-/// The statistics of the digest cache (Caffeine's `CacheStats`, the counters this port records).
+/// The statistics of the digest cache (Caffeine's `CacheStats`, the counters this port records),
+/// read from the [`BoundedCache`]'s counters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CacheStats {
     pub hit_count: i64,
@@ -57,66 +60,14 @@ impl CacheStats {
     }
 }
 
-/// `Caffeine.newBuilder().maximumSize(maximumSize).recordStats().build()`.
-///
-/// PORT: Caffeine evicts by its W-TinyLFU policy; this cache evicts the least recently used
-/// entry. Hits and misses do not depend on the policy until the cache is full (default
-/// capacity 50,000 entries).
-struct DigestCache {
-    maximum_size: u64,
-    entries: std::collections::HashMap<CacheKey, (Vec<u8>, u64)>,
-    clock: u64,
-    stats: CacheStats,
-}
-
-impl DigestCache {
-    fn new(maximum_size: u64) -> DigestCache {
-        DigestCache {
-            maximum_size,
-            entries: std::collections::HashMap::new(),
-            clock: 0,
-            stats: CacheStats::default(),
-        }
-    }
-
-    fn get_if_present(&mut self, key: &CacheKey) -> Option<Vec<u8>> {
-        self.clock += 1;
-        match self.entries.get_mut(key) {
-            Some((digest, used)) => {
-                *used = self.clock;
-                self.stats.hit_count += 1;
-                Some(digest.clone())
-            }
-            None => {
-                self.stats.miss_count += 1;
-                None
-            }
-        }
-    }
-
-    fn put(&mut self, key: CacheKey, digest: Vec<u8>) {
-        self.clock += 1;
-        self.entries.insert(key, (digest, self.clock));
-        while self.entries.len() as u64 > self.maximum_size {
-            let oldest = self
-                .entries
-                .iter()
-                .min_by_key(|(_, (_, used))| *used)
-                .map(|(k, _)| k.clone())
-                .expect("non-empty");
-            self.entries.remove(&oldest);
-            self.stats.eviction_count += 1;
-        }
-    }
-
-    fn invalidate_all(&mut self) {
-        self.entries.clear();
-    }
-}
-
 /// Global cache of files to their digests. This is `None` when the cache is disabled.
+///
+/// PORT: `Caffeine.newBuilder().maximumSize(maximumSize).recordStats().build()` (:88) is a
+/// [`BoundedCache`] with the bound of `--cache_computed_file_digests`; which entry leaves a full
+/// cache is not ported (docs/not-ported.md, 2026-12-23).
 // Java: com/google/devtools/build/lib/vfs/DigestUtils.java:71 DigestUtils.globalCache
-static GLOBAL_CACHE: parking_lot::Mutex<Option<DigestCache>> = parking_lot::Mutex::new(None);
+static GLOBAL_CACHE: parking_lot::Mutex<Option<BoundedCache<CacheKey, Vec<u8>>>> =
+    parking_lot::Mutex::new(None);
 
 /// Port of `DigestUtils`.
 // Java: com/google/devtools/build/lib/vfs/DigestUtils.java:32 DigestUtils
@@ -136,7 +87,10 @@ impl DigestUtils {
         *GLOBAL_CACHE.lock() = if maximum_size == 0 {
             None
         } else {
-            Some(DigestCache::new(maximum_size as u64))
+            // The cache builder's maximumSize (:88; the library is not in Bazel's tree) refuses a
+            // negative size: the oracle crashes with this exception and message.
+            blaze_util::check_argument!(maximum_size >= 0, "maximum size must not be negative");
+            Some(BoundedCache::new(Some(maximum_size as u64)))
         };
     }
 
@@ -144,7 +98,7 @@ impl DigestUtils {
     /// initialized.
     // Java: com/google/devtools/build/lib/vfs/DigestUtils.java:96 DigestUtils.clearCache
     pub fn clear_cache() {
-        if let Some(cache) = GLOBAL_CACHE.lock().as_mut() {
+        if let Some(cache) = GLOBAL_CACHE.lock().as_ref() {
             cache.invalidate_all();
         }
     }
@@ -156,7 +110,14 @@ impl DigestUtils {
         GLOBAL_CACHE
             .lock()
             .as_ref()
-            .map(|cache| cache.stats)
+            .map(|cache| {
+                let stats = cache.stats();
+                CacheStats {
+                    hit_count: stats.hit_count as i64,
+                    miss_count: stats.miss_count as i64,
+                    eviction_count: stats.eviction_count as i64,
+                }
+            })
             .expect("NullPointerException: configureCache() must have been called with a size >= 0")
     }
 
@@ -197,7 +158,7 @@ impl DigestUtils {
                 Some(status) => CacheKey::new(path, status),
                 None => CacheKey::new(path, &path.stat()?),
             };
-            if let Some(cache) = GLOBAL_CACHE.lock().as_mut()
+            if let Some(cache) = GLOBAL_CACHE.lock().as_ref()
                 && let Some(digest) = cache.get_if_present(&k)
             {
                 return Ok(digest);
@@ -208,7 +169,7 @@ impl DigestUtils {
         let digest = path.get_digest()?;
 
         if let Some(key) = key
-            && let Some(cache) = GLOBAL_CACHE.lock().as_mut()
+            && let Some(cache) = GLOBAL_CACHE.lock().as_ref()
         {
             cache.put(key, digest.clone());
         }

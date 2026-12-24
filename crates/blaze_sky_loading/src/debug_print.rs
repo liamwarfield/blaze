@@ -240,26 +240,14 @@ fn ignored_subdirectories_value_to_string(value: &IgnoredSubdirectoriesValue) ->
     format!("{:?}", value.as_ignored_subdirectories())
 }
 
-/// The Java `toString` of a [`FileStateValue`].
+/// The Java `toString` of a [`FileStateValue`]: its Display.
 // Java: com/google/devtools/build/lib/actions/FileStateValue.java:294 FileStateValue.toString
 fn file_state_value_to_string(value: &FileStateValue) -> String {
-    match value {
-        // Java: com/google/devtools/build/lib/actions/FileStateValue.java:505 RegularFileStateValueWithMetadata.toString
-        // `MoreObjects.toStringHelper(this).add("metadata", metadata)`.
-        FileStateValue::RegularFileWithMetadata(m) => format!(
-            "RegularFileStateValueWithMetadata{{metadata={}}}",
-            m.get_metadata().java_to_string()
-        ),
-        // The other variants' Display is Java's toString (prettyPrint, or toStringHelper for
-        // RegularFileStateValueWithDigest and RegularFileStateValueWithContentsProxy).
-        _ => value.to_string(),
-    }
+    value.to_string()
 }
 
 // Java: com/google/devtools/build/lib/actions/FileValue.java:226 FileValue
 fn file_value_to_string(value: &FileValue) -> String {
-    // Every variant prints its real FileStateValue; check it as file_state_value_to_string does.
-    file_state_value_to_string(value.real_file_state_value());
     value.to_string()
 }
 

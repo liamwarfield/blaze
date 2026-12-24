@@ -383,8 +383,7 @@ impl EvaluationProgressReceiver for SkyframeProgressReceiver {
             }
         }
 
-        // PORT: the `SkyKeyStateReceiver` call that Java makes before this check is not ported
-        // (type documentation).
+        // PORT: skipped, no caller sets a receiver at the pin (WorkspaceBuilder.setSkyKeyStateReceiver, WorkspaceBuilder.java:237), so it is NULL_INSTANCE: SkyKeyStateReceiver.evaluated
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3578 SkyframeProgressReceiver.evaluated
         if self.ignore_invalidations() {
             return;

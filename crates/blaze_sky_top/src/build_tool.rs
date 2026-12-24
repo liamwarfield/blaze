@@ -2,11 +2,12 @@
 //! `buildTargets`, `buildTargetsWithoutMergedAnalysisExecution`, `evaluateTargetPatterns`) and
 //! the parts of `buildtool/BuildRequest.java` it reads.
 //!
-//! PORT: `buildTargetsWithoutMergedAnalysisExecution` is the one path (Skymeld's
-//! `buildTargetsWithMergedAnalysisExecution` is not ported); the execution phase is the
-//! command's (`ExecutionPhase`). A build whose targets have a PROJECT.scl and remote analysis
-//! caching fail loudly (`project.rs`). `stopRequest` (the build-completion lines) belongs to the
-//! command.
+//! PORT: this file holds the path without merged analysis and execution
+//! (`buildTargetsWithoutMergedAnalysisExecution`); Skymeld's
+//! `buildTargetsWithMergedAnalysisExecution` is blaze_buildtool `buildtool/build_tool.rs`. The
+//! execution phase is the command's (`ExecutionPhase`). A build whose targets have a PROJECT.scl
+//! and remote analysis caching fail loudly (`project.rs`). `stopRequest` (the build-completion
+//! lines) belongs to the command.
 
 use std::sync::Arc;
 
@@ -629,6 +630,45 @@ pub trait AqueryDumpAfterBuild {
     ) -> Result<(), String>;
 }
 
+/// What the `catch (InterruptedException e)` block of `processRequest` reads from the command
+/// (BuildTool.java:943-960): the runtime's crash exit code, the pending exception of a module,
+/// the event bus and the build result.
+///
+/// PORT: the port's seam. Java reads these from `env` (`CommandEnvironment`, its `BlazeRuntime`)
+/// and from `result` (`BuildResult`), which this crate cannot name; the command that constructs
+/// the `BuildTool` hands one object over ([`BuildTool::with_command_environment`]). Every
+/// implementor answers from the command's own runtime: cquery and aquery reach the same block
+/// in Java with the same runtime, so no implementor answers with a default.
+pub trait CommandEnvironmentForInterruption {
+    /// `env.getRuntime().getCrashExitCode()`.
+    // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:713 BlazeRuntime.getCrashExitCode
+    fn get_crash_exit_code(&self) -> Option<DetailedExitCode>;
+
+    /// `env.getPendingException()`.
+    // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:823 CommandEnvironment.getPendingException
+    fn get_pending_exception(&self) -> Option<PendingException>;
+
+    /// `env.getEventBus()`.
+    // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:511 CommandEnvironment.getEventBus
+    fn get_event_bus(&self) -> Arc<dyn blaze_events::EventBus>;
+
+    /// `result.setCatastrophe()`.
+    // Java: com/google/devtools/build/lib/buildtool/BuildResult.java:132 BuildResult.setCatastrophe
+    fn set_catastrophe(&self);
+}
+
+/// The parts of a module's pending `AbruptExitException` that `processRequest` reads: its
+/// message, which `reportExceptionError` prints, and its detailed exit code.
+///
+/// PORT: the message is a `String`, not an `Option`: AbruptExitException.java's constructors
+/// pass `detailedExitCode.getFailureDetail().getMessage()` (a proto string, never null) to
+/// `super`, so `reportExceptionError`'s null check (BuildTool.java:853) never skips it.
+#[derive(Clone, Debug)]
+pub struct PendingException {
+    pub message: String,
+    pub detailed_exit_code: DetailedExitCode,
+}
+
 pub trait BuildEventHooks {
     /// At the start of the `try` block of `BuildTool.buildTargets`: `BuildStartingEvent`.
     ///
@@ -745,6 +785,9 @@ pub struct BuildTool<'a> {
     /// ([`BuildTool::with_quiescing_executors`]).
     quiescing_executors:
         Option<Arc<dyn blaze_util::concurrent::quiescing_executors::QuiescingExecutors>>,
+    /// `env` and `result` as the `catch (InterruptedException e)` block of `processRequest` reads
+    /// them (see [`CommandEnvironmentForInterruption`]).
+    command_environment: Option<&'a dyn CommandEnvironmentForInterruption>,
     /// The message of the `BuildFailedException` that `processRequest` caught (`Some(None)`:
     /// Java's null message); `None` when it caught none.
     ///
@@ -776,6 +819,7 @@ impl<'a> BuildTool<'a> {
             analysis_and_execution_entered: std::sync::atomic::AtomicBool::new(false),
             tracks_state_for_incrementality,
             quiescing_executors: None,
+            command_environment: None,
             build_failed_message: parking_lot::Mutex::new(None),
         }
     }
@@ -798,6 +842,24 @@ impl<'a> BuildTool<'a> {
     ) -> &dyn blaze_util::concurrent::quiescing_executors::QuiescingExecutors {
         self.quiescing_executors.as_deref().expect(
             "IllegalStateException: the BuildTool was built without with_quiescing_executors",
+        )
+    }
+
+    /// The command's environment as `processRequest`'s interruption handling reads it (see
+    /// [`CommandEnvironmentForInterruption`]).
+    pub fn with_command_environment(
+        mut self,
+        command_environment: &'a dyn CommandEnvironmentForInterruption,
+    ) -> Self {
+        self.command_environment = Some(command_environment);
+        self
+    }
+
+    /// `env` and `result` of `processRequest`. A `BuildTool` built without
+    /// [`BuildTool::with_command_environment`] has none, and fails here rather than guess one.
+    fn command_environment(&self) -> &dyn CommandEnvironmentForInterruption {
+        self.command_environment.expect(
+            "IllegalStateException: the BuildTool was built without with_command_environment",
         )
     }
 
@@ -908,22 +970,9 @@ impl<'a> BuildTool<'a> {
                 }
                 DetailedExitCode::of_exit_code(exit_code_of(&failure_detail), failure_detail)
             }
+            // catch (InterruptedException e)
             Err(BuildToolError::Interrupted) => {
-                let message = "build interrupted";
-                self.reporter.handle(&Event::error(message));
-                // Java: env.getEventBus().post(new BuildInterruptedEvent()).
-                // PORT: not posted here: the event's class lives in blaze_bep, which this crate
-                // does not depend on. The command has to post it when it gets this exit code
-                // back (the test summary and the build event stream subscribe to it).
-                DetailedExitCode::of_exit_code(
-                    INTERRUPTED_EXIT_CODE,
-                    FailureDetail {
-                        message: message.to_owned(),
-                        category: Some(Category::Interrupted(Interrupted {
-                            code: interrupted::Code::Interrupted as i32,
-                        })),
-                    },
-                )
+                handle_interrupted_build(&*self.reporter, self.command_environment())
             }
             // catch (TargetParsingException | LoadingFailedException e)
             Err(BuildToolError::TargetParsing {
@@ -1589,6 +1638,218 @@ fn dump_skyframe_memory(
          objects",
     ));
     Ok(())
+}
+
+/// The `catch (InterruptedException e)` block of `processRequest`: a crash exit code of the
+/// runtime, else the code of a module's pending exception (reported), is the build's exit code
+/// and sets the catastrophe; only a plain interruption reports "build interrupted" and posts
+/// `BuildInterruptedEvent` on the event bus (not through the reporter: `Reporter.post` would
+/// also hand it to the reporter's extended handlers, Reporter.java:136-146).
+// Java: com/google/devtools/build/lib/buildtool/BuildTool.java:892 BuildTool.processRequest
+fn handle_interrupted_build(
+    reporter: &dyn ExtendedEventHandler,
+    env: &dyn CommandEnvironmentForInterruption,
+) -> DetailedExitCode {
+    // We may have been interrupted by an error, or the user's interruption may have raced with
+    // an error, so check to see if we should report that error code instead.
+    let mut detailed_exit_code = env.get_crash_exit_code();
+    let environment_pending_abrupt_exit_exception = env.get_pending_exception();
+    if detailed_exit_code.is_none()
+        && let Some(pending) = environment_pending_abrupt_exit_exception
+    {
+        detailed_exit_code = Some(pending.detailed_exit_code);
+        // Report the exception from the environment - the exception we're handling here is just
+        // an interruption.
+        // reportExceptionError(environmentPendingAbruptExitException) (BuildTool.java:852).
+        reporter.handle(&Event::error(pending.message));
+    }
+    match detailed_exit_code {
+        None => {
+            let message = "build interrupted";
+            // InterruptedFailureDetails.detailedExitCode(message)
+            let detailed_exit_code = DetailedExitCode::of_exit_code(
+                INTERRUPTED_EXIT_CODE,
+                FailureDetail {
+                    message: message.to_owned(),
+                    category: Some(Category::Interrupted(Interrupted {
+                        code: interrupted::Code::Interrupted as i32,
+                    })),
+                },
+            );
+            reporter.handle(&Event::error(message));
+            env.get_event_bus().post(Arc::new(
+                blaze_bep::events::buildtool_events::BuildInterruptedEvent,
+            ));
+            detailed_exit_code
+        }
+        Some(detailed_exit_code) => {
+            env.set_catastrophe();
+            detailed_exit_code
+        }
+    }
+}
+
+#[cfg(test)]
+mod interrupted_build_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use blaze_bep::events::buildtool_events::BuildInterruptedEvent;
+    use blaze_events::{EventKind, Postable, StoredEventHandler};
+    use blaze_protos::failure_details::{
+        Crash, FailureDetail, Interrupted, crash, failure_detail::Category, interrupted,
+    };
+    use blaze_query_engine::DetailedExitCode;
+
+    use super::{CommandEnvironmentForInterruption, PendingException, handle_interrupted_build};
+
+    #[derive(Default)]
+    struct RecordingBus {
+        posted: parking_lot::Mutex<Vec<Arc<dyn Postable>>>,
+    }
+
+    impl blaze_events::EventBus for RecordingBus {
+        fn post(&self, event: Arc<dyn Postable>) {
+            self.posted.lock().push(event);
+        }
+    }
+
+    struct FakeEnvironment {
+        crash_exit_code: Option<DetailedExitCode>,
+        pending_exception: Option<PendingException>,
+        bus: Arc<RecordingBus>,
+        catastrophe: AtomicBool,
+    }
+
+    impl FakeEnvironment {
+        fn new(
+            crash_exit_code: Option<DetailedExitCode>,
+            pending_exception: Option<PendingException>,
+        ) -> Self {
+            FakeEnvironment {
+                crash_exit_code,
+                pending_exception,
+                bus: Arc::new(RecordingBus::default()),
+                catastrophe: AtomicBool::new(false),
+            }
+        }
+
+        fn build_interrupted_events_posted(&self) -> usize {
+            self.bus
+                .posted
+                .lock()
+                .iter()
+                .filter(|event| {
+                    let event: &dyn std::any::Any = event.as_ref();
+                    event.downcast_ref::<BuildInterruptedEvent>().is_some()
+                })
+                .count()
+        }
+    }
+
+    impl CommandEnvironmentForInterruption for FakeEnvironment {
+        fn get_crash_exit_code(&self) -> Option<DetailedExitCode> {
+            self.crash_exit_code.clone()
+        }
+        fn get_pending_exception(&self) -> Option<PendingException> {
+            self.pending_exception.clone()
+        }
+        fn get_event_bus(&self) -> Arc<dyn blaze_events::EventBus> {
+            self.bus.clone()
+        }
+        fn set_catastrophe(&self) {
+            self.catastrophe.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn crash_exit_code() -> DetailedExitCode {
+        DetailedExitCode::of_exit_code(
+            37,
+            FailureDetail {
+                message: "crashed".to_owned(),
+                category: Some(Category::Crash(Crash {
+                    code: crash::Code::CrashUnknown as i32,
+                    ..Default::default()
+                })),
+            },
+        )
+    }
+
+    fn pending_exception() -> PendingException {
+        PendingException {
+            message: "out of memory, a module asked to exit".to_owned(),
+            detailed_exit_code: DetailedExitCode::of_exit_code(
+                33,
+                FailureDetail {
+                    message: "out of memory, a module asked to exit".to_owned(),
+                    category: Some(Category::Crash(Crash {
+                        code: crash::Code::CrashOom as i32,
+                        ..Default::default()
+                    })),
+                },
+            ),
+        }
+    }
+
+    /// Blaze only: BuildTool.java:953-957, a plain interruption: "build interrupted" as an error,
+    /// the INTERRUPTED exit code, one `BuildInterruptedEvent` on the bus, no catastrophe.
+    #[test]
+    fn blaze_only_plain_interruption_reports_and_posts_one_build_interrupted_event() {
+        let events = StoredEventHandler::new();
+        let env = FakeEnvironment::new(None, None);
+        let code = handle_interrupted_build(&events, &env);
+        assert_eq!(
+            code,
+            DetailedExitCode::of_exit_code(
+                8,
+                FailureDetail {
+                    message: "build interrupted".to_owned(),
+                    category: Some(Category::Interrupted(Interrupted {
+                        code: interrupted::Code::Interrupted as i32,
+                    })),
+                },
+            )
+        );
+        let collected = events.get_events();
+        assert_eq!(collected.len(), 1);
+        assert_eq!(collected[0].get_kind(), EventKind::Error);
+        assert_eq!(collected[0].get_message(), "build interrupted");
+        assert_eq!(env.build_interrupted_events_posted(), 1);
+        assert_eq!(env.bus.posted.lock().len(), 1);
+        assert!(!env.catastrophe.load(Ordering::SeqCst));
+    }
+
+    /// Blaze only: BuildTool.java:946, :959: the runtime's crash exit code wins over a pending
+    /// exception, nothing is reported or posted, and the catastrophe is set.
+    #[test]
+    fn blaze_only_crash_exit_code_wins_and_sets_the_catastrophe() {
+        let events = StoredEventHandler::new();
+        let env = FakeEnvironment::new(Some(crash_exit_code()), Some(pending_exception()));
+        let code = handle_interrupted_build(&events, &env);
+        assert_eq!(code, crash_exit_code());
+        assert!(events.is_empty());
+        assert!(env.bus.posted.lock().is_empty());
+        assert!(env.catastrophe.load(Ordering::SeqCst));
+    }
+
+    /// Blaze only: BuildTool.java:947-951, :959: without a crash exit code, a module's pending
+    /// exception gives the exit code and is reported; nothing is posted; the catastrophe is set.
+    #[test]
+    fn blaze_only_pending_exception_is_reported_and_its_code_returned() {
+        let events = StoredEventHandler::new();
+        let env = FakeEnvironment::new(None, Some(pending_exception()));
+        let code = handle_interrupted_build(&events, &env);
+        assert_eq!(code, pending_exception().detailed_exit_code);
+        let collected = events.get_events();
+        assert_eq!(collected.len(), 1);
+        assert_eq!(collected[0].get_kind(), EventKind::Error);
+        assert_eq!(
+            collected[0].get_message(),
+            "out of memory, a module asked to exit"
+        );
+        assert!(env.bus.posted.lock().is_empty());
+        assert!(env.catastrophe.load(Ordering::SeqCst));
+    }
 }
 
 #[cfg(test)]

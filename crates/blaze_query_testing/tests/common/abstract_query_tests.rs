@@ -2019,7 +2019,7 @@ genrule(name='y', outs=['y.out'], cmd=':')
         .collect();
     let graph = result_and_targets.get_graph();
     let in_results = |n: &TargetNode| result_and_targets.get_result_set().contains(&n.0);
-    let subgraph = graph.borrow().extract_subgraph(&in_results);
+    let subgraph = graph.lock().extract_subgraph(&in_results);
 
     // one(label): the single target of the result set with that label.
     let one = |label: &str| -> TargetNode {

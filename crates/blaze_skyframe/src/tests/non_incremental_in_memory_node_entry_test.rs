@@ -318,3 +318,19 @@ fn skips_batch_prefetch_test_temporary_deps_contains_hash_set_non_incremental_pa
         &Kind::non_incremental().partial_reevaluation(),
     );
 }
+
+// NonIncrementalInMemoryNodeEntry.java:229-231: a method that needs edges fails with Java's
+// UnsupportedOperationException, the entry's toString (AbstractInMemoryNodeEntry.java:258) in its
+// message.
+#[test]
+#[should_panic(
+    expected = "java.lang.UnsupportedOperationException: Not keeping edges: \
+                NonIncrementalInMemoryNodeEntry{"
+)]
+fn blaze_only_a_method_that_needs_edges_fails_with_unsupported_operation() {
+    let mut entry =
+        crate::non_incremental_in_memory_node_entry::NonIncrementalInMemoryNodeEntry::new(
+            shared::key("a"),
+        );
+    entry.force_rebuild();
+}

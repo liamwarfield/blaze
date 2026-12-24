@@ -758,15 +758,21 @@ impl TestRunnerAction {
                 true
             }
             Err(e) => {
-                event_handler.handle(&Event::warn(
-                    self.get_error_message_on_new_cached_test_result_error(&e.to_string()),
-                ));
+                let message =
+                    self.get_error_message_on_new_cached_test_result_error(&e.to_string());
+                // Java: com/google/devtools/build/lib/analysis/test/TestRunnerAction.java:702 TestRunnerAction.actionCacheHit
+                blaze_util::server_logger::info(
+                    "com.google.devtools.build.lib.analysis.test.TestRunnerAction",
+                    "actionCacheHit",
+                    &message,
+                );
+                event_handler.handle(&Event::warn(message));
                 false
             }
         }
     }
 
-    // Java: com/google/devtools/build/lib/analysis/test/TestRunnerAction.java:702 TestRunnerAction.getErrorMessageOnNewCachedTestResultError
+    // Java: com/google/devtools/build/lib/analysis/test/TestRunnerAction.java:712 TestRunnerAction.getErrorMessageOnNewCachedTestResultError
     pub fn get_error_message_on_new_cached_test_result_error(&self, exception_msg: &str) -> String {
         format!(
             "{}: {}",

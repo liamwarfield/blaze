@@ -12,83 +12,10 @@ use blaze_options::{OptionsClass, OptionsParser};
 use blaze_starlark::StarlarkSemantics;
 use blaze_starlark::semantics::Utf8EnforcementMode;
 use blaze_starlark::syntax::java::ast::java_double_to_string;
+use blaze_util::java_random::Random;
 
 // Java: com/google/devtools/build/lib/packages/semantics/ConsistencyTest.java:60 ConsistencyTest.NUM_RANDOM_TRIALS
 const NUM_RANDOM_TRIALS: i64 = 10;
-
-/// `java.util.Random` with a seed: a 48-bit linear congruential generator and the four methods
-/// the test calls. The class documentation binds every Java implementation to these algorithms,
-/// so a seed gives the same numbers on any JDK (JDK 25.0.1 java/util/Random.java:47-52, read
-/// from the remotejdk25 src.zip on disk). Followed: the seed set-up (Random.java:389), the state
-/// update of `next` (:418), and the specified behaviour of `nextInt(bound)` (:502), `nextLong`
-/// (:571), `nextBoolean` (:598) and `nextDouble` (:665).
-// Java (JDK): java/util/Random.java Random
-struct JavaRandom {
-    seed: u64,
-}
-
-impl JavaRandom {
-    const MULTIPLIER: u64 = 0x5DEECE66D;
-    const ADDEND: u64 = 0xB;
-    const MASK: u64 = (1 << 48) - 1;
-
-    /// `new Random(seed)`: the seed mixed with the multiplier and cut to 48 bits
-    /// (`initialScramble`, Random.java:357).
-    fn new(seed: i64) -> JavaRandom {
-        JavaRandom {
-            seed: (seed as u64 ^ Self::MULTIPLIER) & Self::MASK,
-        }
-    }
-
-    /// `next(bits)` (Random.java:432).
-    fn next(&mut self, bits: u32) -> i32 {
-        self.seed = self
-            .seed
-            .wrapping_mul(Self::MULTIPLIER)
-            .wrapping_add(Self::ADDEND)
-            & Self::MASK;
-        (self.seed >> (48 - bits)) as i64 as i32
-    }
-
-    /// `nextBoolean()` (Random.java:610): whether a one-bit draw is non-zero.
-    fn next_boolean(&mut self) -> bool {
-        self.next(1) != 0
-    }
-
-    /// `nextInt(bound)` (Random.java:549).
-    fn next_int(&mut self, bound: i32) -> i32 {
-        assert!(bound > 0, "bound must be positive");
-        let mut r = self.next(31);
-        let m = bound - 1;
-        if (bound & m) == 0 {
-            r = ((i64::from(bound) * i64::from(r)) >> 31) as i32;
-        } else {
-            let mut u = r;
-            loop {
-                r = u % bound;
-                if u.wrapping_sub(r).wrapping_add(m) >= 0 {
-                    break;
-                }
-                u = self.next(31);
-            }
-        }
-        r
-    }
-
-    /// `nextLong()` (Random.java:584): a 32-bit draw as the high half, plus a second 32-bit draw
-    /// taken as signed.
-    fn next_long(&mut self) -> i64 {
-        let high = i64::from(self.next(32)) << 32;
-        high.wrapping_add(i64::from(self.next(32)))
-    }
-
-    /// `nextDouble()` (Random.java:691): a 26-bit and a 27-bit draw joined into 53 bits, scaled
-    /// into [0, 1).
-    fn next_double(&mut self) -> f64 {
-        let high = i64::from(self.next(26)) << 27;
-        (high + i64::from(self.next(27))) as f64 * (1.0 / (1u64 << 53) as f64)
-    }
-}
 
 /// `BuildLanguageOptions.Utf8EnforcementMode.values()`, in declaration order
 /// (BuildLanguageOptions.java:813).
@@ -101,8 +28,8 @@ const UTF8_ENFORCEMENT_MODES: [(&str, Utf8EnforcementMode); 3] = [
 /// A `BuildLanguageOptions` with random fields. Takes from `rand` in the same order (for the same
 /// fields) as [`build_random_semantics`].
 // Java: com/google/devtools/build/lib/packages/semantics/ConsistencyTest.java:124 ConsistencyTest.buildRandomOptions
-fn build_random_options(rand: &mut JavaRandom) -> BuildLanguageOptions {
-    let mut b = |name: &str| format!("--{name}={}", rand.next_boolean());
+fn build_random_options(rand: &Random) -> BuildLanguageOptions {
+    let b = |name: &str| format!("--{name}={}", rand.next_boolean());
     let mut args = vec![
         // <== Add new options here in alphabetic order ==>
         b("experimental_disable_external_package"),
@@ -112,7 +39,7 @@ fn build_random_options(rand: &mut JavaRandom) -> BuildLanguageOptions {
         "--experimental_builtins_bzl_path={}",
         java_double_to_string(rand.next_double())
     ));
-    let mut b = |name: &str| format!("--{name}={}", rand.next_boolean());
+    let b = |name: &str| format!("--{name}={}", rand.next_boolean());
     args.extend([
         b("experimental_builtins_dummy"),
         b("experimental_bzl_visibility"),
@@ -135,9 +62,9 @@ fn build_random_options(rand: &mut JavaRandom) -> BuildLanguageOptions {
     ]);
     args.push(format!(
         "--incompatible_enforce_starlark_utf8={}",
-        UTF8_ENFORCEMENT_MODES[rand.next_int(UTF8_ENFORCEMENT_MODES.len() as i32) as usize].0
+        UTF8_ENFORCEMENT_MODES[rand.next_int_bound(UTF8_ENFORCEMENT_MODES.len() as i32) as usize].0
     ));
-    let mut b = |name: &str| format!("--{name}={}", rand.next_boolean());
+    let b = |name: &str| format!("--{name}={}", rand.next_boolean());
     args.extend([
         b("incompatible_locations_prefers_executable"),
         b("incompatible_no_attr_license"),
@@ -159,7 +86,7 @@ fn build_random_options(rand: &mut JavaRandom) -> BuildLanguageOptions {
 /// key at its default); every key not set here has the same default as its option, so
 /// `StarlarkSemantics::default()` stands for it.
 // Java: com/google/devtools/build/lib/packages/semantics/ConsistencyTest.java:170 ConsistencyTest.buildRandomSemantics
-fn build_random_semantics(rand: &mut JavaRandom) -> StarlarkSemantics {
+fn build_random_semantics(rand: &Random) -> StarlarkSemantics {
     let mut s = StarlarkSemantics::default();
     // <== Add new options here in alphabetic order ==>
     s.experimental_disable_external_package = rand.next_boolean();
@@ -185,7 +112,7 @@ fn build_random_semantics(rand: &mut JavaRandom) -> StarlarkSemantics {
     s.incompatible_do_not_split_linking_cmdline = rand.next_boolean();
     s.incompatible_enable_deprecated_label_apis = rand.next_boolean();
     s.incompatible_enforce_starlark_utf8 =
-        UTF8_ENFORCEMENT_MODES[rand.next_int(UTF8_ENFORCEMENT_MODES.len() as i32) as usize].1;
+        UTF8_ENFORCEMENT_MODES[rand.next_int_bound(UTF8_ENFORCEMENT_MODES.len() as i32) as usize].1;
     s.incompatible_locations_prefers_executable = rand.next_boolean();
     s.incompatible_no_attr_license = rand.next_boolean();
     s.incompatible_no_implicit_file_export = rand.next_boolean();
@@ -223,8 +150,8 @@ fn parse_options(args: &[String]) -> BuildLanguageOptions {
 fn options_to_semantics() {
     for i in 0..NUM_RANDOM_TRIALS {
         let seed = i;
-        let options = build_random_options(&mut JavaRandom::new(seed));
-        let semantics = build_random_semantics(&mut JavaRandom::new(seed));
+        let options = build_random_options(&Random::new(seed));
+        let semantics = build_random_semantics(&Random::new(seed));
         let semantics_from_options = to_starlark_semantics(&options);
         assert_eq!(semantics_from_options, semantics, "seed {seed}");
     }
@@ -236,12 +163,12 @@ fn options_to_semantics() {
 /// 0.730967787376657, `new Random(42).nextInt(3)` 2, `new Random(42).nextInt(10)` 0.
 #[test]
 fn java_random_gives_the_jdk_sequence() {
-    assert!(JavaRandom::new(0).next_boolean());
-    assert_eq!(JavaRandom::new(0).next_long(), -4962768465676381896);
+    assert!(Random::new(0).next_boolean());
+    assert_eq!(Random::new(0).next_long(), -4962768465676381896);
     assert_eq!(
-        java_double_to_string(JavaRandom::new(0).next_double()),
+        java_double_to_string(Random::new(0).next_double()),
         "0.730967787376657"
     );
-    assert_eq!(JavaRandom::new(42).next_int(3), 2);
-    assert_eq!(JavaRandom::new(42).next_int(10), 0);
+    assert_eq!(Random::new(42).next_int_bound(3), 2);
+    assert_eq!(Random::new(42).next_int_bound(10), 0);
 }

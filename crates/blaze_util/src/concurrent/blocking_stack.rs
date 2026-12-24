@@ -68,9 +68,9 @@ impl<E: Send + 'static> Default for BlockingStack<E> {
 
 impl<E: Send + 'static> BlockingQueue<E> for BlockingStack<E> {
     // Java: com/google/devtools/build/lib/concurrent/BlockingStack.java:55 BlockingStack.offer
-    fn offer(&self, e: E) -> bool {
+    fn offer_or_return(&self, e: E) -> Result<(), E> {
         self.deque.insert(e, true);
-        true
+        Ok(())
     }
 
     // Java: com/google/devtools/build/lib/concurrent/BlockingStack.java:45 BlockingStack.put

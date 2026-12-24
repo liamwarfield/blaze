@@ -945,3 +945,30 @@ my_rule(
     // #targetCompatibleWith_mismatchesExecCompatibleDepInDifferentPackage}
     assert!(!has_error);
 }
+
+/// Blaze only: `ToolchainException.asConfiguredValueCreationException`
+/// (ToolchainException.java:69-93) given a `TargetAndConfiguration` without a configuration.
+/// Java calls `getEventId()` on the null configuration (:88) and throws a NullPointerException,
+/// so the port panics in that form and never formats the text "null".
+#[test]
+#[should_panic(expected = "NullPointerException")]
+fn blaze_only_null_configuration_throws_a_null_pointer_exception() {
+    use blaze_analysis::toolchains::{ToolchainException, ToolchainExceptionKind};
+    use blaze_sky_analysis::dependency_resolver::toolchain_exception_as_configured_value_creation_exception;
+
+    let mut t = BuildViewTestCase::new();
+    t.scratch.file(
+        "a/BUILD",
+        &[r#"filegroup(name = "x")
+"#],
+    );
+    let target = t.get_target("//a:x").unwrap_or_else(|e| panic!("{e:?}"));
+    let e = ToolchainException::new(
+        ToolchainExceptionKind::NoMatchingPlatform,
+        "no matching platform",
+    );
+    let _ = toolchain_exception_as_configured_value_creation_exception(
+        &e,
+        &TargetAndConfiguration::new(target, None),
+    );
+}

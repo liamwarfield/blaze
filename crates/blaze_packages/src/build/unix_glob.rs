@@ -1457,4 +1457,44 @@ mod tests {
             set(&["a/b/*.java", "c.cc"])
         );
     }
+
+    fn split(p: &str) -> Vec<String> {
+        p.split('/').map(String::from).collect()
+    }
+
+    // Not a Java test (moved from blaze_sky_loading's unix_glob.rs when its copy of these
+    // matchers went): UnixGlob.matches(String, String) (UnixGlob.java:199, :212) and
+    // makePatternFromWildcard (:257). Not oracle-checked; no case is in GlobTest.
+    #[test]
+    fn blaze_only_wildcard_matching() {
+        assert!(matches("*", "foo"));
+        assert!(matches("*.cc", "foo.cc"));
+        assert!(!matches("*.cc", "foo.h"));
+        assert!(matches("foo*", "foobar"));
+        assert!(matches("f?o", "foo"));
+        assert!(!matches("f?o", "fooo"));
+        assert!(matches("f*b*r", "foobar"));
+        // Java: the "*" fast path matches before the leading-dot rule.
+        assert!(matches("*", ".hidden"));
+        assert!(!matches("*n", ".hidden"));
+        assert!(matches(".h*", ".hidden"));
+        assert!(matches("a(b)c", "abc"));
+        assert!(matches("a.c", "a.c"));
+        assert!(!matches("a.c", "abc"));
+        assert!(!matches("", "a"));
+    }
+
+    // Not a Java test (moved as above): UnixGlob.matchesPrefix (UnixGlob.java:947),
+    // matches(String[], String[]) (:194), canMatchChild (:942), all through matchesPattern
+    // (:959). Not oracle-checked; no case is in GlobTest.
+    #[test]
+    fn blaze_only_segment_matching() {
+        assert!(matches_prefix(&split("foo/**"), &split("foo/bar/baz")));
+        assert!(matches_prefix(&split("foo"), &split("foo/bar")));
+        assert!(!matches_prefix(&split("foo"), &split("fo/bar")));
+        assert!(matches_segments(&split("**/BUILD"), &split("a/b/BUILD")));
+        assert!(can_match_child(&split("a/b/c"), &split("a")));
+        assert!(!can_match_child(&split("a/b/c"), &split("x")));
+        assert!(can_match_child(&split("**/c"), &split("x")));
+    }
 }

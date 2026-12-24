@@ -1,0 +1,5 @@
+MODULE.bazel.lock in this directory: made by the oracle (Bazel 9.3.2) for the workspace of run_environment_test.rs
+(an empty MODULE.bazel, defs.bzl and BUILD as in the test, the probe's script), unchanged. It holds registry file URLs and their sha256 hashes only.
+made 2026-12-23T20:18-07:00 by: ~/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64 run --jobs=4 --repository_cache=~/.cache/blaze/repo-cache //:pe (default --lockfile_mode=update)
+in ~/.cache/blaze/work/server-5/probe-env/oracle/ws, by scripts/server/env-prep-probe run oracle (root's probe slot, network allowed for registry files)
+sha256 cc9321b50d353a552b29c464ef1093003c14c73a3585e6fe11d2681425e38a55, byte for byte the same as data/bytecode_optimizer_class_cast/MODULE.bazel.lock.

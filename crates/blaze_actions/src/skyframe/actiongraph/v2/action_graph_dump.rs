@@ -132,10 +132,22 @@ pub fn matches_aquery_filters(
     true
 }
 
-/// What aquery needs of the (actual) configured target owning the actions: its label string and
-/// `RuleConfiguredTarget.getRuleClassString()`.
+/// What aquery needs of the configured target owning the actions. `label` is
+/// `configuredTarget.getLabel()`, the one `dumpAspect` and `dumpConfiguredTarget` filter on
+/// (ActionGraphDump.java:311, :325). `actual_rule` is its actual target (aliases dereferenced,
+/// :164) when that target is a `RuleConfiguredTarget`, and `None` for any other actual target;
+/// `dumpSingleAction` checks it only after the param-file step and the filters (:166).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DumpedTarget {
+    pub label: String,
+    pub actual_rule: Option<DumpedRuleTarget>,
+}
+
+/// The actual rule target of a [`DumpedTarget`]: its label string and
+/// `RuleConfiguredTarget.getRuleClassString()`, the target identifier of an action
+/// (ActionGraphDump.java:167-170).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DumpedRuleTarget {
     pub label: String,
     pub rule_class_string: Option<String>,
 }
@@ -268,16 +280,17 @@ impl ActionGraphDump {
             }
         }
 
-        // Dereferencing aliases: the caller passes the actual target
-        // (`configuredTarget.getActual()`), which must be a RuleConfiguredTarget.
+        // Dereference any aliases that might be present: the caller resolved
+        // `configuredTarget.getActual()` into `actual_rule`, `None` when it is not a
+        // RuleConfiguredTarget (`Preconditions.checkState`, :166).
+        let Some(actual_rule) = &configured_target.actual_rule else {
+            panic!("IllegalStateException");
+        };
         let out: &dyn AqueryOutputHandler = &*self.aquery_output_handler;
         let mut action_builder = analysis::Action {
             mnemonic: action.get_mnemonic(),
             target_id: self.known_targets.data_to_id_and_stream_output_proto(
-                (
-                    &configured_target.label,
-                    configured_target.rule_class_string.as_deref(),
-                ),
+                (&actual_rule.label, actual_rule.rule_class_string.as_deref()),
                 out,
             ),
             ..Default::default()

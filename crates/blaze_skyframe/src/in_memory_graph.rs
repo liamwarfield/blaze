@@ -789,7 +789,8 @@ impl InMemoryGraphHandle {
     ///
     /// PORT: Java also re-interns the removed key, and a package's target labels, weakly
     /// (`weakInternSkyKey`, `weakInternPackageTargetsLabels`, InMemoryGraphImpl.java:104-110):
-    /// pooled interning is a memory optimization and is not ported ([`InMemoryGraphImpl`]).
+    /// pooled interning is a memory optimization and is not ported ([`InMemoryGraphImpl`];
+    /// docs/not-ported.md, the pooled weak interning row).
     ///
     /// Lock order: the shard lock only, no node lock.
     // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:103 InMemoryGraphImpl.remove
@@ -806,7 +807,7 @@ impl InMemoryGraphHandle {
     /// done, or the graph was dropped.
     ///
     /// PORT: the weak re-interning of the removed key is not ported (see [`Self::remove`];
-    /// InMemoryGraphImpl.java:118-121).
+    /// InMemoryGraphImpl.java:118-121; docs/not-ported.md, the pooled weak interning row).
     ///
     /// Lock order: shard, then node. Java decides inside the map's atomic `computeIfPresent`;
     /// here the key's shard lock is held while the node's lock is taken for `is_done`. That
@@ -847,10 +848,11 @@ fn shard_index(hasher: &FastBuildHasher, key: &SkyKey) -> usize {
 ///
 /// PORT: Java's `ConcurrentHashMap` is a fixed set of locked shards; `EdgelessInMemoryGraphImpl`
 /// is the same type with `keep_edges == false` (it differs only in `newNodeEntry`). Key interning
-/// (`SkyKeyInterner`, `usePooledInterning`) is a memory optimization and is not ported. There are
-/// [`SHARDS`] shards, each a `FastHashMap`; a key is hashed with the graph's `FastBuildHasher`
-/// (randomly seeded foldhash) to choose its shard and again by the shard's map. Every key is
-/// stored once: a lookup returns the graph's own copy (`*_canonical`), which edges then share.
+/// (`SkyKeyInterner`, `usePooledInterning`) is a memory optimization and is not ported
+/// (docs/not-ported.md, the pooled weak interning row). There are [`SHARDS`] shards, each a
+/// `FastHashMap`; a key is hashed with the graph's `FastBuildHasher` (randomly seeded foldhash)
+/// to choose its shard and again by the shard's map. Every key is stored once: a lookup returns
+/// the graph's own copy (`*_canonical`), which edges then share.
 // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:55 InMemoryGraphImpl
 pub(crate) struct InMemoryGraphImpl {
     /// Shared with the [`InMemoryGraphHandle`]s of this graph (weakly).

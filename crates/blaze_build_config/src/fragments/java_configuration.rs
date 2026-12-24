@@ -12,6 +12,7 @@ use blaze_optdefs::fragment::java_configuration::{
 use blaze_optdefs::fragment::java_options::JavaOptions;
 use blaze_optdefs::fragment::shell_utils;
 use blaze_options::converters::JavaEnum;
+use blaze_shell::shell_utils::ShellUtils;
 
 use crate::build_options::BuildOptions;
 use crate::fragment::{
@@ -92,17 +93,24 @@ fn create(options: &BuildOptions) -> Result<Arc<dyn Fragment>, InvalidConfigurat
     Ok(fragment)
 }
 
-// Java: com/google/devtools/build/lib/rules/java/JavaHelper.java:48 JavaHelper.tokenizeJavaOptions
 /// Javac options require special processing - People use them and expect the options to be
 /// tokenized.
-// PORT: JavaHelper (rules/java) is not ported elsewhere; ported locally.
-fn tokenize_java_options<'a>(in_opts: impl IntoIterator<Item = &'a String>) -> Vec<String> {
+///
+/// The body of `JavaHelper.tokenizeJavaOptions(Iterable)` (JavaHelper.java:56). JavaHelper is
+/// ported in blaze_rules (`java/java_helper.rs`), above this crate; its `tokenize_java_options`
+/// carries the marker and calls this function, so the fragment and the rules share one body.
+pub fn tokenize_java_options<I>(in_opts: I) -> Vec<String>
+where
+    I: IntoIterator,
+    I::Item: AsRef<str>,
+{
     // Ideally, this would be in the options parser. Unfortunately,
     // the options parser can't handle a converter that expands
     // from a value X into a List<X> and allow-multiple at the
     // same time.
     let mut result: Vec<String> = Vec::new();
     for current in in_opts {
+        let current = current.as_ref();
         // Like Java, tokens found before a failure stay in `result`.
         if shell_utils::tokenize(&mut result, current).is_err() {
             // Tokenization failed; this likely means that the user
@@ -111,70 +119,32 @@ fn tokenize_java_options<'a>(in_opts: impl IntoIterator<Item = &'a String>) -> V
             // has already been done by the shell that invoked
             // blaze). Therefore, pass the argument through to
             // the tool, so that we can see the original error.
-            result.push(current.clone());
+            result.push(current.to_owned());
         }
     }
     result
 }
 
-// Java: com/google/devtools/build/lib/rules/java/JavaHelper.java:88 JavaHelper.detokenizeJavaOptions
 /// De-tokenizes a collection of `javac` options into a `NestedSet`.
 ///
 /// Each option is shell-escaped to get back the original option as-is when we tokenize the
 /// depset string.
-fn detokenize_java_options(javac_opts: &[String]) -> Vec<String> {
+///
+/// The body of `JavaHelper.detokenizeJavaOptions` (JavaHelper.java:88), giving the elements of its
+/// NAIVE_LINK_ORDER `NestedSet`: none, or the one joined string. JavaHelper is ported in
+/// blaze_rules (`java/java_helper.rs`), above this crate; its `detokenize_java_options` carries
+/// the marker and wraps this list, so the fragment and the rules share one body.
+pub fn detokenize_java_options(javac_opts: &[String]) -> Vec<String> {
     if javac_opts.is_empty() {
         return Vec::new();
     }
     vec![
         javac_opts
             .iter()
-            .map(|s| shell_escape(s))
+            .map(|s| ShellUtils::shell_escape(s))
             .collect::<Vec<_>>()
             .join(" "),
     ]
-}
-
-const SAFE_PUNCTUATION: &[u8] = b"@%-_+:,./";
-
-/// `Character.isLetterOrDigit(c)`: written out for Latin-1 (the chars of an internal string), as
-/// in `blaze_shell::shell_utils`.
-fn is_java_letter_or_digit(c: char) -> bool {
-    match c as u32 {
-        b @ 0..=0xFF => {
-            let b = b as u8;
-            b.is_ascii_alphanumeric()
-                || b == 0xAA
-                || b == 0xB5
-                || b == 0xBA
-                || (0xC0..=0xD6).contains(&b)
-                || (0xD8..=0xF6).contains(&b)
-                || b >= 0xF8
-        }
-        _ => c.is_alphanumeric(),
-    }
-}
-
-// Java: com/google/devtools/build/lib/shell/ShellUtils.java:36 ShellUtils.shellEscape
-/// Quotes a word so that it can be used, without further quoting, as an argument (or part of an
-/// argument) in a shell command.
-// PORT: copy of blaze_shell::shell_utils::ShellUtils::shell_escape (blaze_shell is not a
-// dependency of this crate).
-fn shell_escape(word: &str) -> String {
-    if word.is_empty() {
-        // Empty string is a special case: needs to be quoted to ensure that it gets treated as a
-        // separate argument.
-        return "''".to_string();
-    }
-    for c in word.chars() {
-        // We do this positively so as to be sure we don't inadvertently forget any unsafe
-        // characters.
-        if !is_java_letter_or_digit(c) && !(c.is_ascii() && SAFE_PUNCTUATION.contains(&(c as u8))) {
-            // replace() actually means "replace all".
-            return format!("'{}'", word.replace('\'', "'\\''"));
-        }
-    }
-    word.to_string()
 }
 
 impl JavaConfiguration {
@@ -643,6 +613,10 @@ mod tests {
             config.get_default_javac_flags_for_starlark_as_list(),
             vec!["-source", "8", "-Xlint:a b"]
         );
+    }
+
+    fn shell_escape(word: &str) -> String {
+        ShellUtils::shell_escape(word)
     }
 
     #[test]

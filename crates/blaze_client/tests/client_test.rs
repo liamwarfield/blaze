@@ -39,6 +39,10 @@ const WAIT_MS: &str = "BLAZE_TEST_WAIT_MS=";
 const ARG: &str = "BLAZE_TEST_ARG=";
 const OUTPUT_BASE_LOCK_HELD: &str = "BLAZE_TEST_OUTPUT_BASE_LOCK_HELD=";
 const INSTALL_BASE_LOCK_HELD: &str = "BLAZE_TEST_INSTALL_BASE_LOCK_HELD=";
+/// One entry of the environment the in-process server sees (newlines written as `\n`).
+const SERVER_ENVIRON: &str = "BLAZE_TEST_SERVER_ENVIRON=";
+/// One entry of the client's environment at its start (newlines written as `\n`).
+const CLIENT_ENVIRON: &str = "BLAZE_TEST_CLIENT_ENVIRON=";
 
 /// The install md5 of the test archive (any 32 hex digits).
 const INSTALL_MD5: &str = "0123456789abcdef0123456789abcdef";
@@ -80,6 +84,7 @@ fn run_as_child_if_requested() {
         "client" => child_client(&args),
         "client_with_daemonize" => child_client_with_daemonize(&args),
         "client_broken_pipe" => child_client_broken_pipe(&args),
+        "client_environ" => child_client_environ(&args),
         other => panic!("unknown child op '{}'", other),
     }
 }
@@ -121,6 +126,53 @@ fn child_client(args: &[String]) -> ! {
     );
     let code = blaze_client::main(argv, &server, &test_archive());
     std::process::exit(code)
+}
+
+/// Child op "client_environ": as "client", after writing its own environment
+/// ([`CLIENT_ENVIRON`]); the in-process server writes the environment it sees
+/// ([`SERVER_ENVIRON`]).
+fn child_client_environ(args: &[String]) -> ! {
+    for entry in environ_entries() {
+        emit(&format!("{}{}", CLIENT_ENVIRON, entry.replace('\n', "\\n")));
+    }
+    let dir = &args[0];
+    assert!(change_directory(&join_path(dir, "workspace")));
+    let mut argv = vec![
+        "blaze".to_string(),
+        "--ignore_all_rc_files".to_string(),
+        format!("--output_user_root={}", join_path(dir, "root")),
+        format!("--output_base={}", join_path(dir, "output_base")),
+    ];
+    argv.extend(args[1..].iter().cloned());
+    let mut server = ProbeServer::new(
+        &output_base_lock_path(dir),
+        &install_base_lock_path(dir),
+        /* emit= */ true,
+        0,
+    );
+    server.emit_environ = true;
+    let code = blaze_client::main(argv, &server, &test_archive());
+    std::process::exit(code)
+}
+
+/// The entries of the C library's `environ`, in their order.
+fn environ_entries() -> Vec<String> {
+    unsafe extern "C" {
+        static environ: *const *const libc::c_char;
+    }
+    let mut entries = Vec::new();
+    // SAFETY: environ is a NULL-terminated array of NUL-terminated strings; the child reads it
+    // while nothing writes it.
+    unsafe {
+        let mut entry = environ;
+        while !entry.is_null() && !(*entry).is_null() {
+            entries.push(
+                String::from_utf8_lossy(std::ffi::CStr::from_ptr(*entry).to_bytes()).into_owned(),
+            );
+            entry = entry.add(1);
+        }
+    }
+    entries
 }
 
 /// Child op "client_with_daemonize": as "client", with an install archive that has a stand-in
@@ -267,6 +319,8 @@ struct ProbeServer {
     emit: bool,
     exit_code: i32,
     lines: RefCell<Vec<String>>,
+    /// Whether [`ProbeServer::report`] also writes the environment it sees ([`SERVER_ENVIRON`]).
+    emit_environ: bool,
 }
 
 impl ProbeServer {
@@ -277,6 +331,7 @@ impl ProbeServer {
             emit,
             exit_code,
             lines: RefCell::new(Vec::new()),
+            emit_environ: false,
         }
     }
 
@@ -292,6 +347,11 @@ impl ProbeServer {
             INSTALL_BASE_LOCK_HELD,
             is_locked(&self.install_base_lock)
         ));
+        if self.emit_environ {
+            for entry in environ_entries() {
+                lines.push(format!("{}{}", SERVER_ENVIRON, entry.replace('\n', "\\n")));
+            }
+        }
         if self.emit {
             for line in &lines {
                 emit(line);
@@ -1285,10 +1345,10 @@ fn client_rejects_host_jvm_args_trust_store() {
     );
     assert!(
         client.stderr.contains(
-            "FATAL: blaze: not ported yet: \
+            "FATAL: blaze: not supported: \
              --host_jvm_args=-Djavax.net.ssl.trustStorePassword: the JVM trust store and key \
-             store options (-Djavax.net.ssl.trustStore*, -Djavax.net.ssl.keyStore*) are not \
-             ported. Blaze has no JVM and would silently ignore the option.\n"
+             store options (-Djavax.net.ssl.trustStore*, -Djavax.net.ssl.keyStore*) need a JVM \
+             key store, and Blaze has no JVM. Blaze would silently ignore the option.\n"
         ),
         "{}",
         client.describe()
@@ -1549,4 +1609,224 @@ fn in_process_broken_pipe_prints_the_message_once_and_cancels() {
         "{describe}"
     );
     assert_eq!(stderr.matches(CANCELLED_MARKER).count(), 1, "{describe}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The in-process server's environment (review 2026-12-23, F4)
+
+/// The variables of the client's environment in the environment tests: the five of the oracle's
+/// env-order record (scripts/envorder-probe: HOME, PATH, LANG=C.UTF-8, EO_SERVER_ONE,
+/// EO_SERVER_TWO; HOME here is the test's own directory), and the five names
+/// PrepareEnvironmentForJvm unsets (LD_ASSUME_KERNEL and LD_PRELOAD empty, so that the dynamic
+/// loader of the child ignores them).
+fn environment_test_variables(dir: &str) -> Vec<(String, String)> {
+    [
+        ("HOME", dir),
+        ("PATH", "/usr/bin:/bin"),
+        ("LANG", "C.UTF-8"),
+        ("EO_SERVER_ONE", "1"),
+        ("EO_SERVER_TWO", "2"),
+        ("LD_ASSUME_KERNEL", ""),
+        ("LD_PRELOAD", ""),
+        ("_JAVA_OPTIONS", "-Dx=1"),
+        ("JDK_JAVA_OPTIONS", "-Dx=2"),
+        ("JAVA_TOOL_OPTIONS", "-Dx=3"),
+    ]
+    .iter()
+    .map(|(name, value)| (name.to_string(), value.to_string()))
+    .collect()
+}
+
+/// The names PrepareEnvironmentForJvm unsets (blaze.cc:1353-1371).
+const UNSET_FOR_JVM: [&str; 5] = [
+    "LD_ASSUME_KERNEL",
+    "LD_PRELOAD",
+    "_JAVA_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+    "JAVA_TOOL_OPTIONS",
+];
+
+/// The warning lines PrepareEnvironmentForJvm writes for those names, in its order
+/// (`BAZEL_LOG(WARNING)`: blaze.cc:1355, :1360, and :1368 for each of the last three).
+const UNSET_FOR_JVM_WARNINGS: [&str; 5] = [
+    "WARNING: ignoring LD_ASSUME_KERNEL in environment.",
+    "WARNING: ignoring LD_PRELOAD in environment.",
+    "WARNING: ignoring _JAVA_OPTIONS in environment.",
+    "WARNING: ignoring JDK_JAVA_OPTIONS in environment.",
+    "WARNING: ignoring JAVA_TOOL_OPTIONS in environment.",
+];
+
+/// The `LC_ALL` value PrepareEnvironmentForJvm picks on this machine: the first of its
+/// candidates for which `newlocale(LC_CTYPE_MASK, ...)` succeeds (blaze.cc:1383-1395), or none.
+fn expected_lc_all() -> Option<String> {
+    for candidate in ["en_US.ISO-8859-1", "C.UTF-8", "en_US.UTF-8"] {
+        let name = CString::new(candidate).unwrap();
+        // SAFETY: a NUL-terminated name and no base locale; the result is freed at once.
+        let locale =
+            unsafe { libc::newlocale(libc::LC_CTYPE_MASK, name.as_ptr(), std::ptr::null_mut()) };
+        if !locale.is_null() {
+            // SAFETY: locale came from newlocale.
+            unsafe { libc::freelocale(locale) };
+            return Some(candidate.to_string());
+        }
+    }
+    None
+}
+
+/// Runs the client (child op "client_environ") with exactly `variables` plus the child's own
+/// three in its environment.
+fn run_client_with_environment(
+    test_name: &str,
+    dir: &str,
+    variables: &[(String, String)],
+    client_args: &[&str],
+) -> ChildOutput {
+    let mut args = vec![dir];
+    args.extend_from_slice(client_args);
+    let mut command = child_command(test_name, "client_environ", &args);
+    command
+        .env_clear()
+        .env(CHILD_OP, "client_environ")
+        .env(CHILD_ARGS, args.join("\n"))
+        .env("BLAZE_SERVER_MODE", "inprocess");
+    for (name, value) in variables {
+        command.env(name, value);
+    }
+    let child = command.spawn().unwrap();
+    let pid = child.id();
+    let output = child.wait_with_output().unwrap();
+    ChildOutput {
+        pid,
+        code: output.status.code(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+fn entry_name(entry: &str) -> &str {
+    entry.split_once('=').map_or(entry, |(name, _)| name)
+}
+
+fn assert_unset_warnings(client: &ChildOutput) {
+    let warnings: Vec<&str> = client
+        .stderr
+        .lines()
+        .filter(|line| UNSET_FOR_JVM_WARNINGS.contains(line))
+        .collect();
+    assert_eq!(
+        warnings,
+        UNSET_FOR_JVM_WARNINGS.to_vec(),
+        "{}",
+        client.describe()
+    );
+}
+
+/// Daemon mode with the server in this process: the server's environment is the block
+/// ExecuteDaemon hands posix_spawn, `CharPP(PrepareEnvironmentForJvm())`
+/// (blaze.cc:983-984, blaze_util_posix.cc:279-300): the client's variables in name order, the
+/// five unset names left out, `LC_ALL` added. The oracle's env-order record
+/// (~/.cache/blaze/work/debugger-fix/probe/envorder-record.txt, sha256 49e7597f…, made by
+/// scripts/envorder-probe) shows the same block for the five variables of its client: their
+/// names plus LC_ALL, six entries, in name order. Only those names, that count and that order
+/// are used from it; the home path in the record is not used.
+#[test]
+fn blaze_only_in_process_server_gets_the_daemon_environment() {
+    run_as_child_if_requested();
+    let _serial = serial();
+    let dir = ClientDir::new();
+    let variables = environment_test_variables(&dir.dir);
+
+    let client = run_client_with_environment(
+        "blaze_only_in_process_server_gets_the_daemon_environment",
+        &dir.dir,
+        &variables,
+        &["info"],
+    );
+    assert_eq!(Some(0), client.code, "{}", client.describe());
+
+    let mut expected: std::collections::BTreeMap<String, String> = client
+        .values(CLIENT_ENVIRON)
+        .iter()
+        .map(|entry| {
+            let (name, value) = entry.split_once('=').unwrap();
+            (name.to_string(), value.to_string())
+        })
+        .collect();
+    for name in UNSET_FOR_JVM {
+        assert!(expected.remove(name).is_some(), "{}", client.describe());
+    }
+    if let Some(locale) = expected_lc_all() {
+        expected.insert("LC_ALL".to_string(), locale);
+    }
+    let expected: Vec<String> = expected
+        .iter()
+        .map(|(name, value)| format!("{}={}", name, value))
+        .collect();
+    assert_eq!(
+        client.values(SERVER_ENVIRON),
+        expected,
+        "{}",
+        client.describe()
+    );
+    assert_unset_warnings(&client);
+}
+
+/// `--batch` with the server in this process: the server's environment is the client's after
+/// `WithEnvVars(PrepareEnvironmentForJvm())` (blaze.cc:805, blaze_util.cc:264-290): the C
+/// library's setenv of each set name (in place) and unsetenv of each unset one, so the
+/// client's order without the five names, and `LC_ALL` at the end when the client has none, or
+/// in its place when it has one.
+#[test]
+fn blaze_only_in_process_batch_server_gets_the_batch_environment() {
+    run_as_child_if_requested();
+    let _serial = serial();
+    for client_lc_all in [None, Some("C")] {
+        let dir = ClientDir::new();
+        let mut variables = environment_test_variables(&dir.dir);
+        if let Some(value) = client_lc_all {
+            variables.push(("LC_ALL".to_string(), value.to_string()));
+        }
+
+        let client = run_client_with_environment(
+            "blaze_only_in_process_batch_server_gets_the_batch_environment",
+            &dir.dir,
+            &variables,
+            &["--batch", "info"],
+        );
+        assert_eq!(Some(0), client.code, "{}", client.describe());
+
+        let locale = expected_lc_all();
+        let mut expected: Vec<String> = Vec::new();
+        let mut lc_all_seen = false;
+        for entry in client.values(CLIENT_ENVIRON) {
+            let name = entry_name(&entry).to_string();
+            if UNSET_FOR_JVM.contains(&name.as_str()) {
+                continue;
+            }
+            if name == "LC_ALL" {
+                lc_all_seen = true;
+                if let Some(locale) = &locale {
+                    expected.push(format!("LC_ALL={}", locale));
+                    continue;
+                }
+            }
+            expected.push(entry);
+        }
+        assert_eq!(
+            lc_all_seen,
+            client_lc_all.is_some(),
+            "{}",
+            client.describe()
+        );
+        if !lc_all_seen && let Some(locale) = &locale {
+            expected.push(format!("LC_ALL={}", locale));
+        }
+        assert_eq!(
+            client.values(SERVER_ENVIRON),
+            expected,
+            "{}",
+            client.describe()
+        );
+        assert_unset_warnings(&client);
+    }
 }

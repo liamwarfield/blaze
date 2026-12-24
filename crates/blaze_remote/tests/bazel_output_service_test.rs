@@ -8,6 +8,7 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -41,6 +42,16 @@ use util::grpc_server::FakeServer;
 struct FakeBazelOutputService {
     stage_requests: Arc<Mutex<Vec<StageArtifactsRequest>>>,
     finalize_requests: Arc<Mutex<Vec<FinalizeArtifactsRequest>>>,
+    /// Not in the Java fake: when set, Clean never answers (and `clean_started` is set when it
+    /// arrives).
+    hang_clean: Arc<AtomicBool>,
+    clean_started: Arc<AtomicBool>,
+    /// Not in the Java fake: the same for StartBuild.
+    hang_start_build: Arc<AtomicBool>,
+    start_build_started: Arc<AtomicBool>,
+    /// Not in the Java fake: the same for FinalizeBuild.
+    hang_finalize_build: Arc<AtomicBool>,
+    finalize_build_started: Arc<AtomicBool>,
 }
 
 #[async_trait]
@@ -49,6 +60,10 @@ impl bazel_output_service_server::BazelOutputService for FakeBazelOutputService 
         &self,
         _request: Request<CleanRequest>,
     ) -> Result<Response<CleanResponse>, Status> {
+        if self.hang_clean.load(Ordering::SeqCst) {
+            self.clean_started.store(true, Ordering::SeqCst);
+            std::future::pending::<()>().await;
+        }
         Err(Status::unimplemented("Clean"))
     }
 
@@ -56,6 +71,10 @@ impl bazel_output_service_server::BazelOutputService for FakeBazelOutputService 
         &self,
         _request: Request<StartBuildRequest>,
     ) -> Result<Response<StartBuildResponse>, Status> {
+        if self.hang_start_build.load(Ordering::SeqCst) {
+            self.start_build_started.store(true, Ordering::SeqCst);
+            std::future::pending::<()>().await;
+        }
         Ok(Response::new(StartBuildResponse {
             output_path_suffix: "suffix".to_string(),
             ..Default::default()
@@ -96,6 +115,10 @@ impl bazel_output_service_server::BazelOutputService for FakeBazelOutputService 
         &self,
         _request: Request<FinalizeBuildRequest>,
     ) -> Result<Response<FinalizeBuildResponse>, Status> {
+        if self.hang_finalize_build.load(Ordering::SeqCst) {
+            self.finalize_build_started.store(true, Ordering::SeqCst);
+            std::future::pending::<()>().await;
+        }
         Err(Status::unimplemented("FinalizeBuild"))
     }
 
@@ -428,4 +451,110 @@ fn finalize_artifacts_giant_artifact_no_empty_request() {
     // We expect exactly 1 request (the one containing the giant artifact).
     assert_eq!(t.finalize_requests().len(), 1);
     assert_eq!(t.finalize_requests()[0].artifacts.len(), 1);
+}
+
+/// Not in the Java tests: an interrupt of the thread waiting for Clean is not an IOException,
+/// so it passes clean()'s `catch (IOException e)` (BazelOutputService.java:733-739, which
+/// declares InterruptedException): the result is the interruption, not the clean failure, and
+/// the wait has consumed the interrupt (getFromFuture's InterruptedException).
+#[test]
+fn blaze_only_interrupted_clean_is_interrupted() {
+    use blaze_exec::exec::module_output_service::ModuleOutputService;
+    let t = Fixture::set_up();
+    let service = t.create_service(10000);
+    t.fake_service.hang_clean.store(true, Ordering::SeqCst);
+    let started = t.fake_service.clean_started.clone();
+    let thread = blaze_shell::thread_interrupt::ThreadInterrupt::current();
+    let interrupter = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !started.load(Ordering::SeqCst) {
+            assert!(std::time::Instant::now() < deadline, "Clean did not arrive");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        thread.interrupt();
+    });
+    let result = ModuleOutputService::clean(&service);
+    interrupter.join().unwrap();
+    assert!(
+        matches!(result, Err(blaze_exec::actions::ExecException::Interrupted)),
+        "{result:?}"
+    );
+    assert!(!blaze_shell::thread_interrupt::is_current_interrupted());
+}
+
+/// Interrupts the calling thread once `started` is set (the fake has the call).
+fn interrupt_when_started(started: Arc<AtomicBool>) -> std::thread::JoinHandle<()> {
+    let thread = blaze_shell::thread_interrupt::ThreadInterrupt::current();
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !started.load(Ordering::SeqCst) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the call did not arrive"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        thread.interrupt();
+    })
+}
+
+/// Not in the Java tests: an interrupt of the thread waiting for StartBuild passes
+/// startBuild's `catch (IOException e)` (BazelOutputService.java:241-252; startBuild declares
+/// InterruptedException at :205): the result is the interruption, not "StartBuild failed".
+#[test]
+fn blaze_only_interrupted_start_build_is_interrupted() {
+    use blaze_exec::exec::module_output_service::{AbruptExitOrInterrupted, ModuleOutputService};
+    let t = Fixture::set_up();
+    let service = t.create_service(10000);
+    // The fixture's build is over (FinalizeBuild fails, and its `finally` clears the state), so
+    // that the next startBuild passes its checkState calls.
+    assert!(matches!(
+        ModuleOutputService::finalize_build(&service, true),
+        Err(AbruptExitOrInterrupted::Abrupt(_))
+    ));
+    t.fake_service
+        .hang_start_build
+        .store(true, Ordering::SeqCst);
+    let interrupter = interrupt_when_started(t.fake_service.start_build_started.clone());
+    let result = ModuleOutputService::start_build(
+        &service,
+        &uuid::Uuid::new_v4().to_string(),
+        "workspace",
+        /* finalize_actions= */ true,
+    );
+    interrupter.join().unwrap();
+    assert!(
+        matches!(result, Err(AbruptExitOrInterrupted::Interrupted)),
+        "{result:?}"
+    );
+    assert!(!blaze_shell::thread_interrupt::is_current_interrupted());
+}
+
+/// Not in the Java tests: an interrupt of the thread waiting for FinalizeBuild passes
+/// finalizeBuild's `catch (IOException e)` (BazelOutputService.java:376-388; finalizeBuild
+/// declares InterruptedException at :370), and the `finally` still clears the build's state, so
+/// a new build can start.
+#[test]
+fn blaze_only_interrupted_finalize_build_is_interrupted() {
+    use blaze_exec::exec::module_output_service::{AbruptExitOrInterrupted, ModuleOutputService};
+    let t = Fixture::set_up();
+    let service = t.create_service(10000);
+    t.fake_service
+        .hang_finalize_build
+        .store(true, Ordering::SeqCst);
+    let interrupter = interrupt_when_started(t.fake_service.finalize_build_started.clone());
+    let result = ModuleOutputService::finalize_build(&service, true);
+    interrupter.join().unwrap();
+    assert!(
+        matches!(result, Err(AbruptExitOrInterrupted::Interrupted)),
+        "{result:?}"
+    );
+    assert!(!blaze_shell::thread_interrupt::is_current_interrupted());
+    let restarted = ModuleOutputService::start_build(
+        &service,
+        &uuid::Uuid::new_v4().to_string(),
+        "workspace",
+        /* finalize_actions= */ true,
+    );
+    assert!(restarted.is_ok(), "{restarted:?}");
 }

@@ -1358,3 +1358,208 @@ fn process_startup_throws_os_error() {
 fn libc_eagain() -> i32 {
     11
 }
+
+thread_local! {
+    /// The `stepLog` records of the handler on this thread, while a retry test captures them.
+    static RETRY_RECORDS: std::cell::RefCell<Option<Vec<(blaze_util::server_logger::Level, String)>>> =
+        const { std::cell::RefCell::new(None) };
+    /// The causes of the handler's `stepLog` records on this thread (text, cause), while a test
+    /// captures them.
+    static STEP_LOG_CAUSES: std::cell::RefCell<Option<Vec<(String, Option<String>)>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Interrupt this thread when the "Retrying crashed subprocess" record is written.
+    static INTERRUPT_ON_RETRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The handler's class (`LocalSpawnRunner$SubprocessHandler`), source of the `stepLog` records.
+const SUBPROCESS_HANDLER_CLASS: &str =
+    "com.google.devtools.build.lib.exec.local.LocalSpawnRunner$SubprocessHandler";
+
+/// The `server_logger` sink of this test binary (one per process): keeps the handler's
+/// `stepLog` records written on a thread that captures them, without the " (#id desc)" tail.
+fn capture_step_log(
+    level: blaze_util::server_logger::Level,
+    class: &str,
+    method: &str,
+    msg: &str,
+    cause: Option<&str>,
+) {
+    if class != SUBPROCESS_HANDLER_CLASS || method != "stepLog" {
+        return;
+    }
+    let text = msg.rsplit_once(" (#").map_or(msg, |(text, _)| text);
+    RETRY_RECORDS.with(|records| {
+        if let Some(records) = records.borrow_mut().as_mut() {
+            records.push((level, text.to_string()));
+        }
+    });
+    STEP_LOG_CAUSES.with(|causes| {
+        if let Some(causes) = causes.borrow_mut().as_mut() {
+            causes.push((text.to_string(), cause.map(str::to_string)));
+        }
+    });
+    if INTERRUPT_ON_RETRY.get() && text.starts_with("Retrying crashed subprocess") {
+        blaze_util::thread_interrupt::interrupt_current();
+    }
+}
+
+/// Runs `SIMPLE_SPAWN` with one retry on a crash, every start exiting with SIGABRT's status
+/// (`TerminationStatus.crashed`); the result and the `stepLog` records of this thread.
+fn run_crashing_spawn_with_one_retry(
+    interrupt_on_retry: bool,
+) -> (
+    Result<blaze_exec::actions::SpawnResult, ExecException>,
+    Vec<(blaze_util::server_logger::Level, String)>,
+) {
+    blaze_util::server_logger::set_sink(capture_step_log);
+    let (t, resource_manager) = setup_environment_for_fake_execution();
+
+    let factory = CapturingFactory::new(FactoryBehavior::Finished(
+        blaze_shell::TerminationStatus::SIGNAL_SIGABRT,
+    ));
+    SubprocessBuilder::set_default_subprocess_factory(Some(factory.clone()));
+
+    let mut options = defaults();
+    options.local_retries_on_crash = 1;
+    let pw = make_process_wrapper(&options);
+    let (runner, _action_temp) = tested_local_spawn_runner(
+        t.get_path("/execroot"),
+        options,
+        resource_manager,
+        Some(pw),
+        Arc::new(KeepLocalEnvUnchanged),
+    );
+
+    assert!(t.get_path("/execroot").create_directory().unwrap());
+    let spawn = simple_spawn();
+    let context =
+        SpawnExecutionContextForTesting::new(spawn.clone(), file_out_err(&t), Duration::ZERO);
+    RETRY_RECORDS.with(|records| *records.borrow_mut() = Some(Vec::new()));
+    INTERRUPT_ON_RETRY.set(interrupt_on_retry);
+    let result = runner.exec(&*spawn, &context);
+    INTERRUPT_ON_RETRY.set(false);
+    let records = RETRY_RECORDS.with(|records| records.borrow_mut().take().unwrap());
+    (result, records)
+}
+
+/// Not in Java's test: with `--experimental_local_retries_on_crash=1` a crashed subprocess runs
+/// once more after a `Thread.sleep` of `attempts * 1000` ms (0 for the first retry).
+// Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:217 LocalSpawnRunner.SubprocessHandler.run
+#[test]
+fn blaze_only_crashed_subprocess_is_retried_after_the_sleep() {
+    let _lock = FACTORY_LOCK.lock();
+    let (result, records) = run_crashing_spawn_with_one_retry(false);
+    let result = result.unwrap();
+    assert_eq!(
+        result.exit_code(),
+        blaze_shell::TerminationStatus::SIGNAL_SIGABRT
+    );
+    assert_eq!(
+        records,
+        vec![
+            (
+                blaze_util::server_logger::Level::Info,
+                "running locally".to_string()
+            ),
+            (
+                blaze_util::server_logger::Level::Severe,
+                "Retrying crashed subprocess due to exit code 134 (attempt 0)".to_string()
+            ),
+            (
+                blaze_util::server_logger::Level::Info,
+                "running locally".to_string()
+            ),
+        ]
+    );
+}
+
+/// Not in Java's test: an interrupt during the retry's `Thread.sleep` ends `run()` with the
+/// `InterruptedException` before a second start, and the sleep clears the interrupt status.
+// Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:217 LocalSpawnRunner.SubprocessHandler.run
+#[test]
+fn blaze_only_interrupt_during_the_retry_sleep_stops_the_retry() {
+    let _lock = FACTORY_LOCK.lock();
+    let (result, records) = run_crashing_spawn_with_one_retry(true);
+    let interrupted_status_left = blaze_util::thread_interrupt::interrupted();
+    assert!(matches!(result, Err(ExecException::Interrupted)));
+    assert_eq!(
+        records,
+        vec![
+            (
+                blaze_util::server_logger::Level::Info,
+                "running locally".to_string()
+            ),
+            (
+                blaze_util::server_logger::Level::Severe,
+                "Retrying crashed subprocess due to exit code 134 (attempt 0)".to_string()
+            ),
+        ]
+    );
+    assert!(!interrupted_status_left);
+}
+
+/// A `SubprocessFactory` whose `create` panics (an unchecked exception from the start).
+struct PanickingFactory;
+
+impl SubprocessFactory for PanickingFactory {
+    fn create(&self, _params: &SubprocessBuilder) -> io::Result<Box<dyn Subprocess>> {
+        panic!("boom from the subprocess factory")
+    }
+}
+
+/// Not in Java's tests: a panic in the start (Java's `Error` or `RuntimeException`) writes the
+/// SEVERE "Unhandled exception running a local spawn" stepLog line with the panic's message as
+/// its cause, the action's temp directory is deleted (start's finally), and the panic leaves the
+/// runner.
+// The Error and RuntimeException branches of runOnce, LocalSpawnRunner.java:255-263.
+#[test]
+fn blaze_only_panic_in_the_start_is_logged_as_an_unhandled_exception() {
+    let _lock = FACTORY_LOCK.lock();
+    blaze_util::server_logger::set_sink(capture_step_log);
+    let (t, resource_manager) = setup_environment_for_fake_execution();
+    SubprocessBuilder::set_default_subprocess_factory(Some(Arc::new(PanickingFactory)));
+
+    let options = defaults();
+    let pw = make_process_wrapper(&options);
+    let (runner, action_temp) = tested_local_spawn_runner(
+        t.get_path("/execroot"),
+        options,
+        resource_manager,
+        Some(pw),
+        Arc::new(KeepLocalEnvUnchanged),
+    );
+    assert!(t.get_path("/execroot").create_directory().unwrap());
+    let spawn = simple_spawn();
+    let context =
+        SpawnExecutionContextForTesting::new(spawn.clone(), file_out_err(&t), Duration::ZERO);
+
+    STEP_LOG_CAUSES.with(|causes| *causes.borrow_mut() = Some(Vec::new()));
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runner.exec(&*spawn, &context)
+    }));
+    let causes = STEP_LOG_CAUSES.with(|causes| causes.borrow_mut().take().unwrap());
+    SubprocessBuilder::set_default_subprocess_factory(None);
+
+    let payload = match outcome {
+        Ok(_) => panic!("the panic did not leave the runner"),
+        Err(payload) => payload,
+    };
+    assert_eq!(
+        blaze_util::uncaught_exception::panic_message(&*payload),
+        "boom from the subprocess factory"
+    );
+    assert_eq!(
+        causes.last(),
+        Some(&(
+            "Unhandled exception running a local spawn".to_string(),
+            Some("boom from the subprocess factory".to_string())
+        )),
+        "the stepLog records: {causes:?}"
+    );
+    // The finally of start(): the action's temp directory is gone.
+    let action_temp = action_temp
+        .lock()
+        .clone()
+        .expect("the action temp was created");
+    assert!(!action_temp.exists());
+}

@@ -1,13 +1,17 @@
 // Prints what the JDK it runs on does in a few java.util.concurrent cases, as expected values
 // for crates/blaze_util/src/concurrent (thread_pool_executor.rs, synchronous_queue.rs,
-// fork_join_pool.rs, direct_executor_service.rs). See
+// fork_join_pool.rs, direct_executor_service.rs, thread_local_random.rs, listenable_future.rs).
+// See
 // `record help`. One line per case, tab-separated, the first cell naming the case. In a
 // message a backslash is doubled and a line break is written as \n; an identity hash after an
 // '@' is written as @HASH.
+import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.MoreExecutors;
+import com.google.common.util.concurrent.SettableFuture;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ForkJoinPool;
@@ -16,6 +20,7 @@ import java.util.concurrent.ForkJoinWorkerThread;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -364,6 +369,63 @@ public class ConcurrentRecord {
     pool.shutdown();
   }
 
+  static void tryCase(String kind, String label, Runnable body) {
+    try {
+      body.run();
+      line(kind, label, "accepted");
+    } catch (Throwable t) {
+      line(kind, label, thrown(t));
+    }
+  }
+
+  // ThreadPoolExecutor's constructor refusing its arguments: a maximum below the core size, a
+  // maximum of 0, a negative core size, a negative keep-alive time.
+  static void poolConstructor() {
+    tryCase("poolConstructor", "core-2-max-1",
+        () -> new ThreadPoolExecutor(2, 1, 1L, TimeUnit.SECONDS, new LinkedBlockingQueue<>()));
+    tryCase("poolConstructor", "core-0-max-0",
+        () -> new ThreadPoolExecutor(0, 0, 1L, TimeUnit.SECONDS, new LinkedBlockingQueue<>()));
+    tryCase("poolConstructor", "core-(-1)-max-4",
+        () -> new ThreadPoolExecutor(-1, 4, 1L, TimeUnit.SECONDS, new LinkedBlockingQueue<>()));
+    tryCase("poolConstructor", "keepAlive-(-1)",
+        () -> new ThreadPoolExecutor(1, 1, -1L, TimeUnit.SECONDS, new LinkedBlockingQueue<>()));
+  }
+
+  // ForkJoinPool's rejection after shutdown, by execute and by submit.
+  static void forkJoinRejection() throws Exception {
+    ForkJoinPool pool = new ForkJoinPool(1);
+    pool.shutdown();
+    tryCase("forkJoinRejection", "execute-after-shutdown", () -> pool.execute(() -> {}));
+    tryCase("forkJoinRejection", "submit-after-shutdown", () -> pool.submit(() -> {}));
+    pool.awaitTermination(30, TimeUnit.SECONDS);
+  }
+
+  // ThreadLocalRandom's bound checks: nextInt with a bound of 0 and of -1; nextDouble with a
+  // bound of 0.0, -1.0, positive infinity and NaN.
+  static void threadLocalRandom() {
+    ThreadLocalRandom r = ThreadLocalRandom.current();
+    tryCase("threadLocalRandom", "nextInt(0)", () -> r.nextInt(0));
+    tryCase("threadLocalRandom", "nextInt(-1)", () -> r.nextInt(-1));
+    tryCase("threadLocalRandom", "nextDouble(0.0)", () -> r.nextDouble(0.0));
+    tryCase("threadLocalRandom", "nextDouble(-1.0)", () -> r.nextDouble(-1.0));
+    tryCase("threadLocalRandom", "nextDouble(Infinity)",
+        () -> r.nextDouble(Double.POSITIVE_INFINITY));
+    tryCase("threadLocalRandom", "nextDouble(NaN)", () -> r.nextDouble(Double.NaN));
+  }
+
+  // Guava's Futures.getDone on a SettableFuture that is not done, as the install base's
+  // A-server.jar ships it.
+  static void futuresGetDone() {
+    SettableFuture<String> pending = SettableFuture.create();
+    tryCase("futuresGetDone", "pending-SettableFuture", () -> {
+      try {
+        Futures.getDone(pending);
+      } catch (ExecutionException e) {
+        throw new IllegalStateException("not reached: the future has no outcome", e);
+      }
+    });
+  }
+
   public static void main(String[] args) throws Exception {
     line("java.version", System.getProperty("java.version"));
     allowCoreThreadTimeOut();
@@ -375,5 +437,9 @@ public class ConcurrentRecord {
         "submitted-by-task-1", "submitted-when-parked");
     directExecutorService();
     poolSizeSetters();
+    poolConstructor();
+    forkJoinRejection();
+    threadLocalRandom();
+    futuresGetDone();
   }
 }

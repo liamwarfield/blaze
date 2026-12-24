@@ -1820,3 +1820,79 @@ fn blaze_only_a_dirty_parents_dep_of_the_last_evaluation_dropped_before_a_blocki
         "{text}"
     );
 }
+
+/// Set in the child process of [`blaze_only_listener_injection_outside_a_test_fails`].
+const NOT_IN_TEST_CHILD: &str = "BLAZE_K2_NOT_IN_TEST_CHILD";
+
+// InMemoryMemoizingEvaluator.java:191: a graph listener is injected only in a test
+// (`TestType.isInTest`: TEST_TMPDIR or BAZEL_SHELL_TEST set, TestType.java:38-48); outside one
+// the injection fails with IllegalStateException, no message. TestType reads the environment
+// once per process, so the case outside a test runs in a child process with neither variable.
+// Both ways in fail there: the injection into an evaluator's graph at once, and a listener pending
+// for new graphs when the next graph is made (Java: at the next build,
+// BuildIntegrationTestCase.java:301-317).
+#[test]
+fn blaze_only_listener_injection_outside_a_test_fails() {
+    if std::env::var_os(NOT_IN_TEST_CHILD).is_some() {
+        not_in_test_child();
+        return;
+    }
+    assert!(blaze_util::test_type::TestType::is_in_test());
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "tests::engine_test::blaze_only_listener_injection_outside_a_test_fails",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(NOT_IN_TEST_CHILD, "1")
+        .env_remove("TEST_TMPDIR")
+        .env_remove("BAZEL_SHELL_TEST")
+        .output()
+        .expect("child process");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("not in test child: in test false"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("not in test child: inject: IllegalStateException\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("not in test child: new graph: IllegalStateException\n"),
+        "{stdout}"
+    );
+}
+
+/// The child of [`blaze_only_listener_injection_outside_a_test_fails`]: reports what each way in
+/// did.
+fn not_in_test_child() {
+    println!(
+        "not in test child: in test {}",
+        blaze_util::test_type::TestType::is_in_test()
+    );
+    let listener: Arc<dyn crate::graph_listener::Listener> = Arc::new(
+        |_: &SkyKey,
+         _: crate::graph_listener::EventType,
+         _: crate::graph_listener::Order,
+         _: &crate::graph_listener::Context| {},
+    );
+    let ev = EvaluatorBuilder::new().build();
+    let injected = catch_unwind(AssertUnwindSafe(|| {
+        ev.inject_graph_listener_for_testing(listener.clone())
+    }));
+    println!(
+        "not in test child: inject: {}",
+        injected.map_or_else(|p| crash_text(&*p), |()| "injected".to_string())
+    );
+    crate::graph_listener::inject_into_new_graphs_for_testing(listener);
+    let built = catch_unwind(AssertUnwindSafe(|| EvaluatorBuilder::new().build()));
+    crate::graph_listener::clear_pending_for_new_graphs_for_testing();
+    println!(
+        "not in test child: new graph: {}",
+        built.map_or_else(|p| crash_text(&*p), |_| "built".to_string())
+    );
+}

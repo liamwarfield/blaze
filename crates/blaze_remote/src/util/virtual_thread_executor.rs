@@ -61,12 +61,12 @@ struct State {
     running: HashMap<u64, AbortHandle>,
 }
 
-/// The `RejectedExecutionException` of a task submitted after a shutdown: it has no message.
+/// The `RejectedExecutionException` of a task submitted after a shutdown: unchecked, and
+/// without a message.
 fn rejected_execution_exception() -> io::Error {
-    io::Error::other(errors::JavaException {
-        class_name: "java.util.concurrent.RejectedExecutionException",
-        message: None,
-    })
+    crate::authandtls::google_json::runtime_exception_without_message(
+        "java.util.concurrent.RejectedExecutionException",
+    )
 }
 
 impl VirtualThreadExecutor {
@@ -266,8 +266,8 @@ mod tests {
             }
             let e = crate::runtime::block_on(executor.submit(async { Ok(()) })).unwrap_err();
             assert_eq!(
-                errors::java_to_string(&e),
-                "java.util.concurrent.RejectedExecutionException"
+                errors::unchecked_exception_to_string(&e).as_deref(),
+                Some("java.util.concurrent.RejectedExecutionException")
             );
             assert!(executor.is_terminated());
         }

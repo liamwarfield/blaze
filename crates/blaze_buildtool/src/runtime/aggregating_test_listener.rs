@@ -46,8 +46,13 @@ fn is_alias(target: &ConfiguredTargetRef) -> bool {
 ///
 /// PORT: Java's `@Subscribe` methods take the event objects (`TestFilteringCompleteEvent`,
 /// `TestAnalyzedEvent`, `BuildCompleteEvent`, `AnalysisFailureEvent`, `BuildInterruptedEvent`,
-/// `TargetCompleteEvent`); here they are plain methods taking what the listener reads from them,
-/// and the build driver's event bus calls them.
+/// `TargetCompleteEvent`); here they are plain methods taking what the listener reads from them.
+/// The subscriber of [`TestCommandSupport`](super::test_command_support::TestCommandSupport),
+/// registered on the command's event bus, calls them for `TestAnalyzedEvent`, `TestResult`,
+/// `TargetCompleteEvent` and `BuildInterruptedEvent`. `analysisFailure` stays forwarded by the
+/// test command in blaze_runtime: its `AnalysisFailureEvent` is declared in blaze_sky_top, which
+/// this crate cannot name. `buildCompleteEvent` is called where Bazel posts
+/// `BuildCompleteEvent`.
 // Java: com/google/devtools/build/lib/runtime/AggregatingTestListener.java:55 AggregatingTestListener
 pub struct AggregatingTestListener {
     summary_options: Arc<TestSummaryOptions>,

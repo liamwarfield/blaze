@@ -431,11 +431,7 @@ pub fn configure_targets(
                     match evaluation_result.get(ct_key) {
                         None => target_configured = false,
                         Some(value) => {
-                            // PORT: skipped, incremental: "It's possible that the
-                            // ConfiguredTarget has been cleared" (analysis objects are not
-                            // discarded here).
-                            action_lookup_key =
-                                value.get_configured_target().get_lookup_key().clone();
+                            action_lookup_key = promoted_lookup_key(&value, &action_lookup_key);
                         }
                     }
                 }
@@ -2245,6 +2241,57 @@ fn handle_action_conflicts(
     handled
 }
 
+/// The `else if (value.getConfiguredTarget() != null)` branch of the promotion of a
+/// conflicting `ConfiguredTargetKey` to the key embedded in its `ConfiguredTarget` (to reflect
+/// any transitions or trimming): the embedded key, or `action_lookup_key` as it is when the
+/// `ConfiguredTarget` has been cleared (`--discard_analysis_cache`).
+///
+/// PORT: Blaze only as a function: Java writes the block twice in SkyframeBuildView, in
+/// configureTargets (SkyframeBuildView.java:547-549) and in reportActionConflictErrors
+/// (:1080-1082); both call sites here use this.
+fn promoted_lookup_key(
+    value: &ConfiguredTargetValue,
+    action_lookup_key: &ActionLookupKeyRef,
+) -> ActionLookupKeyRef {
+    match value.get_configured_target_or_null() {
+        Some(configured_target) => configured_target.get_lookup_key().clone(),
+        // It's possible that the ConfiguredTarget has been cleared.
+        None => action_lookup_key.clone(),
+    }
+}
+
+#[cfg(test)]
+mod promoted_lookup_key_tests {
+    use blaze_analysis::configured_target_value::ConfiguredTargetValue;
+
+    use super::promoted_lookup_key;
+    use crate::testing::BuildViewTestCase;
+
+    /// Blaze only: SkyframeBuildView.java:547-549 and :1080-1082. A value whose
+    /// ConfiguredTarget is there gives the embedded key; once the ConfiguredTarget has been
+    /// cleared, the key stays as it is (no read of the cleared target).
+    #[test]
+    fn blaze_only_cleared_configured_target_keeps_the_conflicting_key() {
+        let mut t = BuildViewTestCase::new();
+        t.scratch.file(
+            "a/BUILD",
+            &[r#"filegroup(name = "x")
+
+filegroup(name = "y")
+"#],
+        );
+        let x = t.get_configured_target("//a:x").expect("//a:x");
+        let y = t.get_configured_target("//a:y").expect("//a:y");
+        let x_key = x.get_lookup_key().clone();
+        let y_key = y.get_lookup_key().clone();
+        let value = ConfiguredTargetValue::new(x, vec![], None, None);
+        assert_eq!(promoted_lookup_key(&value, &y_key), x_key);
+        value.clear(true);
+        assert!(value.is_cleared());
+        assert_eq!(promoted_lookup_key(&value, &y_key), y_key);
+    }
+}
+
 /// From the `top_level_action_conflict_report`, report the action conflict errors.
 ///
 /// Throw a ViewCreationFailedException in case of --nokeep_going.
@@ -2306,9 +2353,8 @@ fn report_action_conflict_errors(
                 .and_then(|v| v.downcast::<ConfiguredTargetValue>().ok())
             {
                 None => target_configured = false,
-                // It's possible that the ConfiguredTarget has been cleared.
                 Some(value) => {
-                    action_lookup_key = value.get_configured_target().get_lookup_key().clone();
+                    action_lookup_key = promoted_lookup_key(&value, &action_lookup_key);
                 }
             }
         }

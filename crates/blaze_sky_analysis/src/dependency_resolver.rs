@@ -587,23 +587,26 @@ pub fn toolchain_exception_as_configured_value_creation_exception(
             e.get_message()
         )),
     };
+    // `targetAndConfiguration.getConfiguration().getEventId()` (ToolchainException.java:88): a
+    // null configuration throws a NullPointerException here. It cannot reach here at the pin:
+    // without a configuration the toolchain inputs are empty (DependencyResolver.java:820), so
+    // no toolchain or platform lookup runs that could raise a ToolchainException
+    // (DependencyContextProducerWithCompatibilityCheck.java:83,
+    // UnloadedToolchainContextsProducer.java:91) and ConfiguredTargetFunction.java:350 loads no
+    // toolchains.
+    let Some(configuration) = configuration else {
+        panic!("NullPointerException: targetAndConfiguration.getConfiguration() is null");
+    };
     ConfiguredValueCreationException::for_target_full(
         target_and_configuration.get_target(),
-        configuration_id(configuration.map(|c| &**c)),
+        configuration_id(Some(&**configuration)),
         // Java formats the `TargetAndConfiguration` itself (its `toString`, label + " (" +
-        // configuration.shortId() + ")"). A null configuration cannot reach here at the pin:
-        // without one the toolchain inputs are empty (DependencyResolver.java:820), so no
-        // toolchain or platform lookup runs that could raise a ToolchainException
-        // (DependencyContextProducerWithCompatibilityCheck.java:83,
-        // UnloadedToolchainContextsProducer.java:91) and ConfiguredTargetFunction.java:350 loads
-        // no toolchains. The "null" branch is never taken.
+        // configuration.shortId() + ")").
         // Java: com/google/devtools/build/lib/analysis/TargetAndConfiguration.java:57 TargetAndConfiguration.toString
         format!(
             "While resolving toolchains for target {} ({}): {}",
             target_and_configuration.get_label(),
-            configuration
-                .map(|c| c.short_id())
-                .unwrap_or_else(|| "null".to_owned()),
+            configuration.short_id(),
             e.get_message()
         ),
         Some(NestedSetBuilder::create(Order::STABLE_ORDER, [cause])),

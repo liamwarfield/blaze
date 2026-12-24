@@ -10,7 +10,6 @@ use blaze_analysis::rule::rule_error_consumer::RuleErrorConsumer;
 use blaze_collect::{NestedSet, NestedSetBuilder, Order};
 use blaze_packages::attribute::AttributeMap;
 use blaze_packages::types::{AttrValue, Type};
-use blaze_shell::shell_utils::ShellUtils;
 use blaze_vfs::PathFragment;
 
 use super::java_semantics::JavaSemantics;
@@ -33,24 +32,9 @@ pub fn tokenize_java_options_nested_set(in_opts: &NestedSet<String>) -> Vec<Stri
 /// tokenized.
 // Java: com/google/devtools/build/lib/rules/java/JavaHelper.java:56 JavaHelper.tokenizeJavaOptions
 pub fn tokenize_java_options<S: AsRef<str>>(in_opts: &[S]) -> Vec<String> {
-    // Ideally, this would be in the options parser. Unfortunately,
-    // the options parser can't handle a converter that expands
-    // from a value X into a List<X> and allow-multiple at the
-    // same time.
-    let mut result: Vec<String> = Vec::new();
-    for current in in_opts {
-        let current = current.as_ref();
-        if ShellUtils::tokenize(&mut result, current).is_err() {
-            // Tokenization failed; this likely means that the user
-            // did not want tokenization to happen on their argument.
-            // (Any tokenization where we should produce an error
-            // has already been done by the shell that invoked
-            // blaze). Therefore, pass the argument through to
-            // the tool, so that we can see the original error.
-            result.push(current.to_owned());
-        }
-    }
-    result
+    // The body is in blaze_build_config, below this crate, where the Java configuration fragment
+    // uses it too.
+    blaze_build_config::fragments::java_configuration::tokenize_java_options(in_opts)
 }
 
 /// De-tokenizes a collection of `javac` options into a NestedSet.
@@ -60,18 +44,11 @@ pub fn tokenize_java_options<S: AsRef<str>>(in_opts: &[S]) -> Vec<String> {
 /// separated by ' '.
 // Java: com/google/devtools/build/lib/rules/java/JavaHelper.java:88 JavaHelper.detokenizeJavaOptions
 pub fn detokenize_java_options(javac_opts: &[String]) -> NestedSet<String> {
-    if javac_opts.is_empty() {
-        return NestedSetBuilder::empty_set(Order::NAIVE_LINK_ORDER);
-    }
-    NestedSetBuilder::create(
+    // The body is in blaze_build_config, below this crate, where the Java configuration fragment
+    // uses it too. It gives the set's elements: none, or the one joined string.
+    NestedSetBuilder::wrap(
         Order::NAIVE_LINK_ORDER,
-        vec![
-            javac_opts
-                .iter()
-                .map(|o| ShellUtils::shell_escape(o))
-                .collect::<Vec<_>>()
-                .join(" "),
-        ],
+        blaze_build_config::fragments::java_configuration::detokenize_java_options(javac_opts),
     )
 }
 

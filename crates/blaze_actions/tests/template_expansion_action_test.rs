@@ -17,7 +17,7 @@ use blaze_actions::analysis::actions::template_expansion_action::{
     TemplateExpansionAction, get_template_content,
 };
 use blaze_actions::skyframe::actiongraph::v2::action_graph_dump::{
-    ActionGraphDump, ActionGraphDumpError, DumpedTarget,
+    ActionGraphDump, ActionGraphDumpError, DumpedRuleTarget, DumpedTarget,
 };
 use blaze_actions::skyframe::actiongraph::v2::aquery_output_handler::MonolithicOutputHandler;
 use blaze_actions::{
@@ -558,8 +558,13 @@ fn oracle_re2_template_expansion_keys() {
 /// `AqueryUtils.getTemplateContent` (AqueryUtils.java:111-118, called at ActionGraphDump.java:281)
 /// throws the IOException of the read, and it leaves `dumpConfiguredTarget` as it is; it is not a
 /// `TemplateExpansionException`, which wraps only a substitution's EvalException
-/// (ActionGraphDump.java:284-290). The error kind follows the Java (a missing file: not found);
-/// the message is not oracle-checked.
+/// (ActionGraphDump.java:284-290). The error kind follows the Java (a missing file: not found).
+/// The message is not oracle-checked: Bazel never prints it on this path. In the oracle run of
+/// scripts/n3-aquery-template-probe (record sha256 4c4946201adf2db3…) aquery ends with
+/// `build interrupted`, exit 8: OutputFormatterCallback.process keeps the IOException and
+/// throws an InterruptedException instead (OutputFormatterCallback.java:52-58), and
+/// PostAnalysisQueryProcessor calls process without reading the kept exception back
+/// (PostAnalysisQueryProcessor.java:240).
 #[test]
 fn blaze_only_aquery_dump_of_unreadable_template_fails_with_its_io_exception() {
     let dir = temp_dir("unreadable");
@@ -599,7 +604,10 @@ fn blaze_only_aquery_dump_of_unreadable_template_fails_with_its_io_exception() {
     let dump = ActionGraphDump::new(true, true, false, None, true, true, handler);
     let target = DumpedTarget {
         label: "//null/action:owner".to_string(),
-        rule_class_string: Some("dummy-kind".to_string()),
+        actual_rule: Some(DumpedRuleTarget {
+            label: "//null/action:owner".to_string(),
+            rule_class_string: Some("dummy-kind".to_string()),
+        }),
     };
     match dump.dump_configured_target(&target, &[action]) {
         Err(ActionGraphDumpError::Io(e)) => {

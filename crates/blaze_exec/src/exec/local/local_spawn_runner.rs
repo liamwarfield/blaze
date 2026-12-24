@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime};
 use blaze_optdefs::misc::local_execution_options::LocalExecutionOptions;
 use blaze_protos::failure_details::{self, FailureDetail, failure_detail, spawn::Code};
 use blaze_shell::{JavaFile, SubprocessBuilder, TerminationStatus};
+use blaze_util::concurrent::throwable::Throwable;
 use blaze_util::profiler::{Profiler, ProfilerTask};
 use blaze_util::server_logger::{self, Level};
 use blaze_vfs::Path;
@@ -25,6 +26,9 @@ use crate::runtime::ProcessWrapper;
 
 // Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:83 LocalSpawnRunner.LOCAL_EXEC_ERROR
 const LOCAL_EXEC_ERROR: i32 = -1;
+
+// Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:82 LocalSpawnRunner.UNHANDLED_EXCEPTION_MSG
+const UNHANDLED_EXCEPTION_MSG: &str = "Unhandled exception running a local spawn";
 
 /// `LocalSpawnRunner.createActionTemp(execRoot)`, overridable as in Java (tests replace it).
 pub type ActionTempCreator = Arc<dyn Fn(&Path) -> io::Result<Path> + Send + Sync>;
@@ -209,8 +213,11 @@ impl From<io::Error> for StartError {
 }
 
 // Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:184 LocalSpawnRunner.SubprocessHandler
-// PORT: the per-state timing (setState/stateTimes) is not kept: nothing reads `stateTimes` at
-// the pin.
+// PORT: the per-state timing (setState/stateTimes) is not kept: nothing reads it. A bare-name
+// grep (`grep -rlw stateTimes`) over the whole pinned source tree finds one file,
+// LocalSpawnRunner.java: the field (:193), its get (:292) and its put (:294), all inside
+// setState (:287); `currentState` and `stateStartTime` appear only at :191-192 and :289-296,
+// and no other file names SubprocessHandler.
 struct SubprocessHandler<'a> {
     runner: &'a LocalSpawnRunner,
     spawn: &'a dyn Spawn,
@@ -265,7 +272,7 @@ impl<'a> SubprocessHandler<'a> {
                 {
                     return Ok(result);
                 }
-                // Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:233 LocalSpawnRunner.SubprocessHandler.run
+                // The stepLog call at :233.
                 self.step_log(
                     Level::Severe,
                     None,
@@ -275,7 +282,12 @@ impl<'a> SubprocessHandler<'a> {
                         attempts
                     ),
                 );
-                std::thread::sleep(Duration::from_millis(attempts as u64 * 1000));
+                // Thread.sleep at :238: an interrupt ends run() with the InterruptedException,
+                // with no stepLog line (that line belongs to runOnce).
+                blaze_util::concurrent::interruptible_wait::sleep(Duration::from_millis(
+                    attempts as u64 * 1000,
+                ))
+                .map_err(|_| ExecException::Interrupted)?;
                 *self
                     .spawn_metrics
                     .retry_time_in_ms
@@ -288,16 +300,36 @@ impl<'a> SubprocessHandler<'a> {
 
     // Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:246 LocalSpawnRunner.SubprocessHandler.runOnce
     //
-    // PORT: Java's `Error` and `RuntimeException` branches (logged as "Unhandled exception running
-    // a local spawn") have no counterpart: those are panics here, which end the server.
+    // A panic in start() is Java's `Error` (:255) or `RuntimeException` (:261), told apart by
+    // its payload (blaze_util's Throwable). Both write the stepLog line with the throwable as
+    // the cause.
     fn run_once(&mut self) -> Result<SpawnResult, ExecException> {
-        match self.start() {
+        let started = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.start()))
+        {
+            Ok(started) => started,
+            Err(payload) => {
+                let throwable = Throwable::from_panic(payload);
+                self.step_log(
+                    Level::Severe,
+                    Some(&throwable.message()),
+                    UNHANDLED_EXCEPTION_MSG,
+                );
+                if throwable.is_error() {
+                    throwable.rethrow();
+                }
+                // PORT: Java throws `new RuntimeException(UNHANDLED_EXCEPTION_MSG, e)` here
+                // (:263). No panic payload in the tree carries a cause, so the throwable is
+                // rethrown unchanged and the wrap's message is not in it.
+                throwable.rethrow();
+            }
+        };
+        match started {
             Ok(result) => Ok(result),
             // An interrupted I/O (`InterruptedIOException`) is caught with the interrupt.
             Err(StartError::Exec(ExecException::Interrupted)) => self.interrupted(),
             Err(StartError::Io(e)) if e.kind() == io::ErrorKind::Interrupted => self.interrupted(),
             Err(StartError::Io(e)) => {
-                // Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:259 LocalSpawnRunner.SubprocessHandler.runOnce
+                // The stepLog call at :259.
                 self.step_log(
                     Level::Severe,
                     Some(&blaze_vfs::java_exception_class::vfs_exception_to_string(
@@ -317,7 +349,7 @@ impl<'a> SubprocessHandler<'a> {
         self.maybe_cleanup_on_interrupt();
         // Logging the exception causes a lot of noise in builds using the dynamic scheduler, and
         // the information is not very interesting, so avoid that.
-        // Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:253 LocalSpawnRunner.SubprocessHandler.runOnce
+        // The stepLog call at :253.
         self.step_log(Level::Severe, None, "Interrupted (and cleanup finished)");
         Err(ExecException::Interrupted)
     }
@@ -451,12 +483,16 @@ impl<'a> SubprocessHandler<'a> {
         self.step_log(Level::Info, None, "running locally");
 
         let tmp_dir = runner.create_action_temp(exec_root)?;
-        let result = self.run_in_tmp_dir(
-            &tmp_dir,
-            spawn_result_builder,
-            &action_type,
-            setup_time_stopwatch,
-        );
+        // try { ... } finally { tmpDir.deleteTree() } (:362, :467-483): the directory goes on a panic
+        // too, and the panic goes on after it.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.run_in_tmp_dir(
+                &tmp_dir,
+                spawn_result_builder,
+                &action_type,
+                setup_time_stopwatch,
+            )
+        }));
         // Delete the temp directory tree, so the next action that this thread executes will get a
         // fresh, empty temp directory.
         if tmp_dir.delete_tree().is_err() {
@@ -474,7 +510,10 @@ impl<'a> SubprocessHandler<'a> {
                 ),
             );
         }
-        result
+        match result {
+            Ok(result) => result,
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
     }
 
     // Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:362 LocalSpawnRunner.SubprocessHandler.start

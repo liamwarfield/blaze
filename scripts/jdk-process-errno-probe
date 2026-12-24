@@ -1,0 +1,215 @@
+#!/bin/bash
+# Usage: scripts/jdk-process-errno-probe run [--out DIR]
+#        scripts/jdk-process-errno-probe help
+#
+# Records the IOException messages the oracle's embedded JDK gives when ProcessBuilder.start()
+# fails with errnos no earlier record holds (reviews engine-exec-59 U-5 and U-6), under the
+# JDK's default launch mechanism (Bazel sets no jdk.lang.Process.launchMechanism). Each case
+# runs in its own JVM. Cases:
+#   enomem      the parent's spawn runs out of address space: the Java process lowers its own
+#               soft RLIMIT_AS (prlimit on its own pid) to its current VmSize plus an offset in
+#               KiB (0, 16, 64, 256, 1024, 4096, 16384); the larger offsets show where the
+#               start succeeds. The limit is per process: no other process's limit changes.
+#               The JVM itself may fail first; its exit code and output are then recorded.
+#   enotdir     the command is a path through a regular file (DIR/plain/x).
+#   dir-file    the working directory is a regular file (DIR/plain).
+#   dir-missing the working directory does not exist (DIR/missing-dir).
+#   eloop       the command is a symbolic link in a loop (DIR/loop/a -> b -> a).
+#   enametoolong the command's last component is 300 characters long.
+#   e2big-arg   /bin/true with one argument of 200000 characters (over MAX_ARG_STRLEN).
+#   e2big-total /bin/true with 3000 arguments of 1000 characters each (over ARG_MAX).
+#   etxtbsy     the command is a copy of /bin/true that this JVM holds open for writing.
+# Each line: case, detail, then the exception chain (class and message per link, outermost
+# first; in a message a backslash is doubled and a line break is written as \n), or "started"
+# if the start did not fail. A JVM that exits non-zero adds a line "jvm-exit <case> rc=<n>".
+# The record holds paths under DIR (the home directory): it stays out of the repo.
+#
+# Writes the Java source, classes, the files the cases use, and the record (record.txt) under
+# DIR (default ~/.cache/blaze/work/debugger-fix/jdk-process-errno). Compiles with the compiler
+# module of the system `java` (25); runs each case in a JVM of the install base's embedded java,
+# all inside one systemd-run --user job (MemoryMax=2G, RuntimeMaxSec=600). No Bazel server, no
+# network, no Cargo.
+set -euo pipefail
+case "${1:-help}" in
+  help|-h|--help) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  run) shift ;;
+  *) echo "jdk-process-errno-probe: unknown command $1; see help" >&2; exit 2 ;;
+esac
+out="$HOME/.cache/blaze/work/debugger-fix/jdk-process-errno"
+if [[ "${1:-}" == "--out" ]]; then out="$2"; shift 2; fi
+base="$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9"
+java_bin="$base/embedded_tools/jdk/bin/java"
+mkdir -p "$out/classes"
+cat > "$out/JdkProcessErrnoProbe.java" <<'JAVA'
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.List;
+
+public class JdkProcessErrnoProbe {
+  static String chain(Throwable t) {
+    StringBuilder sb = new StringBuilder();
+    for (Throwable c = t; c != null; c = c.getCause()) {
+      if (sb.length() > 0) {
+        sb.append("\tcaused by ");
+      }
+      sb.append(c.getClass().getName()).append(": [").append(escape(c.getMessage())).append(']');
+    }
+    return sb.toString();
+  }
+
+  // One record line per case: a backslash is doubled and a line break is written as \n.
+  static String escape(String m) {
+    return m == null ? "null" : m.replace("\\", "\\\\").replace("\n", "\\n");
+  }
+
+  // Starts and waits for one child first, so the JVM's thread that waits for children exists.
+  static void warmUp() throws Exception {
+    new ProcessBuilder("/bin/true").start().waitFor();
+  }
+
+  static long vmSizeKib() throws Exception {
+    for (String line : Files.readAllLines(Path.of("/proc/self/status"))) {
+      if (line.startsWith("VmSize:")) {
+        return Long.parseLong(line.replaceAll("[^0-9]", ""));
+      }
+    }
+    throw new IllegalStateException("no VmSize");
+  }
+
+  // Runs prlimit on this JVM's own pid; the limit change affects this process only.
+  static void limitSelf(String resource, long soft) throws Exception {
+    long pid = ProcessHandle.current().pid();
+    Process p = new ProcessBuilder(
+            "/usr/bin/prlimit", "--pid", Long.toString(pid), "--" + resource + "=" + soft + ":")
+        .inheritIO()
+        .start();
+    if (p.waitFor() != 0) {
+      throw new IllegalStateException("prlimit failed");
+    }
+  }
+
+  static String attempt(ProcessBuilder pb) {
+    try {
+      Process p = pb.start();
+      p.destroyForcibly();
+      return "started";
+    } catch (Throwable t) {
+      return chain(t);
+    }
+  }
+
+  static String longString(int n, char c) {
+    return String.valueOf(c).repeat(n);
+  }
+
+  public static void main(String[] args) throws Exception {
+    String kind = args[0];
+    Path dir = Path.of(args[1]);
+    Path plain = dir.resolve("plain");
+    Files.writeString(plain, "a regular file\n");
+    String detail;
+    String result;
+    switch (kind) {
+      case "enomem": {
+        long offset = Long.parseLong(args[2]);
+        ProcessBuilder pb = new ProcessBuilder("/bin/true");
+        warmUp();
+        limitSelf("as", 1L << 40);
+        long limit = (vmSizeKib() + offset) * 1024;
+        limitSelf("as", limit);
+        detail = "offset=" + offset + "KiB";
+        result = attempt(pb);
+        break;
+      }
+      case "enotdir": {
+        detail = "command=DIR/plain/x";
+        result = attempt(new ProcessBuilder(plain.resolve("x").toString()));
+        break;
+      }
+      case "dir-file": {
+        detail = "directory=DIR/plain";
+        result = attempt(new ProcessBuilder("/bin/true").directory(plain.toFile()));
+        break;
+      }
+      case "dir-missing": {
+        detail = "directory=DIR/missing-dir";
+        result =
+            attempt(new ProcessBuilder("/bin/true").directory(dir.resolve("missing-dir").toFile()));
+        break;
+      }
+      case "eloop": {
+        Path loop = dir.resolve("loop");
+        Files.createDirectories(loop);
+        Files.deleteIfExists(loop.resolve("a"));
+        Files.deleteIfExists(loop.resolve("b"));
+        Files.createSymbolicLink(loop.resolve("a"), Path.of("b"));
+        Files.createSymbolicLink(loop.resolve("b"), Path.of("a"));
+        detail = "command=DIR/loop/a (a -> b -> a)";
+        result = attempt(new ProcessBuilder(loop.resolve("a").toString()));
+        break;
+      }
+      case "enametoolong": {
+        detail = "command=DIR/<300 x n>";
+        result = attempt(new ProcessBuilder(dir.resolve(longString(300, 'n')).toString()));
+        break;
+      }
+      case "e2big-arg": {
+        detail = "/bin/true <one argument of 200000 a>";
+        result = attempt(new ProcessBuilder("/bin/true", longString(200000, 'a')));
+        break;
+      }
+      case "e2big-total": {
+        List<String> cmd = new ArrayList<>();
+        cmd.add("/bin/true");
+        String arg = longString(1000, 'a');
+        for (int i = 0; i < 3000; i++) {
+          cmd.add(arg);
+        }
+        detail = "/bin/true <3000 arguments of 1000 a>";
+        result = attempt(new ProcessBuilder(cmd));
+        break;
+      }
+      case "etxtbsy": {
+        Path busy = dir.resolve("busy-true");
+        Files.copy(Path.of("/bin/true"), busy, StandardCopyOption.REPLACE_EXISTING);
+        busy.toFile().setExecutable(true);
+        try (FileOutputStream held = new FileOutputStream(busy.toFile(), true)) {
+          detail = "command=DIR/busy-true (open for writing in this JVM)";
+          result = attempt(new ProcessBuilder(busy.toString()));
+        }
+        break;
+      }
+      default:
+        throw new IllegalArgumentException(kind);
+    }
+    System.out.println(kind + "\t" + detail + "\t" + result);
+  }
+}
+JAVA
+java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -d "$out/classes" "$out/JdkProcessErrnoProbe.java"
+"$java_bin" -version > "$out/java-version.txt" 2>&1
+mkdir -p "$out/cases"
+runner="$out/run-cases.sh"
+cat > "$runner" <<EOF
+#!/bin/bash
+set -u
+j() {
+  "$java_bin" -Xmx64m -XX:+UseSerialGC -cp "$out/classes" JdkProcessErrnoProbe "\$@" "$out/cases" 2>&1
+  local rc=\$?
+  if [[ \$rc != 0 ]]; then echo "jvm-exit \$1 rc=\$rc"; fi
+}
+for c in enotdir dir-file dir-missing eloop enametoolong e2big-arg e2big-total etxtbsy; do j \$c; done
+for off in 0 16 64 256 1024 4096 16384; do
+  "$java_bin" -Xmx64m -XX:+UseSerialGC -cp "$out/classes" JdkProcessErrnoProbe enomem "$out/cases" \$off 2>&1
+  rc=\$?
+  if [[ \$rc != 0 ]]; then echo "jvm-exit enomem offset=\$off rc=\$rc"; fi
+done
+EOF
+chmod +x "$runner"
+systemd-run --user --collect --wait --quiet --pipe -p MemoryMax=2G -p MemorySwapMax=0 \
+  -p RuntimeMaxSec=600 "$runner" | tee "$out/record.txt"
+sha256sum "$out/record.txt"

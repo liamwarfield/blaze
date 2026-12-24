@@ -184,15 +184,14 @@ fn process_single_entry(
         return Ok(());
     }
     // actionGraphDump.dumpConfiguredTarget(...), ported in blaze_actions
-    // (ActionGraphDump.java:319); dereferencing aliases (dumpSingleAction:
-    // configuredTarget.getActual()).
-    let actual = configured_target.get_actual();
-    let ConfiguredTarget::Rule(rule_configured_target) = &actual else {
-        panic!("IllegalStateException: not a RuleConfiguredTarget");
-    };
+    // (ActionGraphDump.java:319): the target's getLabel() for the filter (:325), and its actual
+    // target (dumpSingleAction: configuredTarget.getActual(), :164), which dumpSingleAction
+    // checks only after the filters (:166).
     let dumped_target = DumpedTarget {
-        label: actual.get_label().to_string(),
-        rule_class_string: Some(rule_configured_target.get_rule_class_string().to_owned()),
+        label: configured_target.get_label().to_string(),
+        actual_rule: crate::buildtool::aquery_processor::dumped_rule_target(
+            &configured_target.get_actual(),
+        ),
     };
     let actions: Vec<Arc<dyn Action>> = configured_target_value.get_actions().to_vec();
     action_graph_dump.dump_configured_target(&dumped_target, &actions)?;

@@ -376,6 +376,17 @@ fn track_source_directories_default_is_true() {
     assert!(TrackSourceDirectoriesFlag::track_source_directories());
 }
 
+/// The switch of TrackSourceDirectoriesFlag.java:28-33 as a pure function. No test in this binary
+/// calls `set_system_property`, so the process-wide value stays at the default.
+#[test]
+fn blaze_only_from_system_property_follows_the_switch() {
+    assert!(!TrackSourceDirectoriesFlag::from_system_property("0"));
+    assert!(TrackSourceDirectoriesFlag::from_system_property("1"));
+    assert!(TrackSourceDirectoriesFlag::from_system_property(""));
+    assert!(TrackSourceDirectoriesFlag::from_system_property("true"));
+    assert!(TrackSourceDirectoriesFlag::from_system_property("00"));
+}
+
 #[test]
 #[ignore = "not applicable (root, 2026-12-04, dead at the pin): BasicFileTraversalRequest for a file root; Bazel only traverses directories"]
 fn test_traversal_of_source_file() {}

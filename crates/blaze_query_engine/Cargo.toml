@@ -14,3 +14,4 @@ blaze_cmdline = { path = "../blaze_cmdline" }
 blaze_events = { path = "../blaze_events" }
 thiserror.workspace = true
 indexmap.workspace = true
+parking_lot.workspace = true

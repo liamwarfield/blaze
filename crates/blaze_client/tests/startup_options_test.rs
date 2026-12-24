@@ -631,10 +631,10 @@ fn test_tmpdir_is_read_from_the_environment() {
 }
 
 /// Blaze-only (review 2026-11-18, S3 "TLS trust"): `--host_jvm_args` that set the JVM's trust
-/// store or key store cannot be honoured without a JVM and are reported instead of ignored. The
-/// message names the property, never its value.
+/// store or key store cannot be honoured without a JVM and are refused instead of ignored (a
+/// recorded skip, docs/not-ported.md). The message names the property, never its value.
 #[test]
-fn host_jvm_args_trust_store_options_are_not_ported() {
+fn host_jvm_args_trust_store_options_are_not_supported() {
     let _f = Fixture::new();
     for (arg, property) in [
         (
@@ -668,12 +668,12 @@ fn host_jvm_args_trust_store_options_are_not_ported() {
         );
         assert_eq!(
             Some(format!(
-                "blaze: not ported yet: --host_jvm_args={}: the JVM trust store and key store \
-                 options (-Djavax.net.ssl.trustStore*, -Djavax.net.ssl.keyStore*) are not \
-                 ported. Blaze has no JVM and would silently ignore the option.",
+                "blaze: not supported: --host_jvm_args={}: the JVM trust store and key store \
+                 options (-Djavax.net.ssl.trustStore*, -Djavax.net.ssl.keyStore*) need a JVM \
+                 key store, and Blaze has no JVM. Blaze would silently ignore the option.",
                 property
             )),
-            startup_options.unported_host_jvm_arg_error()
+            startup_options.unsupported_host_jvm_arg_error()
         );
     }
 
@@ -686,14 +686,14 @@ fn host_jvm_args_trust_store_options_are_not_ported() {
             flag("", "-Djavax.net.ssl.trustStore=/etc/ssl/cacerts"),
         ])
     );
-    assert!(startup_options.unported_host_jvm_arg_error().is_some());
+    assert!(startup_options.unsupported_host_jvm_arg_error().is_some());
 }
 
-/// Blaze-only: `--host_jvm_args=-DBAZEL_TRACK_SOURCE_DIRECTORIES=...` would switch
-/// `TrackSourceDirectoriesFlag`, which Blaze fixes at Bazel's default; it is reported instead of
-/// ignored.
+/// Blaze-only: `--host_jvm_args=-DBAZEL_TRACK_SOURCE_DIRECTORIES=...` switches
+/// `TrackSourceDirectoriesFlag` in the server it starts (blaze_runtime
+/// runtime::configure_from_jvm_flags), so the client accepts it and hands it on.
 #[test]
-fn host_jvm_args_track_source_directories_is_not_ported() {
+fn host_jvm_args_track_source_directories_is_accepted() {
     let _f = Fixture::new();
     for arg in [
         "-DBAZEL_TRACK_SOURCE_DIRECTORIES=0",
@@ -708,16 +708,8 @@ fn host_jvm_args_track_source_directories_is_not_ported() {
                 flag("/x/.bazelrc", &format!("--host_jvm_args={}", arg)),
             ])
         );
-        assert_eq!(
-            Some(
-                "blaze: not ported yet: --host_jvm_args=-DBAZEL_TRACK_SOURCE_DIRECTORIES: the JVM \
-                 system property BAZEL_TRACK_SOURCE_DIRECTORIES (TrackSourceDirectoriesFlag) is \
-                 not ported; Blaze always uses Bazel's default. Blaze has no JVM and would \
-                 silently ignore the option."
-                    .to_owned()
-            ),
-            startup_options.unported_host_jvm_arg_error()
-        );
+        assert_eq!(vec!["-Xmx2g", arg], startup_options.host_jvm_args);
+        assert_eq!(None, startup_options.unsupported_host_jvm_arg_error());
     }
 }
 
@@ -726,7 +718,7 @@ fn host_jvm_args_track_source_directories_is_not_ported() {
 fn other_host_jvm_args_are_accepted() {
     let _f = Fixture::new();
     let mut startup_options = StartupOptions::bazel();
-    assert_eq!(None, startup_options.unported_host_jvm_arg_error());
+    assert_eq!(None, startup_options.unsupported_host_jvm_arg_error());
     assert_eq!(
         Ok(()),
         startup_options.process_args_impl(&[
@@ -740,5 +732,5 @@ fn other_host_jvm_args_are_accepted() {
         vec!["-Xmx2g", "-Dfoo=bar", "-Djavax.net.debug=ssl"],
         startup_options.host_jvm_args
     );
-    assert_eq!(None, startup_options.unported_host_jvm_arg_error());
+    assert_eq!(None, startup_options.unsupported_host_jvm_arg_error());
 }

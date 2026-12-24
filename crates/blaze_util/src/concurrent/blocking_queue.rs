@@ -21,7 +21,14 @@ use crate::thread_interrupt::{self, InterruptedException};
 // PORT: JDK class BlockingQueue, behaviour from its documented contract; not a port of its source
 pub trait BlockingQueue<E>: Send + Sync {
     /// `offer(e)`: inserts `e` if there is room at once; `true` if inserted.
-    fn offer(&self, e: E) -> bool;
+    fn offer(&self, e: E) -> bool {
+        self.offer_or_return(e).is_ok()
+    }
+
+    /// `offer(e)`, with `e` given back when it is not inserted: Java's caller still holds it
+    /// after a `false` (a `ThreadPoolExecutor` hands the task on to a new thread or to its
+    /// rejection handler).
+    fn offer_or_return(&self, e: E) -> Result<(), E>;
 
     /// `put(e)`: inserts `e`, waiting for room; `Err` if interrupted.
     fn put(&self, e: E) -> Result<(), InterruptedException>;
@@ -132,17 +139,17 @@ impl<E: Send + 'static> Elements<E> {
         })
     }
 
-    /// `offer(e)` of a bounded queue: `false` if the queue holds `capacity` elements.
+    /// `offer(e)` of a bounded queue: `e` given back if the queue holds `capacity` elements.
     // Java (JDK 25.0.1): java.base java/util/concurrent/LinkedBlockingQueue.java:403 LinkedBlockingQueue.offer
-    pub(super) fn offer_bounded(&self, e: E, capacity: usize) -> bool {
+    pub(super) fn offer_bounded(&self, e: E, capacity: usize) -> Result<(), E> {
         let mut q = self.monitor.lock();
         if q.len() >= capacity {
-            return false;
+            return Err(e);
         }
         q.push_back(e);
         drop(q);
         self.monitor.signal_all();
-        true
+        Ok(())
     }
 
     /// Wakes the threads that wait for room after an element left (`signalNotFull`). One
@@ -247,11 +254,11 @@ impl<E: Send + 'static> Default for LinkedBlockingQueue<E> {
 }
 
 impl<E: Send + 'static> BlockingQueue<E> for LinkedBlockingQueue<E> {
-    fn offer(&self, e: E) -> bool {
+    fn offer_or_return(&self, e: E) -> Result<(), E> {
         match self.capacity {
             None => {
                 self.elements.insert(e, false);
-                true
+                Ok(())
             }
             Some(capacity) => self.elements.offer_bounded(e, capacity),
         }

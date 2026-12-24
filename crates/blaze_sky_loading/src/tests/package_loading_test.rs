@@ -446,7 +446,7 @@ fn value_lookup_lock_is_taken_only_by_the_legacy_entry_points() {
                 .evaluate(
                     &[SkyKey::new(PackageKey::key(pkg1.clone()))],
                     /* keep_going= */ true,
-                    crate::package_manager::DEFAULT_THREAD_COUNT,
+                    crate::package_manager::default_thread_count(),
                     reporter.clone(),
                 )
                 .expect("not interrupted");

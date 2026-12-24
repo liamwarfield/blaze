@@ -83,18 +83,9 @@ use blaze_repo_rules::setup::{CommandInputs, FetchSetup};
 /// ports Java's choice; this crate's evaluations call that function.
 pub const DEFAULT_THREAD_COUNT: usize = 200;
 
-/// `SkyframeExecutor.DEFAULT_THREAD_COUNT`: fewer threads when this process runs inside a test
-/// (`TestType.isInTest()`, the environment the test runner sets).
-// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:381 SkyframeExecutor.DEFAULT_THREAD_COUNT
-pub fn default_thread_count() -> usize {
-    default_thread_count_for(blaze_util::test_type::TestType::is_in_test())
-}
-
-/// The thread count [`default_thread_count`] chooses, with `TestType.isInTest()` as `in_test`.
-fn default_thread_count_for(in_test: bool) -> usize {
-    // Reduce thread count while running tests of Bazel.
-    if in_test { 5 } else { 200 }
-}
+/// `SkyframeExecutor.DEFAULT_THREAD_COUNT` (SkyframeExecutor.java:381-385) is ported once, in
+/// blaze_sky_loading's package manager, with its test; this crate's callers reach it here.
+pub use blaze_sky_loading::package_manager::default_thread_count;
 
 /// What a command hands the executor (Java: `BlazeDirectories`, the command's options and
 /// environment).
@@ -211,8 +202,7 @@ struct ConfigurationState {
 // PORT: skipped, checks that the server reuses one executor; Blaze builds one per command: SkyframeExecutor.setActive SkyframeExecutor.checkActive
 // PORT: skipped, the only output service besides the default is the remote one, rejected loudly (crate::unported_options): SkyframeExecutor.setOutputService
 // PORT: skipped, no caller at the pin: SkyframeExecutor.wasAnalysisCacheCleared SkyframeExecutor.clearLoadedPackages SkyframeExecutor.hasDiffAwareness
-// PORT: not ported yet (pending root, 2026-12-04; see blaze_sky_analysis configured_target_function.rs): the CPU-bound semaphore, which `sync` resets per command: SkyframeExecutor.getUpdatedSkyFunctionsSemaphore
-// PORT: skipped, only caller is IncludeScanningModule (C++ include scanning), which Bazel does not enable: SkyframeExecutor.evaluateSkyKeyForExecutionSetup
+// PORT: skipped, only caller is IncludeScanningModule's include-hints path (IncludeScanningModule.java:285), which Bazel never takes because getIncludeHintsFilename() returns null (IncludeScanningModule.java:90; blaze_rules includescanning/mod.rs:14-16): SkyframeExecutor.evaluateSkyKeyForExecutionSetup
 // PORT: skipped, Blaze has no SkyframeBuildView object; its functions take the executor: SkyframeExecutor.BuildViewProvider.getSkyframeBuildView SkyframeExecutor.getSkyframeBuildView
 // PORT: skipped, returns null in Bazel: SkyframeExecutor.getForcedSingleSourceRootIfNoExecrootSymlinkCreation
 // PORT: skipped, Blaze injects precomputed values with Evaluator::inject: SkyframeExecutor.injectable
@@ -276,6 +266,10 @@ pub struct SkyframeExecutor {
     _arena_lease: blaze_util::build_arena::Lease,
     /// The hold on the server's kept graph: the evaluator goes back when the executor is dropped.
     incremental: Option<crate::incremental::ExecutorHandle>,
+    /// `globFunction`, whose `complete` [`Self::notify_command_complete`] calls.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:431 SkyframeExecutor.globFunction
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1004 SkyframeExecutor.newGlobFunction
+    glob_function: Arc<blaze_sky_loading::globs::GlobFunction>,
     /// `deletedPackages`: the set this executor's loading functions read.
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:409 SkyframeExecutor.deletedPackages
     deleted_packages: Arc<parking_lot::RwLock<std::collections::HashSet<PackageIdentifier>>>,
@@ -362,10 +356,8 @@ impl SkyframeExecutor {
         // evaluation statistics and resets them.
         let graph_stats = self.evaluator.post_logging_stats();
         // } finally {
-        // globFunction.complete(): resets GlobFunction.regexPatternCache (GlobFunction.java:58),
-        // the String-to-Pattern memo of UnixGlob.matches. PORT: no-op: Blaze's glob matching
-        // keeps no pattern cache (blaze_sky_loading globs.rs, GlobFunction.complete), so there is
-        // nothing to reset.
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1201 SkyframeExecutor.notifyCommandComplete
+        self.glob_function.complete();
         self.clear_syscall_cache();
         // So that the supplier object can be GC-ed: mergedSkyframeAnalysisExecutionSupplier =
         // null. PORT: no-op: Blaze keeps that decision on the command's BuildRequest
@@ -679,6 +671,8 @@ impl SkyframeExecutor {
             // externalFilesHelper.
             loading_config.tsgm = Some(incremental.tsgm.clone());
             loading_config.external_files_knowledge = incremental.state.external_files_knowledge();
+            // The server's GLOBS function (SkyframeExecutor.java:805).
+            loading_config.globs_function = incremental.state.globs_function();
         }
         // Java: WorkspaceBuilder.build: the workspace's SyscallCache (a DefaultSyscallCache kept
         // by the server; a new one for an executor without server state) seen through
@@ -1206,6 +1200,7 @@ impl SkyframeExecutor {
         > = Arc::downgrade(&cycles_reporter) as _;
         package_manager.set_cycles_reporter(weak_cycles_reporter);
         Ok(SkyframeExecutor {
+            glob_function: loading_config.glob_function.clone(),
             top_level_build_options,
             platform_mapping_key,
             syscall_cache: loading_config.syscall_cache.clone(),
@@ -3912,19 +3907,5 @@ mod rewinding_enabled_tests {
         )));
         // A command without BuildRequestOptions (Java: `buildRequestOptions != null && ...`).
         assert!(!rewinding_enabled(&parser(false, &[])));
-    }
-}
-
-#[cfg(test)]
-mod default_thread_count_tests {
-    use super::default_thread_count_for;
-
-    /// Blaze only: the choice of `SkyframeExecutor.DEFAULT_THREAD_COUNT`
-    /// (SkyframeExecutor.java:381-385) with `TestType.isInTest()` as the argument: 5 inside a
-    /// test, 200 outside.
-    #[test]
-    fn blaze_only_default_thread_count_is_five_in_a_test_and_two_hundred_outside() {
-        assert_eq!(default_thread_count_for(true), 5);
-        assert_eq!(default_thread_count_for(false), 200);
     }
 }

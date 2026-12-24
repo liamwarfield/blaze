@@ -232,9 +232,45 @@ pub fn code_name(code: tonic::Code) -> &'static str {
     }
 }
 
+/// The payload of [`interrupted`]: a `new InterruptedException()`, whose message is null
+/// ([`get_message`] gives `None`, [`java_to_string`] the class alone). It displays
+/// "interrupted".
+#[derive(Debug, Clone, Copy, Default)]
+pub struct InterruptedWithoutMessage;
+
+impl fmt::Display for InterruptedWithoutMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("interrupted")
+    }
+}
+
+impl Error for InterruptedWithoutMessage {}
+
 /// An `InterruptedException` travelling through an `io::Result`.
 pub fn interrupted() -> io::Error {
-    io::Error::new(io::ErrorKind::Interrupted, "interrupted")
+    io::Error::new(io::ErrorKind::Interrupted, InterruptedWithoutMessage)
+}
+
+/// `Throwables.throwIfUnchecked`'s test: the `toString()` of the unchecked exception (a
+/// `RuntimeException` or an `Error`) `e` stands for, which the port carries as a
+/// `JavaRuntimeException`; `None` for a checked one (an `IOException`, an
+/// `InterruptedException`).
+pub fn unchecked_exception_to_string(e: &io::Error) -> Option<String> {
+    downcast_ref::<crate::authandtls::google_json::JavaRuntimeException>(e)
+        .map(|unchecked| unchecked.to_java_string())
+}
+
+/// An `io::Error` that stands for a `RuntimeException` of `class`: google_json's
+/// `JavaRuntimeException`, the carrier [`unchecked_exception_to_string`] recognizes; `message`
+/// is its `getMessage()` (`None`: made without one).
+///
+/// PORT: Blaze-only, the carrier's constructor for code outside the crate (tests that make a
+/// transfer fail with an unchecked exception).
+pub fn unchecked_exception(class: &'static str, message: Option<String>) -> io::Error {
+    match message {
+        Some(message) => crate::authandtls::google_json::runtime_exception(class, message),
+        None => crate::authandtls::google_json::runtime_exception_without_message(class),
+    }
 }
 
 /// Whether `e` stands for an `InterruptedException`.
@@ -266,10 +302,12 @@ pub fn io_exception_without_message() -> io::Error {
 }
 
 /// `Throwable.getMessage()` of the exception `e` stands for: `None` where Java's is null (a
-/// `new IOException()` and a `ClosedChannelException`), else the displayed message.
-// Java: java/lang/Throwable.java Throwable.getMessage
+/// `new IOException()`, a `ClosedChannelException` and a `new InterruptedException()`), else the
+/// displayed message.
+// Java (JDK): java/lang/Throwable.java Throwable.getMessage
 pub fn get_message(e: &io::Error) -> Option<String> {
     if downcast_ref::<IoExceptionWithoutMessage>(e).is_some()
+        || downcast_ref::<InterruptedWithoutMessage>(e).is_some()
         || downcast_ref::<crate::http::ClosedChannelException>(e).is_some()
     {
         return None;
@@ -312,11 +350,18 @@ impl Error for JavaException {}
 /// `Throwable.toString()` of the exception `e` stands for: `<class name>: <message>`. Known
 /// classes: `RemoteExecutionCapabilitiesException` (whose message is its cause's `toString()`),
 /// [`JavaException`], blaze_repo_fetch's `IoException` (its own class), google-auth's
-/// `GoogleAuthException` and unchecked exceptions (`JavaRuntimeException`, its own class), and
-/// the `StatusRuntimeException` a capabilities failure has as its
-/// cause; every other error is an `IOException`.
-// Java: java/lang/Throwable.java Throwable.toString
+/// `GoogleAuthException` and unchecked exceptions (`JavaRuntimeException`, its own class), the
+/// `StatusRuntimeException` a capabilities failure has as its cause, and an interruption
+/// (`ErrorKind::Interrupted`: `InterruptedException`); every other error is an `IOException`.
+// Java (JDK): java/lang/Throwable.java Throwable.toString
 pub fn java_to_string(e: &io::Error) -> String {
+    if is_interrupted(e) {
+        // An `InterruptedException`, not an `IOException`.
+        return match get_message(e) {
+            None => "java.lang.InterruptedException".to_string(),
+            Some(message) => format!("java.lang.InterruptedException: {message}"),
+        };
+    }
     use crate::common::remote_execution_capabilities_exception::RemoteExecutionCapabilitiesException;
     if let Some(rece) = downcast_ref::<RemoteExecutionCapabilitiesException>(e) {
         // new IOException(cause): getMessage() is cause.toString().
@@ -482,5 +527,26 @@ mod message_tests {
             crate::authandtls::google_json::NULL_POINTER_EXCEPTION,
         );
         assert_eq!(java_to_string(&e), "java.lang.NullPointerException");
+    }
+
+    /// Not in the Java tests: the interruption the port carries in an `io::Result` is a
+    /// `new InterruptedException()`: its `toString()` is the class alone and its message is
+    /// null (records ~/.cache/blaze/work/remote-9/jdk-thread-per-task/record.txt, sha256
+    /// 74dcfa7e3045ee828b68887a96e1cc1ad7fe0dd354c0b3a3fbfa8e9c0dbbbc71, the `sleep` lines, and
+    /// ~/.cache/blaze/work/remote-9/jdk-process-wait/record.txt, sha256
+    /// 4062b5b08afec65d2d5781cff24ce5997c58fae169111a56c6868825a329ff50, the `procwait` lines).
+    /// One made with a message keeps it after the class.
+    #[test]
+    fn blaze_only_interrupted_is_an_interrupted_exception_without_message() {
+        let e = interrupted();
+        assert!(is_interrupted(&e));
+        assert_eq!(java_to_string(&e), "java.lang.InterruptedException");
+        assert_eq!(get_message(&e), None);
+        let e = io::Error::new(io::ErrorKind::Interrupted, "Unexpected interrupt");
+        assert_eq!(
+            java_to_string(&e),
+            "java.lang.InterruptedException: Unexpected interrupt"
+        );
+        assert_eq!(get_message(&e).as_deref(), Some("Unexpected interrupt"));
     }
 }

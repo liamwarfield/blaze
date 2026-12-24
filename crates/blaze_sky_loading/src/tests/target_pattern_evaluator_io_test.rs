@@ -424,6 +424,43 @@ fn failed_pattern_posts_pattern_expanding_error() {
     );
 }
 
+/// A pattern that parses but fails to evaluate in TARGET_PATTERN (no package below its
+/// directory): TARGET_PATTERN posts one `ParsingFailedEvent` with the pattern and the exception's
+/// message, with and without keep-going. No Java test asserts this post (and no subscriber reads
+/// it at the pin). Not oracle-checked.
+// Blaze: the post is TargetPatternFunction.java:109, in compute's catch of TargetParsingException;
+// the exception is "no targets found beneath" (RecursivePackageProviderBackedTargetPatternResolver
+// .java:328). A single-target or in-package pattern would not do: the preload looks it up as a
+// package, not a TARGET_PATTERN key (SkyframeTargetPatternEvaluator.java:202, isSimple :219).
+#[test]
+fn blaze_only_failed_pattern_posts_parsing_failed_event() {
+    use crate::pattern_expanding_error::ParsingFailedEvent;
+    let s = TestSetup::with_bazel_rules(FakeRepos::default());
+    let pattern = "//nosuchdir/...".to_owned();
+    for keep_going in [false, true] {
+        let events = Arc::new(StoredEventHandler::new());
+        let outcome = manager(&s).preload_target_patterns(
+            events.clone(),
+            TargetPattern::default_parser(),
+            std::slice::from_ref(&pattern),
+            keep_going,
+        );
+        let posts = posted::<ParsingFailedEvent>(&events);
+        assert_eq!(posts.len(), 1, "keep_going={keep_going}: {posts:?}");
+        assert_eq!(posts[0].get_pattern(), pattern);
+        if !keep_going {
+            match outcome {
+                Err(PreloadTargetPatternsError::TargetParsing(e)) => {
+                    assert_eq!(posts[0].get_message(), e.get_message())
+                }
+                other => panic!("expected TargetParsingException: {:?}", other.map(|_| ())),
+            }
+        } else {
+            assert!(outcome.expect("keep-going")[&pattern].is_empty());
+        }
+    }
+}
+
 /// A pattern that does not parse posts a `ParsingFailedEvent` with the parser's message, with
 /// and without keep-going.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeTargetPatternEvaluator.java:209 SkyframeTargetPatternEvaluator.createPatternLookup

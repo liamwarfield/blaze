@@ -825,9 +825,10 @@ impl Branch {
             && self.options.debug_spawn_scheduler
         {
             // PORT: an InterruptedException's message is null here, except the local delay's
-            // Thread.sleep (LocalBranch.java:154), which the branch records. One other sleep
-            // under a branch is not yet interruptible in the port: the local runner's retry after
-            // a crash (LocalSpawnRunner.java:238).
+            // Thread.sleep (LocalBranch.java:154), which the branch records. The local runner's
+            // retry sleep after a crash (LocalSpawnRunner.java:238) throws with the same message
+            // in Java, but the runner cannot reach the branch to record it, so this line shows
+            // null for that interrupt.
             // Java: com/google/devtools/build/lib/dynamic/LocalBranch.java:183 LocalBranch.callImpl
             // Java: com/google/devtools/build/lib/dynamic/RemoteBranch.java:149 RemoteBranch.callImpl
             let (_, simple, message) = self.java_exception_of(e);

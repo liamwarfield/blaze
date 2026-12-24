@@ -95,7 +95,11 @@ fn a_missing_program_is_an_exec_failure() {
 }
 
 /// A working directory that does not exist: the child's chdir fails and reports its errno like a
-/// failed exec (childproc.c:406-407, :426-442; ProcessImpl_md.c:808-812). Not oracle-checked.
+/// failed exec (childproc.c:406-407, :426-442; ProcessImpl_md.c:808-812). The form is the
+/// JDK-run record's
+/// (~/.cache/blaze/work/debugger-fix/jdk-process-errno/record.txt, sha256 fefd85fb…,
+/// made by scripts/jdk-process-errno-probe; line 3, another missing
+/// directory).
 #[test]
 fn a_missing_working_directory_is_an_exec_failure() {
     assert_eq!(
@@ -123,6 +127,112 @@ fn a_program_that_may_not_be_run_is_an_exec_failure() {
     assert_eq!(
         start_error(&["/"], None),
         "Cannot run program \"/\": Exec failed, error: 13 (Permission denied) "
+    );
+}
+
+/// The path of this test binary, a regular file.
+fn own_binary() -> String {
+    std::env::current_exe()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string()
+}
+
+/// A command whose path goes through a regular file: the exec's ENOTDIR. The form is the
+/// JDK-run record's
+/// (~/.cache/blaze/work/debugger-fix/jdk-process-errno/record.txt, sha256 fefd85fb…,
+/// made by scripts/jdk-process-errno-probe; line 1).
+#[test]
+fn blaze_only_a_command_through_a_regular_file_is_an_exec_failure() {
+    let command = format!("{}/x", own_binary());
+    assert_eq!(
+        start_error(&[&command], None),
+        format!("Cannot run program \"{command}\": Exec failed, error: 20 (Not a directory) ")
+    );
+}
+
+/// A working directory that is a regular file: the child's chdir fails with ENOTDIR. The form is
+/// the JDK-run record's
+/// (~/.cache/blaze/work/debugger-fix/jdk-process-errno/record.txt, sha256 fefd85fb…,
+/// made by scripts/jdk-process-errno-probe; line 2).
+#[test]
+fn blaze_only_a_working_directory_that_is_a_file_is_an_exec_failure() {
+    let dir = own_binary();
+    assert_eq!(
+        start_error(&["/bin/true"], Some(&dir)),
+        format!(
+            "Cannot run program \"/bin/true\" (in directory \"{dir}\"): Exec failed, error: 20 (Not a directory) "
+        )
+    );
+}
+
+/// A command that is a symbolic link in a loop: the exec's ELOOP. The form is the JDK-run
+/// record's
+/// (~/.cache/blaze/work/debugger-fix/jdk-process-errno/record.txt, sha256 fefd85fb…,
+/// made by scripts/jdk-process-errno-probe; line 4).
+#[test]
+fn blaze_only_a_symbolic_link_loop_is_an_exec_failure() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("blaze_pe2_loop");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (link, target) in [("a", "b"), ("b", "a")] {
+        let _ = std::fs::remove_file(dir.join(link));
+        std::os::unix::fs::symlink(target, dir.join(link)).unwrap();
+    }
+    let command = dir.join("a").to_str().unwrap().to_string();
+    assert_eq!(
+        start_error(&[&command], None),
+        format!(
+            "Cannot run program \"{command}\": Exec failed, error: 40 (Too many levels of symbolic links) "
+        )
+    );
+}
+
+/// A command whose last component has 300 characters: the exec's ENAMETOOLONG. The form is the
+/// JDK-run record's
+/// (~/.cache/blaze/work/debugger-fix/jdk-process-errno/record.txt, sha256 fefd85fb…,
+/// made by scripts/jdk-process-errno-probe; line 5).
+#[test]
+fn blaze_only_a_name_too_long_is_an_exec_failure() {
+    let command = format!("/{}", "n".repeat(300));
+    assert_eq!(
+        start_error(&[&command], None),
+        format!("Cannot run program \"{command}\": Exec failed, error: 36 (File name too long) ")
+    );
+}
+
+/// An argument of 200000 characters, over the kernel's limit for one argument: the exec's E2BIG.
+/// The text is the JDK-run record's
+/// (~/.cache/blaze/work/debugger-fix/jdk-process-errno/record.txt, sha256 fefd85fb…,
+/// made by scripts/jdk-process-errno-probe; line 6, the same command).
+#[test]
+fn blaze_only_an_argument_list_too_long_is_an_exec_failure() {
+    let argument = "a".repeat(200000);
+    assert_eq!(
+        start_error(&["/bin/true", &argument], None),
+        "Cannot run program \"/bin/true\": Exec failed, error: 7 (Argument list too long) "
+    );
+}
+
+/// A command that this process holds open for writing: the exec's ETXTBSY. The form is the
+/// JDK-run record's
+/// (~/.cache/blaze/work/debugger-fix/jdk-process-errno/record.txt, sha256 fefd85fb…,
+/// made by scripts/jdk-process-errno-probe; line 8).
+#[test]
+fn blaze_only_a_busy_executable_is_an_exec_failure() {
+    use std::os::unix::fs::PermissionsExt;
+    let busy = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("blaze_pe2_busy_true");
+    let _ = std::fs::remove_file(&busy);
+    std::fs::copy("/bin/true", &busy).unwrap();
+    std::fs::set_permissions(&busy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _held = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&busy)
+        .unwrap();
+    let command = busy.to_str().unwrap().to_string();
+    assert_eq!(
+        start_error(&[&command], None),
+        format!("Cannot run program \"{command}\": Exec failed, error: 26 (Text file busy) ")
     );
 }
 
@@ -262,6 +372,48 @@ fn blaze_only_with_process_environment_splits_entries_as_java_does() {
     assert!(stdout.contains("1 passed"), "stdout: {stdout}");
 }
 
+/// A child's environment block is in the order of Java's `HashMap`, not in the order of the
+/// puts. This test runs again as a child process (with `BLAZE_EO_ORDER`) whose environment holds
+/// the six names of the oracle's server block and the flag. There it puts the oracle action's
+/// 22 names in name order into `new()`'s emptied copy and starts `/usr/bin/env`. Names, count and
+/// order from the oracle record ~/.cache/blaze/work/debugger-fix/probe/envorder-record.txt
+/// (sha256 49e7597f…, made by scripts/envorder-probe); the values here are placeholders.
+#[test]
+fn blaze_only_a_childs_environment_is_in_hash_map_order() {
+    const ACTION_BLOCK: [&str; 22] = [
+        "HOTEL", "LIMA", "DELTA", "ROMEO", "MIKE", "JULIET", "ECHO", "INDIA", "TMPDIR", "CHARLIE",
+        "GOLF", "QUEBEC", "NOVEMBER", "PAPA", "ALPHA", "FOXTROT", "KILO", "BRAVO", "PATH", "OSCAR",
+        "TANGO", "SIERRA",
+    ];
+    if std::env::var_os("BLAZE_EO_ORDER").is_some() {
+        let mut put_order: Vec<&str> = ACTION_BLOCK.to_vec();
+        put_order.sort();
+        let mut builder = JavaProcessBuilder::new();
+        for name in put_order {
+            builder.environment_put(name, "x");
+        }
+        let names: Vec<String> = env_lines(&mut builder)
+            .iter()
+            .map(|l| l.split('=').next().unwrap().to_string())
+            .collect();
+        assert_eq!(names, ACTION_BLOCK);
+        return;
+    }
+    let stdout = spawn_self_with_environment(
+        "blaze_only_a_childs_environment_is_in_hash_map_order",
+        &[
+            "EO_SERVER_ONE=x",
+            "EO_SERVER_TWO=x",
+            "HOME=x",
+            "LANG=x",
+            "LC_ALL=x",
+            "PATH=x",
+            "BLAZE_EO_ORDER=1",
+        ],
+    );
+    assert!(stdout.contains("1 passed"), "stdout: {stdout}");
+}
+
 /// Runs this test binary again as a child (only the test `name`), with exactly the environment
 /// entries `envp` (which `std::process::Command` cannot make: an entry without `=`), and
 /// returns its stdout once it has exited with 0.
@@ -395,6 +547,47 @@ fn blaze_only_a_start_out_of_descriptors_fails_at_a_pipe() {
     rerun_self(
         "blaze_only_a_start_out_of_descriptors_fails_at_a_pipe",
         "BLAZE_B6_NOFILE",
+        b"",
+    );
+}
+
+/// This process's address space in bytes (`VmSize` in /proc/self/status).
+fn own_address_space() -> libc::rlim_t {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = status.lines().find(|l| l.starts_with("VmSize:")).unwrap();
+    let kib: libc::rlim_t = line
+        .trim_start_matches("VmSize:")
+        .trim()
+        .trim_end_matches("kB")
+        .trim()
+        .parse()
+        .unwrap();
+    kib * 1024
+}
+
+/// A start out of address space fails in the parent (glibc's posix_spawn cannot map the child's
+/// stack): the outer message in the JDK-run record
+/// (~/.cache/blaze/work/debugger-fix/jdk-process-errno/record.txt, sha256 fefd85fb…,
+/// made by scripts/jdk-process-errno-probe; line 9, the limit at the address space
+/// the process has). The limit is lowered only in this test run again as a child process (with
+/// `BLAZE_PE2_AS`).
+#[test]
+fn blaze_only_a_start_out_of_address_space_fails_in_the_parent() {
+    if std::env::var_os("BLAZE_PE2_AS").is_some() {
+        let expected = "Cannot run program \"/bin/true\": posix_spawn failed, error: 12 (Cannot allocate memory) \nPossible reasons:\n  - Spawn helper ran into JDK version mismatch\n  - Spawn helper ran into unexpected internal error\n  - Spawn helper was terminated by another process\nPossible solutions:\n  - Restart JVM, especially after in-place JDK updates\n  - Check system logs for JDK-related errors\n  - Re-install JDK to fix permission/versioning problems\n  - Switch to legacy launch mechanism with -Djdk.lang.Process.launchMechanism=FORK\n";
+        let mut builder = JavaProcessBuilder::new();
+        builder.command(vec!["/bin/true".into()]);
+        lower_own_soft_limit(libc::RLIMIT_AS, own_address_space());
+        let message = match builder.start() {
+            Ok(_) => "started".to_string(),
+            Err(e) => e.to_string(),
+        };
+        assert_eq!(message, expected);
+        return;
+    }
+    rerun_self(
+        "blaze_only_a_start_out_of_address_space_fails_in_the_parent",
+        "BLAZE_PE2_AS",
         b"",
     );
 }

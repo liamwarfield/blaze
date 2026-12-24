@@ -28,7 +28,9 @@ impl From<GcError> for io::Error {
     fn from(e: GcError) -> Self {
         match e {
             GcError::Io(e) => e,
-            GcError::Interrupted(_) => io::Error::new(io::ErrorKind::Interrupted, "interrupted"),
+            // AbstractQueueVisitor's `new InterruptedException()` (AbstractQueueVisitor.java:530,
+            // :589), whose message is null.
+            GcError::Interrupted(_) => crate::common::errors::interrupted(),
         }
     }
 }

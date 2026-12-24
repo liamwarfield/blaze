@@ -16,7 +16,8 @@
 //!
 //! PORT: Java's writer keeps its `BuildViewTestCase`; here the methods that use the test case
 //! take it as an argument, so the writer does not borrow it while attributes are added.
-//! Java's `IntegerAttribute` has no setter at the pin and is not ported.
+
+// PORT: skipped, never constructed at the pin (a private class with no `new`): ScratchAttributeWriter.IntegerAttribute
 
 use std::sync::Arc;
 

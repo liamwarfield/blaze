@@ -18,8 +18,7 @@
 //! - [`repos`]: REPOSITORY_MAPPING, REPOSITORY_DIRECTORY and the [`repos::ExternalRepos`] seam.
 //! - [`build_file_name`], [`exceptions`], [`package_lookup`] (PACKAGE_LOOKUP),
 //!   [`local_repository_lookup`], [`containing_package_lookup`],
-//!   [`ignored_subdirectories`] (IGNORED_SUBDIRECTORIES, `cmdline/IgnoredSubdirectories`),
-//!   [`unix_glob`] (the `vfs/UnixGlob` matchers it needs).
+//!   [`ignored_subdirectories`] (IGNORED_SUBDIRECTORIES, `cmdline/IgnoredSubdirectories`).
 //! - [`repo_file`]: REPO_FILE, REPO_PACKAGE_ARGS.
 //! - [`starlark_util`], [`bzl_compile`]: BZL_COMPILE.
 //! - [`bundled_fs`]: the bundled `@_builtins` .bzl files; [`starlark_builtins`]:
@@ -91,7 +90,6 @@ pub mod target_pattern_eval;
 pub mod target_pattern_function;
 pub mod transitive_target;
 pub mod transitive_traversal;
-pub mod unix_glob;
 pub mod watch_service;
 
 #[cfg(test)]

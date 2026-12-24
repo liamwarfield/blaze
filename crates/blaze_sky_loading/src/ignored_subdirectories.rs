@@ -21,7 +21,7 @@ use crate::precomputed::PATH_PACKAGE_LOCATOR;
 use crate::repo_file::{BadRepoFileException, RepoFileKey};
 use crate::repos::{RepositoryDirectoryKey, RepositoryDirectoryValue};
 use crate::sky_functions;
-use crate::unix_glob;
+use blaze_packages::build::unix_glob;
 
 /// A set of subdirectories to ignore during target pattern matching or globbing.
 ///

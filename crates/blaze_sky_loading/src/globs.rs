@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use blaze_cmdline::PackageIdentifier;
-use blaze_packages::build::unix_glob;
+use blaze_packages::build::unix_glob::{self, PatternCache};
 use blaze_packages::package::GlobberOperation;
 use blaze_skyframe::state::{Driver, Next, StateMachine, Tasks, done, next, state};
 use blaze_skyframe::{
@@ -25,6 +25,7 @@ use blaze_skyframe::{
     SkyFunctionName,
 };
 use blaze_vfs::{DirentType, PathFragment, Root, RootedPath};
+use parking_lot::Mutex;
 
 use crate::actions::FileValue;
 use crate::directory_listing::{DirectoryListingKey, DirectoryListingValue};
@@ -225,7 +226,6 @@ type GlobError = IOException;
 
 // Java: com/google/devtools/build/lib/skyframe/GlobException.java:28 GlobException.<init>
 // PORT: the GlobException is `SkyFunctionException::transient/persistent` around the error.
-// PORT: skipped (rust-idiom): GlobFunction.complete (GlobFunction.java:58) only resets `regexPatternCache`; Blaze's glob matching keeps no such cache (each wildcard is compiled per match, `unix_glob::matches` below), so there is nothing to reset (its caller is blaze_sky_top `SkyframeExecutor::notify_command_complete`): GlobFunction.complete
 // PORT: skipped (dead-at-pin): Bazel always creates the variant with the recursion in one function (SkyframeExecutor.newGlobFunction passes true): GlobFunction.create
 /// Wraps the first error of a glob computation (Java `GlobException.handleExceptions`).
 // Java: com/google/devtools/build/lib/skyframe/GlobException.java:39 GlobException.handleExceptions
@@ -246,6 +246,8 @@ struct GlobDetail<'a> {
     contains_multiple_double_stars: bool,
     ignored_subdirectories: &'a IgnoredSubdirectories,
     glob_operation: GlobberOperation,
+    /// The cache of compiled wildcard segments of the function that runs the glob.
+    regex_pattern_cache: Arc<Mutex<PatternCache>>,
 }
 
 /// The state of `GlobsFunction` the glob computations report to (Java `GlobsFunction.State`, the
@@ -549,8 +551,11 @@ impl<'a> PatternWithWildcard<'a> {
 
             let dirent_name = dirent.get_name();
 
-            // PORT: Java passes the GlobsFunction-wide regex pattern cache.
-            if !unix_glob::matches(pattern_fragment, dirent_name) {
+            if !matches_with_cache(
+                pattern_fragment,
+                dirent_name,
+                &glob.detail.regex_pattern_cache,
+            ) {
                 continue;
             }
 
@@ -813,6 +818,29 @@ fn all_remain_pattern_fragments_double_star(pattern_fragments: &[String], index:
     pattern_fragments[index + 1..].iter().all(|p| p == "**")
 }
 
+/// `UnixGlob.matches(pattern, str, regexPatternCache)` over a cache the function's computations
+/// share.
+///
+/// PORT: rust-idiom: Java's `ConcurrentHashMap.computeIfAbsent` (UnixGlob.java:247). The lock is
+/// held only to look the segment up and to add its compiled pattern, never while matching. As in
+/// Java, only a segment that needs a regex enters the cache (the fast paths of `matches_cached`
+/// return before it).
+fn matches_with_cache(pattern: &str, s: &str, regex_pattern_cache: &Mutex<PatternCache>) -> bool {
+    let mut local = PatternCache::new();
+    if let Some(compiled) = regex_pattern_cache.lock().get(pattern) {
+        local.insert(pattern.to_owned(), compiled.clone());
+    }
+    let was_cached = !local.is_empty();
+    let matches = unix_glob::matches_cached(pattern, s, Some(&mut local));
+    if !was_cached && let Some((segment, compiled)) = local.into_iter().next() {
+        regex_pattern_cache
+            .lock()
+            .entry(segment)
+            .or_insert(compiled);
+    }
+    matches
+}
+
 /// The `GlobComputationProducer` of one glob (`new GlobComputationProducer(globDescriptor, ...)`
 /// in `GlobsFunction.compute` and `GlobFunctionWithRecursionInSingleFunction.compute`).
 #[allow(clippy::too_many_arguments)]
@@ -824,6 +852,7 @@ fn new_glob_computation<'a>(
     glob_operation: GlobberOperation,
     ignored_subdirectories: &'a IgnoredSubdirectories,
     state: &'a GlobsState,
+    regex_pattern_cache: &Arc<Mutex<PatternCache>>,
 ) -> Box<dyn StateMachine<'a> + 'a> {
     let patterns: Vec<String> = pattern.split('/').map(str::to_owned).collect();
     let contains_multiple_double_stars = patterns.iter().filter(|p| *p == "**").count() > 1;
@@ -835,6 +864,7 @@ fn new_glob_computation<'a>(
         contains_multiple_double_stars,
         ignored_subdirectories,
         glob_operation,
+        regex_pattern_cache: Arc::clone(regex_pattern_cache),
     };
     glob_computation_producer(Rc::new(Glob {
         visited_glob_sub_tasks: contains_multiple_double_stars
@@ -854,9 +884,10 @@ fn new_glob_computation<'a>(
 /// request order, on the calling thread: one of Java's possible schedules. Within one glob the
 /// requests are those of its `Driver`'s rounds, as in Java.
 // Java: com/google/devtools/build/lib/skyframe/GlobsFunction.java:107 GlobsFunction.compute
-pub fn globs_function(
+fn globs_function(
     globs_key: &GlobsKey,
     env: &mut Environment<'_>,
+    regex_pattern_cache: &Arc<Mutex<PatternCache>>,
 ) -> Result<Option<GlobsValue>, ComputeError> {
     let repository_name = globs_key.get_package_identifier().get_repository().clone();
     let ignored_subdirectories = env.get_value(IgnoredSubdirectoriesKey::key(repository_name))?;
@@ -884,6 +915,7 @@ pub fn globs_function(
                 glob_request.get_glob_operation(),
                 ignored_subdirectories,
                 &state,
+                regex_pattern_cache,
             ))
         })
         .collect();
@@ -928,6 +960,34 @@ pub fn globs_function(
         return Ok(Some(GlobsValue::new(std::mem::take(
             &mut *state.matchings.borrow_mut(),
         ))));
+    }
+}
+
+/// GLOBS' function object: the cache of compiled wildcard segments its computations share, made
+/// with the function and kept for its life.
+// Java: com/google/devtools/build/lib/skyframe/GlobsFunction.java:71 GlobsFunction
+#[derive(Default)]
+pub struct GlobsFunction {
+    // Java: com/google/devtools/build/lib/skyframe/GlobsFunction.java:73 GlobsFunction.regexPatternCache
+    regex_pattern_cache: Arc<Mutex<PatternCache>>,
+}
+
+impl GlobsFunction {
+    // Java: com/google/devtools/build/lib/skyframe/GlobsFunction.java:107 GlobsFunction.compute
+    pub fn compute(
+        &self,
+        globs_key: &GlobsKey,
+        env: &mut Environment<'_>,
+    ) -> Result<Option<GlobsValue>, ComputeError> {
+        globs_function(globs_key, env, &self.regex_pattern_cache)
+    }
+
+    /// The segments the cache holds, sorted.
+    #[cfg(test)]
+    pub(crate) fn regex_pattern_cache_keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self.regex_pattern_cache.lock().keys().cloned().collect();
+        keys.sort();
+        keys
     }
 }
 
@@ -1061,6 +1121,42 @@ impl GlobValue {
     }
 }
 
+/// GLOB's function object: the cache of compiled wildcard segments its computations share, which
+/// [`GlobFunction::complete`] replaces at the end of each command.
+// Java: com/google/devtools/build/lib/skyframe/GlobFunction.java:54 GlobFunction
+#[derive(Default)]
+pub struct GlobFunction {
+    // Java: com/google/devtools/build/lib/skyframe/GlobFunction.java:56 GlobFunction.regexPatternCache
+    regex_pattern_cache: Mutex<Arc<Mutex<PatternCache>>>,
+}
+
+impl GlobFunction {
+    /// Starts a fresh cache; a computation still holding the old one keeps it.
+    // Java: com/google/devtools/build/lib/skyframe/GlobFunction.java:58 GlobFunction.complete
+    pub fn complete(&self) {
+        *self.regex_pattern_cache.lock() = Arc::default();
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/GlobFunctionWithRecursionInSingleFunction.java:79 GlobFunctionWithRecursionInSingleFunction.compute
+    pub fn compute(
+        &self,
+        glob: &GlobDescriptor,
+        env: &mut Environment<'_>,
+    ) -> Result<Option<GlobValue>, ComputeError> {
+        let regex_pattern_cache = self.regex_pattern_cache.lock().clone();
+        glob_function(glob, env, &regex_pattern_cache)
+    }
+
+    /// The segments the current cache holds, sorted.
+    #[cfg(test)]
+    pub(crate) fn regex_pattern_cache_keys(&self) -> Vec<String> {
+        let cache = self.regex_pattern_cache.lock().clone();
+        let mut keys: Vec<String> = cache.lock().keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+}
+
 /// GLOB (Java `GlobFunctionWithRecursionInSingleFunction.compute`, the variant Bazel creates):
 /// one `GlobComputationProducer` driven to the end.
 ///
@@ -1070,9 +1166,10 @@ impl GlobValue {
 // Java: com/google/devtools/build/lib/skyframe/GlobFunctionWithRecursionInSingleFunction.java:79 GlobFunctionWithRecursionInSingleFunction.compute
 // Java: com/google/devtools/build/lib/skyframe/GlobFunctionWithRecursionInSingleFunction.java:59 GlobFunctionWithRecursionInSingleFunction.State.acceptPathFragmentsWithoutPackageFragment
 // Java: com/google/devtools/build/lib/skyframe/GlobFunctionWithRecursionInSingleFunction.java:69 GlobFunctionWithRecursionInSingleFunction.State.acceptGlobError
-pub fn glob_function(
+fn glob_function(
     glob: &GlobDescriptor,
     env: &mut Environment<'_>,
+    regex_pattern_cache: &Arc<Mutex<PatternCache>>,
 ) -> Result<Option<GlobValue>, ComputeError> {
     let repository_name = glob.get_package_id().get_repository().clone();
     let ignored_subdirectories = env.get_value(IgnoredSubdirectoriesKey::key(repository_name))?;
@@ -1093,6 +1190,7 @@ pub fn glob_function(
         glob.globber_operation,
         ignored_subdirectories,
         &state,
+        regex_pattern_cache,
     ));
 
     // PORT: one iteration is one Skyframe run of Java's function, which keeps the driver in its

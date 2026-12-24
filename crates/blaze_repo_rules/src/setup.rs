@@ -668,6 +668,11 @@ pub fn prepare_repository_functions_with(
 
     // The repository cache (Java `repositoryCache.setPath(...)`): `--repository_cache` (relative
     // to the workspace), else `<output_user_root>/cache/repos/v1`.
+    // PORT: the runtime's commands always pass the server's output user root (blaze_runtime
+    // query.rs and info.rs). Only a caller without one (blaze_repo_rules' blaze-fetch-dev and
+    // create_evaluator, the test harnesses that build an executor or a fetch evaluator
+    // directly) takes it from a default output base, and otherwise gets the Blaze-only refusal
+    // below; no shipped command reaches it.
     let mut repository_cache = RepositoryCache::new();
     match &repo_options.repository_cache {
         Some(p) => repository_cache.set_path(to_workspace_path(p.get(), &workspace)),

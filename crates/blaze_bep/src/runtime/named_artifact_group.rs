@@ -277,13 +277,16 @@ impl BuildEvent for NamedArtifactGroup {
     }
 
     // Java: com/google/devtools/build/lib/runtime/NamedArtifactGroup.java:72 NamedArtifactGroup.referencedLocalFiles
+    // PORT: the FilesetExpandedArtifact branch (:83-89, the resolver read at :86) has no arm: no
+    // fileset is ever expanded (the fileset skip in `expanded_leaves`), so ExpandedArtifact has
+    // only the normal case.
     fn referenced_local_files(&self) -> Vec<LocalFile> {
         self.set
             .expanded_leaves()
             .into_iter()
             .map(|elem| match elem {
                 ExpandedArtifact::Normal { artifact, metadata } => LocalFile::new(
-                    self.completion_context.to_path(&artifact),
+                    self.completion_context.path_resolver().to_path(&artifact),
                     LocalFileType::for_artifact(&artifact, Some(&metadata)),
                     Some(metadata),
                 ),
@@ -300,10 +303,13 @@ impl BuildEvent for NamedArtifactGroup {
         let namer = converters.artifact_group_namer();
 
         let mut builder = bes::NamedSetOfFiles::default();
+        // PORT: the FilesetExpandedArtifact branch (:109-116, the resolver read at :111) has no
+        // arm, as in `referenced_local_files`.
         for elem in self.set.expanded_leaves() {
             let file = match elem {
                 ExpandedArtifact::Normal { artifact, metadata } => {
-                    let uri = path_converter.apply(&self.completion_context.to_path(&artifact));
+                    let uri = path_converter
+                        .apply(&self.completion_context.path_resolver().to_path(&artifact));
                     new_file(&artifact, &metadata, uri)
                 }
             };

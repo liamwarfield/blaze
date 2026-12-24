@@ -129,6 +129,17 @@ impl BlazeCommand for CqueryCommand {
         // it); every uploader at the pin starts EMPTY_UPLOAD, as without remote.
         let aquery_dump_after_build =
             crate::commands::build::aquery_dump_after_build(env, options, None, reporter(env));
+        // BuildTool.processRequest: `BuildResult result = new BuildResult(request.getStartTime())`
+        // (the command's start time); its `catch (InterruptedException e)` block may mark it as
+        // a catastrophe, and stopRequest reports it.
+        let build_result =
+            std::cell::RefCell::new(blaze_buildtool::buildtool::build_result::BuildResult::new(
+                env.get_command_start_time(),
+            ));
+        let interruption_environment = crate::commands::build::CommandInterruptionEnvironment {
+            env,
+            build_result: &build_result,
+        };
         let command_env = PostAnalysisCommandEnvironment {
             skyframe_executor: &skyframe_executor,
             reporter: reporter(env),
@@ -142,6 +153,7 @@ impl BlazeCommand for CqueryCommand {
             stop_request: &|detailed_exit_code| {
                 crate::commands::build::stop_request_without_execution(
                     env,
+                    &build_result,
                     detailed_exit_code,
                     &collector,
                 )
@@ -151,6 +163,7 @@ impl BlazeCommand for CqueryCommand {
             build_event_hooks: Some(&build_event_hooks),
             configure_request: &configure_request,
             aquery_dump_after_build: &aquery_dump_after_build,
+            command_environment: &interruption_environment,
         };
         let detailed_exit_code = blaze_cquery::commands::cquery_command::exec(&command_env);
         BlazeCommandResult::detailed_exit_code(to_runtime_detailed_exit_code(detailed_exit_code))

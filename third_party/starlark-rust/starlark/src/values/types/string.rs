@@ -23,6 +23,7 @@ pub(crate) mod globals;
 pub(crate) mod intern;
 pub(crate) mod interpolation;
 pub(crate) mod iter;
+mod java_bmp_tables; // BLAZE PATCH 0109
 pub(crate) mod methods;
 pub(crate) mod repr;
 pub(crate) mod simd;

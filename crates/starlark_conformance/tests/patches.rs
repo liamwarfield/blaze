@@ -4740,6 +4740,229 @@ fn eval_mode(src: &'static str, utf8_byte_strings: bool) -> Result<String, Strin
         .unwrap()
 }
 
+/// blaze_util's generated `java.lang.Character` data (the same JDK as patch 0109's tables, made by
+/// another generator), read as text.
+const BLAZE_UTIL_CHAR_TABLES: &str = include_str!("../../blaze_util/src/java_regex/char_tables.rs");
+const BLAZE_UTIL_CASE_TABLE: &str = include_str!("../../blaze_util/src/java_regex/case_table.rs");
+
+/// The rows of the generated table `name` in `src`: the `(0x.., 0x..)` items between its
+/// declaration and the next `];`, each with `width` numbers. Anything else fails loudly.
+fn generated_table(src: &str, name: &str, width: usize) -> Vec<Vec<u32>> {
+    let head = format!("const {name}: &[");
+    let start = src
+        .find(&head)
+        .unwrap_or_else(|| panic!("{name} is not in the generated source"));
+    let body = &src[start..];
+    let body = &body[body.find("= &[").expect("the table's start") + "= &[".len()..];
+    let body = &body[..body.find("];").expect("the table's end")];
+    let mut rows = Vec::new();
+    for item in body.split("),") {
+        let item = item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let item = item
+            .strip_prefix('(')
+            .unwrap_or_else(|| panic!("{name}: unexpected text {item:?}"));
+        let row: Vec<u32> = item
+            .split(',')
+            .map(|v| {
+                let v = v.trim();
+                v.strip_prefix("0x")
+                    .and_then(|h| u32::from_str_radix(h, 16).ok())
+                    .unwrap_or_else(|| panic!("{name}: unexpected value {v:?}"))
+            })
+            .collect();
+        assert_eq!(row.len(), width, "{name}: unexpected row {item:?}");
+        rows.push(row);
+    }
+    assert!(!rows.is_empty(), "{name}: no rows");
+    rows
+}
+
+/// Patch 0109: for every char of U+0100..U+FFFF but the surrogates, with
+/// `--internal_starlark_utf_8_byte_strings=false`, `isdigit` and `isalnum` (Guava `javaDigit`,
+/// StringModule.java:872-876), `capitalize` (:531, `Character.toUpperCase(char)`), `title` (:542-
+/// 558) of the char alone and of `"A" + c` give what blaze_util's tables of the same JDK say.
+/// Those tables are made by another generator (`scripts/java-char-tables`,
+/// `tests/data/JavaCaseTable.java`), so this does not judge patch 0109's tables by themselves.
+#[test]
+fn patch_0109_bmp_character_data_matches_the_jdk() {
+    let in_ranges = |name: &str| -> std::collections::HashSet<u32> {
+        generated_table(BLAZE_UTIL_CHAR_TABLES, name, 2)
+            .iter()
+            .flat_map(|r| r[0]..=r[1])
+            .collect()
+    };
+    let digit = in_ranges("DIGIT");
+    let letter = in_ranges("LETTER");
+    let upper = in_ranges("UPPER_CASE");
+    let lower = in_ranges("LOWER_CASE");
+    let case: std::collections::HashMap<u32, (u32, u32)> =
+        generated_table(BLAZE_UTIL_CASE_TABLE, "JAVA_CASE", 3)
+            .iter()
+            .map(|r| (r[0], (r[1], r[2])))
+            .collect();
+    let to_upper = |c: u32| case.get(&c).map_or(c, |m| m.0);
+    let to_lower = |c: u32| case.get(&c).map_or(c, |m| m.1);
+    let chars: Vec<u32> = (0x100..=0xFFFFu32)
+        .filter(|c| !(0xD800..=0xDFFF).contains(c))
+        .collect();
+    let mut digits = String::new();
+    let (mut cap, mut title, mut title_after) = (Vec::new(), Vec::new(), Vec::new());
+    for &c in &chars {
+        digits.push(if digit.contains(&c) { '1' } else { '0' });
+        cap.push(to_upper(c));
+        // The char alone: a letter not after a letter becomes upper case if it is lower case.
+        title.push(if letter.contains(&c) && lower.contains(&c) {
+            to_upper(c)
+        } else {
+            c
+        });
+        // After `A`, a letter: a letter becomes lower case if it is upper case.
+        title_after.push(if letter.contains(&c) && upper.contains(&c) {
+            to_lower(c)
+        } else {
+            c
+        });
+    }
+    let decoded = |cps: &[u32]| -> String {
+        let escapes: String = cps.iter().map(|c| format!("\\\\u{c:04x}")).collect();
+        format!("json.decode('\"{escapes}\"')")
+    };
+    let src = format!(
+        "def f():\n    chars = {}\n    digits = \"{digits}\"\n    cap = {}\n    title = {}\n    title_a = {}\n    bad = []\n    for i in range(len(chars)):\n        c = chars[i]\n        if (\"1\" if c.isdigit() else \"0\") != digits[i]:\n            bad.append([\"isdigit\", i])\n        if (\"1\" if c.isalnum() else \"0\") != digits[i]:\n            bad.append([\"isalnum\", i])\n        if c.capitalize() != cap[i]:\n            bad.append([\"capitalize\", i])\n        if c.title() != title[i]:\n            bad.append([\"title\", i])\n        if (\"A\" + c).title()[1] != title_a[i]:\n            bad.append([\"title after A\", i])\n    return [len(chars), bad]\n\nr = f()\n",
+        decoded(&chars),
+        decoded(&cap),
+        decoded(&title),
+        decoded(&title_after)
+    );
+    let got = eval_mode(Box::leak(src.into_boxed_str()), false);
+    let want = format!("[{}, []]", chars.len());
+    if got.as_deref() != Ok(want.as_str()) {
+        let text = got.unwrap_or_else(|e| e);
+        let re = regex::Regex::new(r#"\["([a-zA-Z ]+)", (\d+)\]"#).unwrap();
+        let first: Vec<String> = re
+            .captures_iter(&text)
+            .take(20)
+            .map(|m| format!("U+{:04X} {}", chars[m[2].parse::<usize>().unwrap()], &m[1]))
+            .collect();
+        panic!(
+            "differs from the JDK's data; first rows: {first:?}; result: {}",
+            &text[..text.len().min(400)]
+        );
+    }
+}
+
+/// Patch 0109: the rows of a run on the oracle's JDK 25.0.2
+/// (`~/.cache/blaze/work/debugger-fix/x5/latin1-probe.txt`, sha256 78619f6c…, program
+/// `x5/Latin1Probe.java`): U+2160 and U+2460 are not digits, U+0345 is not a letter (so `title`
+/// leaves it), U+1F80 upper-cases to U+1F88. JDK-run checked, not Bazel-checked.
+#[test]
+fn patch_0109_jdk_run_rows() {
+    let src = r#"def J(s):
+    return json.decode('"' + s + '"')
+
+r = [J("\\u2160").isdigit(), J("\\u2460").isdigit(), J("\\u0345").title() == J("\\u0345"), J("\\u1f80").capitalize() == J("\\u1f88")]
+"#;
+    assert_eq!(
+        eval_mode(src, false),
+        Ok("[False, False, True, True]".to_owned())
+    );
+}
+
+/// Patch 0108, amendment X5 (a): `replace` on a receiver that holds a character outside the
+/// BMP runs Java's loop over UTF-16 code units (StringModule.java:355-384). Expected values: the
+/// oracle with the flag false (`~/.cache/blaze/work/debugger-fix/probe/x5a-record.txt`, sha256
+/// 3ede5f2180bbf5a6e65ca79f9980db902415c0db973a63fd00f9da19ec7a4bcc, made by
+/// `scripts/x5a-replace-probe`; the probe's `x5a/cases.bzl`). The record prints each result with
+/// its length; a unit or pair above U+00FF prints as `?`. The equalities below are the record's
+/// own rows (`c2_same`, `empty_new_same`) or follow from its length and printed text (`c0`
+/// `4 a?b`, `empty_new_all` `4 a?b`, `old_b` `4 a?-`).
+#[test]
+fn patch_0108_replace_counts_code_units() {
+    const PRELUDE: &str = r#"s = json.decode('"a\\ud83d\\ude39b"')
+pair = json.decode('"\\ud83d\\ude39"')
+"#;
+    let src = |expr: &str| -> &'static str {
+        Box::leak(format!("{PRELUDE}r = {expr}\n").into_boxed_str())
+    };
+    let mut failures = Vec::new();
+    // (record row, expression, the record's value)
+    let values: [(&str, &str, &str); 7] = [
+        ("len_s", "len(s)", "4"),
+        (
+            "c2 / c2_same",
+            "[len(s.replace(\"\", \"-\", 2)), s.replace(\"\", \"-\", 2) == \"-a-\" + pair + \"b\"]",
+            "[6, True]",
+        ),
+        (
+            "c0",
+            "[len(s.replace(\"\", \"-\", 0)), s.replace(\"\", \"-\", 0) == s]",
+            "[4, True]",
+        ),
+        (
+            "empty_new_c3 / empty_new_same",
+            "[len(s.replace(\"\", \"\", 3)), s.replace(\"\", \"\", 3) == s]",
+            "[4, True]",
+        ),
+        (
+            "empty_new_all",
+            "[len(s.replace(\"\", \"\")), s.replace(\"\", \"\") == s]",
+            "[4, True]",
+        ),
+        (
+            "old_pair",
+            "[len(s.replace(pair, \"X\")), s.replace(pair, \"X\")]",
+            "[3, \"aXb\"]",
+        ),
+        (
+            "old_b",
+            "[len(s.replace(\"b\", \"-\")), s.replace(\"b\", \"-\") == \"a\" + pair + \"-\"]",
+            "[4, True]",
+        ),
+    ];
+    for (row, expr, want) in values {
+        let got = eval_mode(src(expr), false);
+        if got != Ok(want.to_owned()) {
+            failures.push(format!("{row}: got {got:?}, want {want:?}"));
+        }
+    }
+    // Rows whose result holds unpaired surrogates (the record: c3 `7 -a-?-?b`, c4 `8 -a-?-?-b`,
+    // cdefault and cminus1 `9 -a-?-?-b-`, and the unit rows c3_units, c4_units and call_units all
+    // True): Blaze fails at the one site.
+    let lone = [
+        "s.replace(\"\", \"-\", 3)",
+        "s.replace(\"\", \"-\", 4)",
+        "s.replace(\"\", \"-\")",
+        "s.replace(\"\", \"-\", -1)",
+    ];
+    for expr in lone {
+        let got = eval_mode(src(expr), false);
+        let want = Err(
+            "PANIC: blaze: not ported yet: StringModule.replace: a result that holds an unpaired surrogate (UTF-16) with --internal_starlark_utf_8_byte_strings=false"
+                .to_owned(),
+        );
+        if got != want {
+            failures.push(format!("{expr}: got {got:?}, want {want:?}"));
+        }
+    }
+    // The default mode (flag true) is unchanged: nothing fails loudly.
+    for expr in values.iter().map(|(_, expr, _)| *expr).chain(lone) {
+        if let Err(e) = eval_mode(src(expr), true)
+            && e.starts_with("PANIC")
+        {
+            failures.push(format!("flag true: {expr}: {e}"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} rows differ:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
 /// Patch 0108 (in place of 0088's loud check): with `--internal_starlark_utf_8_byte_strings=false`
 /// (Java's UTF-16 strings) operations on a string holding a character outside the BMP count UTF-16
 /// code units; a result that holds an unpaired surrogate fails loudly at one site. Expected values:

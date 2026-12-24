@@ -38,6 +38,9 @@ pub struct BuildConfigurationSupplier {
     working_directory: blaze_vfs::Path,
     output_base: blaze_vfs::Path,
     install_base: blaze_vfs::Path,
+    /// The server's output user root, under which the default repository cache lives
+    /// (BazelRepositoryModule.java:322-330).
+    output_user_root: blaze_vfs::Path,
     workspace_name: String,
     client_env: IndexMap<String, String>,
     repo_env: IndexMap<String, String>,
@@ -78,6 +81,11 @@ impl BuildConfigurationSupplier {
             working_directory: env.get_working_directory().clone(),
             output_base: env.get_output_base().clone(),
             install_base: env.get_directories().get_install_base().clone(),
+            output_user_root: env
+                .get_directories()
+                .get_server_directories()
+                .get_output_user_root()
+                .clone(),
             workspace_name: env.get_workspace_name().to_string(),
             client_env: env.get_client_env().clone(),
             repo_env: env.get_repo_env().clone(),
@@ -157,7 +165,7 @@ impl BuildConfigurationSupplier {
                 merged_skyframe_analysis_execution: self.merged_skyframe_analysis_execution,
                 package_locator: self.package_locator.clone(),
             },
-            None,
+            Some(&self.output_user_root),
             self.builtin_modules.clone(),
             None,
             Some(&self.rule_class_provider),

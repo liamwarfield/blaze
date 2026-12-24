@@ -42,9 +42,17 @@ use crate::package_pieces::PackagePieceForBuildFileKey;
 use crate::precomputed::{LAZY_MACRO_EXPANSION_PACKAGES, LazyMacroExpansionPackages};
 use crate::repos::RepositoryMappingKey;
 
-/// Java `SkyframeExecutor.DEFAULT_THREAD_COUNT` outside tests.
+/// `SkyframeExecutor.DEFAULT_THREAD_COUNT`: a smaller pool when this process runs inside a test
+/// (`TestType.isInTest()`, read from the environment the test runner sets).
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:381 SkyframeExecutor.DEFAULT_THREAD_COUNT
-pub const DEFAULT_THREAD_COUNT: usize = 200;
+pub fn default_thread_count() -> usize {
+    default_thread_count_for(blaze_util::test_type::TestType::is_in_test())
+}
+
+/// The count [`default_thread_count`] picks, given `TestType.isInTest()` as `in_test`.
+fn default_thread_count_for(in_test: bool) -> usize {
+    if in_test { 5 } else { 200 }
+}
 
 /// A `NoSuchThingException` or an interruption (Java `throws NoSuchPackageException,
 /// NoSuchTargetException, InterruptedException`).
@@ -292,7 +300,7 @@ impl SkyframePackageManager {
             self.evaluate(
                 &[SkyKey::new(key.clone())],
                 /* keep_going= */ true,
-                DEFAULT_THREAD_COUNT,
+                default_thread_count(),
                 event_handler.clone(),
             )?
         };
@@ -363,7 +371,7 @@ impl SkyframePackageManager {
                 result_for_build_file = Some(self.evaluate(
                     &[SkyKey::new(piece_key.clone())],
                     /* keep_going= */ true,
-                    DEFAULT_THREAD_COUNT,
+                    default_thread_count(),
                     event_handler.clone(),
                 )?);
             }
@@ -422,7 +430,7 @@ impl SkyframePackageManager {
         let lazy_macro_expansion_packages_result = self.evaluate(
             &[SkyKey::new(key)],
             /* keep_going= */ true,
-            DEFAULT_THREAD_COUNT,
+            default_thread_count(),
             event_handler.clone(),
         )?;
         let value = lazy_macro_expansion_packages_result
@@ -868,7 +876,7 @@ impl SkyframePackageManager {
         let result = self.evaluate(
             &all_keys,
             keep_going,
-            DEFAULT_THREAD_COUNT,
+            default_thread_count(),
             event_handler.clone(),
         )?;
         if let Some(catastrophe) = result.get_catastrophe() {
@@ -1061,5 +1069,19 @@ impl SkyframePackageManager {
             );
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod default_thread_count_tests {
+    use super::default_thread_count_for;
+
+    /// Blaze only: the choice of `SkyframeExecutor.DEFAULT_THREAD_COUNT`
+    /// (SkyframeExecutor.java:381-385) with `TestType.isInTest()` as the argument: 5 inside a
+    /// test, 200 outside.
+    #[test]
+    fn blaze_only_default_thread_count_is_five_in_a_test_and_two_hundred_outside() {
+        assert_eq!(default_thread_count_for(true), 5);
+        assert_eq!(default_thread_count_for(false), 200);
     }
 }

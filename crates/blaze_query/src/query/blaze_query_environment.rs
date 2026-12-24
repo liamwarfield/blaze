@@ -6,12 +6,12 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use blaze_cmdline::{Label, PackageIdentifier, TargetPatternParser};
 use blaze_events::ExtendedEventHandler;
 use blaze_packages::attribute::Attribute;
+use blaze_packages::attribute::dependency_filter::DependencyFilter;
 use blaze_packages::exceptions::NoSuchThingException;
 use blaze_packages::target::{FakeLoadTarget, LabelPrinter, Target};
 use blaze_query_engine::query_util::{
@@ -85,8 +85,12 @@ pub struct BlazeQueryEnvironment {
     query_transitive_package_preloader: Option<Arc<dyn QueryTransitivePackagePreloader>>,
     target_provider: Arc<dyn TargetProvider>,
     caching_package_locator: Arc<dyn CachingPackageLocator>,
-    graph: Rc<RefCell<TargetDigraph>>,
-    error_observer: ErrorPrintingTargetEdgeErrorObserver,
+    /// PORT: behind a lock and an `Arc` because `GraphBuildingObserver` writes it from the
+    /// `LabelVisitor`'s pool threads. Java's Digraph is a ConcurrentHashMap of nodes
+    /// (Digraph.java:75) whose edge sets are guarded by `synchronized (succs)` (Node.java:139,
+    /// :159); one lock over the arena gives both.
+    graph: Arc<parking_lot::Mutex<TargetDigraph>>,
+    error_observer: Arc<ErrorPrintingTargetEdgeErrorObserver>,
     label_visitor: LabelVisitor,
     loading_phase_threads: i32,
     done_query: Cell<bool>,
@@ -126,7 +130,9 @@ impl BlazeQueryEnvironment {
             extra_functions,
             label_printer,
         );
-        let error_observer = ErrorPrintingTargetEdgeErrorObserver::new(base.event_handler.clone());
+        let error_observer = Arc::new(ErrorPrintingTargetEdgeErrorObserver::new(
+            base.event_handler.clone(),
+        ));
         let label_visitor =
             LabelVisitor::new(target_provider.clone(), base.dependency_filter.clone());
         BlazeQueryEnvironment {
@@ -137,7 +143,7 @@ impl BlazeQueryEnvironment {
             query_transitive_package_preloader,
             target_provider,
             caching_package_locator,
-            graph: Rc::new(RefCell::new(Digraph::new())),
+            graph: Arc::new(parking_lot::Mutex::new(Digraph::new())),
             error_observer,
             label_visitor,
             loading_phase_threads,
@@ -217,9 +223,7 @@ impl BlazeQueryEnvironment {
 
     // Java: com/google/devtools/build/lib/query2/query/BlazeQueryEnvironment.java:240 BlazeQueryEnvironment.getNode
     fn get_node(&self, target: &Target) -> NodeId {
-        self.graph
-            .borrow_mut()
-            .create_node(TargetNode(target.clone()))
+        self.graph.lock().create_node(TargetNode(target.clone()))
     }
 
     // Java: com/google/devtools/build/lib/query2/query/BlazeQueryEnvironment.java:244 BlazeQueryEnvironment.getNodes
@@ -236,7 +240,7 @@ impl BlazeQueryEnvironment {
 
     /// The target of a node of the graph (Java `node.getLabel()`).
     fn node_target(&self, node: NodeId) -> Target {
-        self.graph.borrow().get_label(node).0.clone()
+        self.graph.lock().get_label(node).0.clone()
     }
 
     /// Checks that the graph rooted at 'targetNode' has been completely built; fails if not.
@@ -294,7 +298,7 @@ impl BlazeQueryEnvironment {
     // Java: com/google/devtools/build/lib/query2/query/BlazeQueryEnvironment.java:438 BlazeQueryEnvironment.makeEdge
     fn make_edge(&self, from: &Target, to: &Target) {
         self.graph
-            .borrow_mut()
+            .lock()
             .add_edge(TargetNode(from.clone()), TargetNode(to.clone()));
     }
 
@@ -317,7 +321,7 @@ impl BlazeQueryEnvironment {
     }
 
     /// The environment's graph (Java: the `Digraph` of the `DigraphQueryEvalResult`).
-    pub fn get_graph(&self) -> Rc<RefCell<TargetDigraph>> {
+    pub fn get_graph(&self) -> Arc<parking_lot::Mutex<TargetDigraph>> {
         self.graph.clone()
     }
 }
@@ -325,12 +329,18 @@ impl BlazeQueryEnvironment {
 /// It suffices to synchronize the modifications of this.graph from within the
 /// GraphBuildingObserver, because that's the only concurrent part. Concurrency is always
 /// encapsulated within the evaluation of a single query operator (e.g. deps(), somepath(), etc).
+///
+/// PORT: Java's inner class reads the environment's `dependencyFilter`, `graph` and
+/// `errorObserver`; the `LabelVisitor`'s tasks need a `'static` observer, so it holds those three
+/// itself.
 // Java: com/google/devtools/build/lib/query2/query/BlazeQueryEnvironment.java:413 BlazeQueryEnvironment.GraphBuildingObserver
-struct GraphBuildingObserver<'a> {
-    env: &'a BlazeQueryEnvironment,
+struct GraphBuildingObserver {
+    dependency_filter: DependencyFilter,
+    graph: Arc<parking_lot::Mutex<TargetDigraph>>,
+    error_observer: Arc<ErrorPrintingTargetEdgeErrorObserver>,
 }
 
-impl TargetEdgeObserver for GraphBuildingObserver<'_> {
+impl TargetEdgeObserver for GraphBuildingObserver {
     // Java: com/google/devtools/build/lib/query2/query/BlazeQueryEnvironment.java:416 BlazeQueryEnvironment.GraphBuildingObserver.edge
     fn edge(&self, from: &Target, attribute: Option<&Attribute>, to: &Target) {
         blaze_util::check_state!(
@@ -338,29 +348,29 @@ impl TargetEdgeObserver for GraphBuildingObserver<'_> {
                 None => true,
                 Some(attribute) => {
                     let rule = from.as_rule().expect("ClassCastException: not a Rule");
-                    self.env.base.dependency_filter.test(&**rule, attribute)
+                    self.dependency_filter.test(&**rule, attribute)
                 }
             },
             "Disallowed edge from LabelVisitor: {} --> {}",
             from,
             to
         );
-        self.env.make_edge(from, to);
-        self.env.error_observer.edge(from, attribute, to);
+        // makeEdge(from, to), the environment's method (:438): graph.addEdge(from, to).
+        self.graph
+            .lock()
+            .add_edge(TargetNode(from.clone()), TargetNode(to.clone()));
+        self.error_observer.edge(from, attribute, to);
     }
 
     // Java: com/google/devtools/build/lib/query2/query/BlazeQueryEnvironment.java:427 BlazeQueryEnvironment.GraphBuildingObserver.node
     fn node(&self, node: &Target) {
-        self.env
-            .graph
-            .borrow_mut()
-            .create_node(TargetNode(node.clone()));
-        self.env.error_observer.node(node);
+        self.graph.lock().create_node(TargetNode(node.clone()));
+        self.error_observer.node(node);
     }
 
     // Java: com/google/devtools/build/lib/query2/query/BlazeQueryEnvironment.java:433 BlazeQueryEnvironment.GraphBuildingObserver.missingEdge
     fn missing_edge(&self, target: Option<&Target>, to: &Label, e: &NoSuchThingException) {
-        self.env.error_observer.missing_edge(target, to, e);
+        self.error_observer.missing_edge(target, to, e);
     }
 }
 
@@ -420,7 +430,7 @@ impl QueryEnvironment<Target> for BlazeQueryEnvironment {
         let result = self.create_thread_safe_mutable_set();
         for target in targets {
             let node = self.get_node(target);
-            let successors = self.graph.borrow().get_successors(node).to_vec();
+            let successors = self.graph.lock().get_successors(node).to_vec();
             result.add_all(&self.get_targets_from_nodes(&successors).to_vec());
         }
         Ok(result.to_vec())
@@ -435,7 +445,7 @@ impl QueryEnvironment<Target> for BlazeQueryEnvironment {
         let result = self.create_thread_safe_mutable_set();
         for target in targets {
             let node = self.get_node(target);
-            let predecessors = self.graph.borrow().get_predecessors(node).to_vec();
+            let predecessors = self.graph.lock().get_predecessors(node).to_vec();
             result.add_all(&self.get_targets_from_nodes(&predecessors).to_vec());
         }
         Ok(result.to_vec())
@@ -452,7 +462,7 @@ impl QueryEnvironment<Target> for BlazeQueryEnvironment {
             self.check_built(node);
         }
         let start_nodes = self.get_nodes(&targets);
-        let reachable = self.graph.borrow().get_fwd_reachable(&start_nodes);
+        let reachable = self.graph.lock().get_fwd_reachable(&start_nodes);
         Ok(self.get_targets_from_nodes(&reachable))
     }
 
@@ -472,7 +482,11 @@ impl QueryEnvironment<Target> for BlazeQueryEnvironment {
             self.base.keep_going,
             self.loading_phase_threads,
             max_depth,
-            &GraphBuildingObserver { env: self },
+            Arc::new(GraphBuildingObserver {
+                dependency_filter: self.base.dependency_filter.clone(),
+                graph: Arc::clone(&self.graph),
+                error_observer: Arc::clone(&self.error_observer),
+            }),
         )?;
 
         if self.error_observer.has_errors() {
@@ -496,7 +510,7 @@ impl QueryEnvironment<Target> for BlazeQueryEnvironment {
         let to_node = self.get_node(to);
         let path = self
             .graph
-            .borrow()
+            .lock()
             .get_shortest_path(from_node, to_node)
             .unwrap_or_else(|| panic!("NullPointerException: no path from {from} to {to}"));
         Ok(path.into_iter().map(|n| self.node_target(n)).collect())
@@ -691,7 +705,7 @@ impl AbstractBlazeQueryEnvironment for BlazeQueryEnvironment {
         abstract_env::evaluate_query_internal(self, expr, callback)
     }
 
-    fn get_result_graph(&self) -> Option<Rc<RefCell<TargetDigraph>>> {
+    fn get_result_graph(&self) -> Option<Arc<parking_lot::Mutex<TargetDigraph>>> {
         Some(self.graph.clone())
     }
 

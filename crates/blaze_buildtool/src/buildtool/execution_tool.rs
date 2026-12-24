@@ -39,6 +39,7 @@ use blaze_exec::exec::module_action_context_registry::{
     Builder as ModuleActionContextRegistryBuilder, ContextType, ModuleActionContextRegistry,
     RegisteredContext,
 };
+use blaze_exec::exec::module_output_service::AbruptExitOrInterrupted;
 use blaze_exec::exec::spawn_log_context::SpawnLogContext;
 use blaze_exec::exec::spawn_strategy_registry::AbruptExitException;
 use blaze_exec::exec::spawn_strategy_registry::SpawnStrategyRegistry;
@@ -999,6 +1000,9 @@ impl PreparedExecution {
     /// `drain_changed_files` is `skyframeExecutor.drainChangedFiles()`, which only the merged
     /// path runs here, after `createBuilder`; `executeBuild` runs it after the listeners'
     /// `executionPhaseStarting` (ExecutionTool.java:452, the caller's).
+    ///
+    /// `Interrupted` is the `InterruptedException` of a module output service's `startBuild`
+    /// (`prepareForExecution ... throws ... InterruptedException`, ExecutionTool.java:261-265).
     pub fn prepare_for_execution_phase(
         &self,
         config: &ExecutionToolConfig,
@@ -1007,7 +1011,7 @@ impl PreparedExecution {
         drain_changed_files: &dyn Fn(),
         detect_modified_output_files: &dyn Fn(&blaze_vfs::ModifiedFileSet),
         merged: bool,
-    ) -> Result<(), AbruptExitException> {
+    ) -> Result<(), AbruptExitOrInterrupted> {
         let tool = self
             .tool
             .get()
@@ -1339,7 +1343,15 @@ pub fn prepare_for_execution_with_action_cache(
     prepared.sandbox_module = sandbox_module;
     prepared
         .prepare_for_execution_phase(config, &*reporter, &|| {}, &|| {}, &|_| {}, true)
-        .map_err(|e| e.failure_detail.message)?;
+        .map_err(|e| match e {
+            AbruptExitOrInterrupted::Abrupt(e) => e.failure_detail.message,
+            // Only a module output service's startBuild is interrupted, and both callers of this
+            // helper set up execution without one (`remote: Default::default()`: the cquery
+            // command and blaze-build-replay).
+            AbruptExitOrInterrupted::Interrupted => unreachable!(
+                "InterruptedException: no module output service in prepare_for_execution"
+            ),
+        })?;
     Ok(prepared)
 }
 
@@ -1552,12 +1564,12 @@ impl PreparedExecution {
     /// output services), under the profiler task "outputService.startBuild". The rest of the
     /// method (`NOTHING_MODIFIED` without `--experimental_check_output_files` unless the output
     /// tree is to be treated as deleted) is the incremental state's, which reads the package
-    /// options. An `Err` is the output service's `AbruptExitException`.
+    /// options. An `Err` is the output service's `AbruptExitException` or `InterruptedException`.
     // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:493 ExecutionTool.startBuildAndDetermineModifiedOutputFiles
     fn start_build_and_determine_modified_output_files(
         &self,
         config: &ExecutionToolConfig,
-    ) -> Result<blaze_vfs::ModifiedFileSet, AbruptExitException> {
+    ) -> Result<blaze_vfs::ModifiedFileSet, AbruptExitOrInterrupted> {
         let modified_output_files = {
             let _c =
                 blaze_util::profiler::Profiler::instance().profile_info("outputService.startBuild");
@@ -1588,7 +1600,8 @@ impl PreparedExecution {
     /// isBuildSuccessful)`, last in `nonCatastrophicFinalizations`: the default output services
     /// leave it empty (`RemoteOutputService.finalizeBuild`, `LocalOutputService.finalizeBuild`);
     /// a module's output service ([`RemoteModuleContributions::output_service`]) may fail with an
-    /// `AbruptExitException`, which replaces the build's own failure.
+    /// `AbruptExitException` or an `InterruptedException`, which replaces the build's own
+    /// failure.
     // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:578 ExecutionTool.nonCatastrophicFinalizations
     // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:158 RemoteOutputService.finalizeBuild
     // Java: com/google/devtools/build/lib/vfs/LocalOutputService.java:89 LocalOutputService.finalizeBuild
@@ -1596,7 +1609,7 @@ impl PreparedExecution {
         &self,
         config: &ExecutionToolConfig,
         build_successful: bool,
-    ) -> Result<(), AbruptExitException> {
+    ) -> Result<(), AbruptExitOrInterrupted> {
         if !self
             .informed_output_service_to_start_the_build
             .load(Ordering::SeqCst)

@@ -26,6 +26,10 @@ fn compute(seed: i64, kind: &str, args: &[&str], count: usize) -> Vec<String> {
                 .collect()
         }
         "nextBoolean" => (0..count).map(|_| r.next_boolean().to_string()).collect(),
+        "nextLong" => (0..count).map(|_| r.next_long().to_string()).collect(),
+        "nextDoubleBits" => (0..count)
+            .map(|_| (r.next_double().to_bits() as i64).to_string())
+            .collect(),
         "nextBytes" => {
             let len: usize = args[0].parse().unwrap();
             let mut bytes = vec![0u8; len];
@@ -63,7 +67,7 @@ fn blaze_only_sequences_match_the_jdk_record() {
         let seed: i64 = cells[1].parse().unwrap();
         let kind = cells[2];
         let n_args = match kind {
-            "nextInt" | "nextBoolean" => 0,
+            "nextInt" | "nextBoolean" | "nextLong" | "nextDoubleBits" => 0,
             "nextIntBound" | "nextBytes" | "shuffle" => 1,
             "setSeed" => 2,
             other => panic!("unknown row kind {other} in {line:?}"),
@@ -77,9 +81,9 @@ fn blaze_only_sequences_match_the_jdk_record() {
         );
         checked += 1;
     }
-    // 7 seeds, each with 1 nextInt, 8 bounds, 1 nextBoolean, 10 nextBytes, 7 shuffles and
-    // 1 setSeed row.
-    assert_eq!(checked, 7 * 28);
+    // 7 seeds, each with 1 nextInt, 8 bounds, 1 nextBoolean, 1 nextLong, 1 nextDoubleBits,
+    // 10 nextBytes, 7 shuffles and 1 setSeed row.
+    assert_eq!(checked, 7 * 30);
 }
 
 #[test]

@@ -1563,19 +1563,27 @@ fn parse_test_result_not_supported_warns() {
 static CACHE_STATUS_RECORDS: Mutex<Vec<(blaze_util::server_logger::Level, String, String)>> =
     Mutex::new(Vec::new());
 
-fn capture_cache_status_records(
+/// The `actionCacheHit` records of the server logger.
+static ACTION_CACHE_HIT_RECORDS: Mutex<Vec<(blaze_util::server_logger::Level, String, String)>> =
+    Mutex::new(Vec::new());
+
+/// The sink of this binary's server-logger tests (one sink per process).
+fn capture_records(
     level: blaze_util::server_logger::Level,
     class: &str,
     method: &str,
     message: &str,
     _cause: Option<&str>,
 ) {
-    if method == "maybeReadCacheStatus" {
-        CACHE_STATUS_RECORDS
-            .lock()
-            .unwrap()
-            .push((level, class.to_string(), message.to_string()));
-    }
+    let records = match method {
+        "maybeReadCacheStatus" => &CACHE_STATUS_RECORDS,
+        "actionCacheHit" => &ACTION_CACHE_HIT_RECORDS,
+        _ => return,
+    };
+    records
+        .lock()
+        .unwrap()
+        .push((level, class.to_string(), message.to_string()));
 }
 
 // PORT: TestRunnerActionTest has no case for maybeReadCacheStatus. Java (TestRunnerAction.java:625-638):
@@ -1584,7 +1592,7 @@ fn capture_cache_status_records(
 // a TestResultData) gives none with an INFO record.
 #[test]
 fn maybe_read_cache_status_logs_only_an_io_exception_that_is_not_file_not_found() {
-    blaze_util::server_logger::set_sink(capture_cache_status_records);
+    blaze_util::server_logger::set_sink(capture_records);
     let f = Fixture::new();
     let count = || CACHE_STATUS_RECORDS.lock().unwrap().len();
     let cache_status = |action: &TestRunnerAction| action.get_cache_status_artifact().get_path();
@@ -1620,5 +1628,92 @@ fn maybe_read_cache_status_logs_only_an_io_exception_that_is_not_file_not_found(
             "com.google.devtools.build.lib.analysis.test.TestRunnerAction".to_string(),
             "Unexpected IOException thrown while reading cached status.".to_string()
         )
+    );
+}
+
+/// A `TestActionContext` whose `newCachedTestResult` throws an IOException; the rest is the
+/// standalone strategy's.
+struct FailingCachedResultContext(StandaloneTestStrategy);
+
+impl TestActionContext for FailingCachedResultContext {
+    fn create_test_runner_spawn<'a>(
+        &'a self,
+        test_runner_action: &'a TestRunnerAction,
+        action_execution_context: &'a dyn ActionExecutionContext,
+    ) -> Result<
+        Box<dyn blaze_exec::analysis::test::test_action_context::TestRunnerSpawn<'a> + 'a>,
+        ExecException,
+    > {
+        self.0
+            .create_test_runner_spawn(test_runner_action, action_execution_context)
+    }
+
+    fn is_test_keep_going(&self) -> bool {
+        self.0.is_test_keep_going()
+    }
+
+    fn new_cached_test_result(
+        &self,
+        _exec_root: &Path,
+        _action: &TestRunnerAction,
+        _cached: TestResultData,
+        _test_outputs: blaze_exec::analysis::test::test_action_context::TestOutputs,
+    ) -> std::io::Result<TestResult> {
+        Err(std::io::Error::other("injected failure"))
+    }
+
+    fn get_attempt_group(
+        &self,
+        owner: &ActionOwner,
+        shard_num: i32,
+    ) -> Arc<dyn blaze_exec::analysis::test::test_action_context::AttemptGroup> {
+        self.0.get_attempt_group(owner, shard_num)
+    }
+}
+
+// PORT: TestRunnerActionTest has no case for actionCacheHit's IOException. Java
+// (TestRunnerAction.java:701-707): when the context cannot create the cached TestResult, the
+// message of getErrorMessageOnNewCachedTestResultError goes to the server log at INFO and to the
+// reporter as a warning, and the action is executed (false).
+#[test]
+fn blaze_only_action_cache_hit_logs_the_new_cached_test_result_error() {
+    blaze_util::server_logger::set_sink(capture_records);
+    let f = Fixture::new();
+    let (execution_options, test_summary_options) = defaults();
+    let tmp_dir_root = f.tmp_dir_root(&execution_options);
+    let context = FailingCachedResultContext(StandaloneTestStrategy::new(
+        execution_options,
+        test_summary_options,
+        tmp_dir_root,
+    ));
+    let action = f.get_test_action("cache_hit", &[], false);
+    // An empty file is a TestResultData with every field unset.
+    let path = action.get_cache_status_artifact().get_path();
+    path.get_parent_directory()
+        .unwrap()
+        .create_directory_and_parents()
+        .unwrap();
+    drop(path.get_output_stream().unwrap());
+    let expected = format!(
+        "Cached test status was unexpectedly unavailable on disk: could be result of expired \
+         authentication, bad disk, or modifications in the output tree. From {}: injected \
+         failure",
+        action.describe()
+    );
+
+    let handler = StoredEventHandler::new();
+    assert!(!action.action_cache_hit(&handler, &f.exec_root, &context));
+
+    let events = handler.get_events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].get_kind(), EventKind::Warning);
+    assert_eq!(events[0].get_message(), expected);
+    assert_eq!(
+        *ACTION_CACHE_HIT_RECORDS.lock().unwrap(),
+        vec![(
+            blaze_util::server_logger::Level::Info,
+            "com.google.devtools.build.lib.analysis.test.TestRunnerAction".to_string(),
+            expected
+        )]
     );
 }

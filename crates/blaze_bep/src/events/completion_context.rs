@@ -1,10 +1,21 @@
 //! Port of `CompletionContext`.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use blaze_actions::Artifact;
+use blaze_actions::actions::artifact_path_resolver::{self, ArtifactPathResolver};
 use blaze_exec::actions::file_artifact_value::FileArtifactValue;
-use blaze_vfs::Path;
+
+/// `CompletionContext.PathResolverFactory`.
+// Java: com/google/devtools/build/lib/actions/CompletionContext.java:122 CompletionContext.PathResolverFactory
+pub trait PathResolverFactory {
+    // Java: com/google/devtools/build/lib/actions/CompletionContext.java:123 CompletionContext.PathResolverFactory.createPathResolverForArtifactValues
+    fn create_path_resolver_for_artifact_values(
+        &self,
+        action_input_map: &ImportantInputMap,
+    ) -> Arc<dyn ArtifactPathResolver>;
+}
 
 /// `CompletionContext.ArtifactReceiver`.
 // Java: com/google/devtools/build/lib/actions/CompletionContext.java:115 CompletionContext.ArtifactReceiver
@@ -67,16 +78,18 @@ impl ImportantInputMap {
 /// `CompletionContext` contains an `ArtifactExpander` and `ArtifactPathResolver` used to
 /// resolve output files during a `TargetCompletionFunction` evaluation.
 ///
-/// PORT: the path resolver is always `ArtifactPathResolver.IDENTITY`, so
-/// `pathResolver().toPath(artifact)` is `artifact.getPath()` (the host path). Java's
-/// `PathResolverFactoryImpl` (`SkyframeExecutor.java:659`) uses the output service's resolver
-/// when its action file system is enabled: with the remote output service that is a
-/// `RemoteActionFileSystem` over the important inputs (`RemoteOutputService.java:220`), through
-/// which an output that exists only remotely is found. Not ported.
-// PORT: skipped, the completion path resolver stays IDENTITY (above); a remote-only output still gets its bytestream:// URI in the BEP (scripts/remote/gaps-probe bep-minimal: equal on both sides, 2026-12-03): RemoteOutputService.supportsPathResolverForArtifactValues, RemoteOutputService.createPathResolverForArtifactValues
+/// PORT: the factory that `create` takes has no implementation yet. Java's
+/// `PathResolverFactoryImpl` (`SkyframeExecutor.java:657-667`) gives the output service's
+/// resolver when the service supports one: with the remote output service that is a
+/// `RemoteActionFileSystem` over the important inputs (`RemoteOutputService.java:215-227`),
+/// through which an output that exists only remotely is found. Both are missing in their crates
+/// (blaze_sky_top and blaze_remote), so today's callers use `new`, which passes
+/// `ArtifactPathResolver.IDENTITY` as the factory does when the service has no resolver.
+// PORT: skipped, MISSING in blaze_sky_top and blaze_remote (above); the callers use `new` (the identity resolver) until they exist: SkyframeExecutor.PathResolverFactoryImpl.createPathResolverForArtifactValues, RemoteOutputService.supportsPathResolverForArtifactValues, RemoteOutputService.createPathResolverForArtifactValues
 // Java: com/google/devtools/build/lib/actions/CompletionContext.java:32 CompletionContext
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct CompletionContext {
+    path_resolver: Arc<dyn ArtifactPathResolver>,
     important_input_map: ImportantInputMap,
     /// Read only by the fileset branch of `visitArtifacts`, which is skipped (see there).
     #[allow(dead_code)]
@@ -84,12 +97,39 @@ pub struct CompletionContext {
 }
 
 impl CompletionContext {
+    /// The constructor with `ArtifactPathResolver.IDENTITY` as the resolver: what `create` gives
+    /// when the factory has no resolver for the output service (`SkyframeExecutor.java:667`).
     // Java: com/google/devtools/build/lib/actions/CompletionContext.java:46 CompletionContext.<init>
     pub fn new(important_input_map: ImportantInputMap, expand_filesets: bool) -> Self {
+        CompletionContext::with_path_resolver(
+            Arc::new(artifact_path_resolver::IDENTITY.clone()),
+            important_input_map,
+            expand_filesets,
+        )
+    }
+
+    // Java: com/google/devtools/build/lib/actions/CompletionContext.java:46 CompletionContext.<init>
+    pub fn with_path_resolver(
+        path_resolver: Arc<dyn ArtifactPathResolver>,
+        important_input_map: ImportantInputMap,
+        expand_filesets: bool,
+    ) -> Self {
         CompletionContext {
+            path_resolver,
             important_input_map,
             expand_filesets,
         }
+    }
+
+    // Java: com/google/devtools/build/lib/actions/CompletionContext.java:53 CompletionContext.create
+    pub fn create(
+        expand_filesets: bool,
+        important_input_map: ImportantInputMap,
+        path_resolver_factory: &dyn PathResolverFactory,
+    ) -> Self {
+        let path_resolver =
+            path_resolver_factory.create_path_resolver_for_artifact_values(&important_input_map);
+        CompletionContext::with_path_resolver(path_resolver, important_input_map, expand_filesets)
     }
 
     /// `FAILED_COMPLETION_CTX`.
@@ -98,10 +138,9 @@ impl CompletionContext {
         CompletionContext::new(ImportantInputMap::new(), false)
     }
 
-    /// `pathResolver().toPath(artifact)` with the identity resolver.
-    // Java: com/google/devtools/build/lib/actions/ArtifactPathResolver.java:43 ArtifactPathResolver.IDENTITY
-    pub fn to_path(&self, artifact: &Artifact) -> Path {
-        artifact.get_path()
+    // Java: com/google/devtools/build/lib/actions/CompletionContext.java:63 CompletionContext.pathResolver
+    pub fn path_resolver(&self) -> &dyn ArtifactPathResolver {
+        &*self.path_resolver
     }
 
     // Java: com/google/devtools/build/lib/actions/CompletionContext.java:67 CompletionContext.getImportantInputMap

@@ -28,6 +28,9 @@ mod abstract_queue_visitor_test;
 pub mod blocking_queue;
 pub mod blocking_stack;
 pub mod count_down_latch;
+pub mod direct_executor_service;
+#[cfg(test)]
+mod direct_executor_service_test;
 pub mod error_classifier;
 pub mod executor;
 pub mod executor_util;
@@ -39,6 +42,7 @@ mod fork_join_pool_test;
 pub mod fork_join_quiescing_executor;
 #[cfg(test)]
 mod fork_join_quiescing_executor_test;
+pub mod future_task;
 pub mod interruptible_wait;
 pub mod listenable_future;
 pub mod multi_executor_queue_visitor;
@@ -48,6 +52,10 @@ pub mod multi_thread_pools_quiescing_executor;
 pub mod named_fork_join_pool;
 pub mod quiescing_executor;
 pub mod quiescing_executors;
+pub mod synchronous_queue;
+pub mod thread_per_task_executor;
+#[cfg(test)]
+mod thread_per_task_executor_test;
 pub mod thread_pool_executor;
 #[cfg(test)]
 mod thread_pool_executor_test;
@@ -72,10 +80,6 @@ pub mod throwable;
 // PORT: skipped, unused at the pin (no other class refers to it): EvictableSupplier.computeValue
 // PORT: skipped, unused at the pin (no other class refers to it): EvictableSupplier.evictForTesting
 // PORT: skipped, unused at the pin (no other class refers to it): EvictableSupplier.peekCachedValue
-// PORT: ported elsewhere, in blaze_runtime/src/bazel_modules.rs: ExecutorUtil.interruptibleShutdown
-// PORT: skipped, replaced by joining std threads: ExecutorUtil.uninterruptibleShutdown
-// PORT: ported elsewhere, in blaze_runtime/src/bazel_modules.rs: ExecutorUtil.shutdownImpl
-// PORT: skipped, replaced by joining std threads: ExecutorUtil.newSlackPool
 // PORT: skipped, unused at the pin (no other class refers to it): FastHotKeyAtomicLongMap.create
 // PORT: skipped, unused at the pin (no other class refers to it): FastHotKeyAtomicLongMap.incrementAndGet
 // PORT: skipped, unused at the pin (no other class refers to it): FastHotKeyAtomicLongMap.decrementAndGet

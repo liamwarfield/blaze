@@ -82,6 +82,12 @@ pub struct PostAnalysisCommandEnvironment<'a> {
     /// crate builds it (its upload comes from the runtime's uploader factories).
     // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:568 BuildTool.buildTargetsWithoutMergedAnalysisExecution
     pub aquery_dump_after_build: &'a dyn blaze_sky_top::build_tool::AqueryDumpAfterBuild,
+    /// `env` as the `catch (InterruptedException e)` block of `BuildTool.processRequest` (the
+    /// catch block at :943-960) reads it for cquery and aquery too: the runtime's crash exit code,
+    /// the pending exception, the event bus for `BuildInterruptedEvent` and the result's
+    /// catastrophe flag. The command crate (blaze_runtime) owns the environment.
+    // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:892 BuildTool.processRequest
+    pub command_environment: &'a dyn blaze_sky_top::build_tool::CommandEnvironmentForInterruption,
 }
 
 /// Java's `BuildTool.buildTargetsWithoutMergedAnalysisExecution` constructs the
@@ -92,6 +98,36 @@ pub struct PostAnalysisCommandEnvironment<'a> {
 struct ExecutionToolConstruction<'a> {
     execution_tool: &'a dyn Fn() -> Result<(), DetailedExitCode>,
     post_processor: &'a dyn blaze_sky_top::build_tool::AnalysisPostProcessor,
+    /// `result` of `processRequest`, whose catastrophe flag its `catch (AbruptExitException e)`
+    /// block sets.
+    command_environment: &'a dyn blaze_sky_top::build_tool::CommandEnvironmentForInterruption,
+}
+
+/// The `processRequest` catch block an exception of `new ExecutionTool(env, request)` reaches
+/// (the constructor declares both, ExecutionTool.java:150-151): an `InterruptedException` (an
+/// interrupted sandbox probe, which the exec crate hands over as the failure detail with the
+/// `Interrupted` category, see blaze_exec's executor_setup.rs) goes to `catch
+/// (InterruptedException e)` (BuildTool.java:943-960), as for `build` (blaze_runtime's
+/// commands/build.rs); an `AbruptExitException` goes to `catch (AbruptExitException e)`
+/// (:987-990), which reports its message, returns its exit code and sets the result's
+/// catastrophe flag.
+fn execution_tool_failure(
+    detailed_exit_code: DetailedExitCode,
+    command_environment: &dyn blaze_sky_top::build_tool::CommandEnvironmentForInterruption,
+) -> blaze_sky_top::build_tool::BuildToolError {
+    if matches!(
+        detailed_exit_code
+            .get_failure_detail()
+            .and_then(|failure_detail| failure_detail.category.as_ref()),
+        Some(Category::Interrupted(_))
+    ) {
+        return blaze_sky_top::build_tool::BuildToolError::Interrupted;
+    }
+    // result.setCatastrophe(): set here, where the exception becomes an `Exit`, because
+    // blaze_sky_top's `process_request` gives `ExitException` and `AbruptExitException` one arm
+    // and cannot tell them apart. Nothing reads the flag before `stopRequest`.
+    command_environment.set_catastrophe();
+    blaze_sky_top::build_tool::BuildToolError::Exit(detailed_exit_code)
 }
 
 impl blaze_sky_top::build_tool::AnalysisPostProcessor for ExecutionToolConstruction<'_> {
@@ -102,10 +138,9 @@ impl blaze_sky_top::build_tool::AnalysisPostProcessor for ExecutionToolConstruct
         analysis_result: &blaze_sky_top::build_view::AnalysisResult,
     ) -> Result<(), blaze_sky_top::build_tool::BuildToolError> {
         // executionTool = new ExecutionTool(env, request);
-        // PORT: Java's `catch (AbruptExitException e)` also sets the BuildResult's catastrophe
-        // flag; the post-analysis commands keep no BuildResult here (their stopRequest prints
-        // the summary from the exit code alone).
-        (self.execution_tool)().map_err(blaze_sky_top::build_tool::BuildToolError::Exit)?;
+        (self.execution_tool)().map_err(|detailed_exit_code| {
+            execution_tool_failure(detailed_exit_code, self.command_environment)
+        })?;
         self.post_processor
             .process(request, skyframe_executor, analysis_result)
     }
@@ -122,6 +157,7 @@ pub(crate) fn process_request(
     let post_processor = ExecutionToolConstruction {
         execution_tool: env.execution_tool,
         post_processor,
+        command_environment: env.command_environment,
     };
     let build_tool = blaze_sky_top::build_tool::BuildTool::new(
         env.skyframe_executor,
@@ -130,7 +166,8 @@ pub(crate) fn process_request(
         &post_processor,
         env.tracks_state_for_incrementality,
     )
-    .with_quiescing_executors(env.quiescing_executors.clone());
+    .with_quiescing_executors(env.quiescing_executors.clone())
+    .with_command_environment(env.command_environment);
     let build_tool = match env.build_event_hooks {
         Some(hooks) => build_tool.with_build_event_hooks(hooks),
         None => build_tool,
@@ -264,4 +301,94 @@ pub fn reset_deserialized_keys_from_remote_analysis_cache(skyframe_executor: &Sk
     let deserialized_keys_to_delete: std::collections::HashSet<blaze_skyframe::SkyKey> =
         std::collections::HashSet::new();
     evaluator.delete(|key, _| deserialized_keys_to_delete.contains(key));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::sync::Arc;
+
+    use blaze_protos::failure_details::{
+        ExecutionOptions, FailureDetail, Interrupted, execution_options, failure_detail::Category,
+        interrupted,
+    };
+    use blaze_query_engine::DetailedExitCode;
+    use blaze_sky_top::build_tool::{
+        BuildToolError, CommandEnvironmentForInterruption, PendingException,
+    };
+
+    use super::execution_tool_failure;
+
+    /// Records `result.setCatastrophe()`; the other reads belong to the interrupted arm, which
+    /// blaze_sky_top's `process_request` runs, not this function.
+    struct Environment {
+        catastrophe: Cell<bool>,
+    }
+
+    impl CommandEnvironmentForInterruption for Environment {
+        fn get_crash_exit_code(&self) -> Option<DetailedExitCode> {
+            unreachable!("read by the interrupted arm only")
+        }
+
+        fn get_pending_exception(&self) -> Option<PendingException> {
+            unreachable!("read by the interrupted arm only")
+        }
+
+        fn get_event_bus(&self) -> Arc<dyn blaze_events::EventBus> {
+            unreachable!("read by the interrupted arm only")
+        }
+
+        fn set_catastrophe(&self) {
+            self.catastrophe.set(true);
+        }
+    }
+
+    /// An `AbruptExitException` of the constructor (here the shape of the action context
+    /// registry's, `RESTRICTION_UNMATCHED_TO_ACTION_CONTEXT`): `catch (AbruptExitException e)`
+    /// returns its exit code and sets the catastrophe (BuildTool.java:987-990).
+    #[test]
+    fn blaze_only_execution_tool_abrupt_exit_sets_the_catastrophe() {
+        let env = Environment {
+            catastrophe: Cell::new(false),
+        };
+        let failure_detail = FailureDetail {
+            message: "an abrupt exit".to_owned(),
+            category: Some(Category::ExecutionOptions(ExecutionOptions {
+                code: execution_options::Code::RestrictionUnmatchedToActionContext as i32,
+            })),
+        };
+        let detailed_exit_code = DetailedExitCode::of_exit_code(
+            DetailedExitCode::get_exit_code_for(&failure_detail),
+            failure_detail,
+        );
+        match execution_tool_failure(detailed_exit_code.clone(), &env) {
+            BuildToolError::Exit(returned) => assert_eq!(returned, detailed_exit_code),
+            other => panic!("not an exit: {other:?}"),
+        }
+        assert!(env.catastrophe.get(), "the catastrophe is not set");
+    }
+
+    /// An interrupted sandbox probe: `catch (InterruptedException e)` (BuildTool.java:943-960),
+    /// with no catastrophe set here.
+    #[test]
+    fn blaze_only_execution_tool_interruption_is_an_interrupted_build() {
+        let env = Environment {
+            catastrophe: Cell::new(false),
+        };
+        let failure_detail = FailureDetail {
+            message: "build interrupted".to_owned(),
+            category: Some(Category::Interrupted(Interrupted {
+                code: interrupted::Code::Interrupted as i32,
+            })),
+        };
+        let detailed_exit_code = DetailedExitCode::of_exit_code(
+            DetailedExitCode::get_exit_code_for(&failure_detail),
+            failure_detail,
+        );
+        assert!(matches!(
+            execution_tool_failure(detailed_exit_code, &env),
+            BuildToolError::Interrupted
+        ));
+        assert!(!env.catastrophe.get(), "the catastrophe is set");
+    }
 }

@@ -519,7 +519,8 @@ pub fn update_with_execution(
             .hooks
             .build_configuration_created(&top_level_config);
     }
-    // PORT: Java :329-:336 (remote analysis caching's use of the trimmed options) is not ported.
+    // PORT: skipped, remote analysis caching, out of scope (docs/not-ported.md, row "remote
+    // analysis caching", 2026-12-04): Java :329-:336, its use of the trimmed options.
     // MakeEnvironmentEvent is not posted: no module subscribes to it (blaze_analysis lib.rs).
     // skyframeBuildView.setConfiguration(topLevelConfig, targetOptions,
     // shouldDiscardAnalysisCache).

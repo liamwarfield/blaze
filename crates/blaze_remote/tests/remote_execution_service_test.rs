@@ -3016,6 +3016,122 @@ fn download_outputs_on_error_wait_for_remaining_downloads_to_complete() {
     assert!(!context.is_lock_output_files_called());
 }
 
+/// RemoteExecutionService.java:1374-1382: the `catch (Exception e)` around the wait for the
+/// downloads takes an unchecked exception too. captureCorruptedOutputs does nothing with it
+/// (:888, not a BulkTransferException), deletePartialDownloadedOutputs deletes the downloaded
+/// temporary files (:916-918), and `throw e` (:1381) lets it go on as a crash with its
+/// `toString()`.
+#[test]
+fn blaze_only_download_outputs_on_unchecked_failure_deletes_partial_outputs_then_crashes() {
+    let mut f = Fixture::set_up();
+    let digest1 = f.add_contents_str("file1");
+    let digest2 = f.add_exception_str(
+        "file2",
+        errors::unchecked_exception("java.lang.IllegalStateException", Some("broken".into())),
+    );
+    let action_result = ActionResult {
+        exit_code: 0,
+        output_files: vec![
+            OutputFile {
+                path: "outputs/file1".to_string(),
+                digest: Some(digest1),
+                ..Default::default()
+            },
+            OutputFile {
+                path: "outputs/file2".to_string(),
+                digest: Some(digest2),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let result = from_cache(action_result);
+    let spawn = f.new_spawn_from_result(&result);
+    let context = f.new_spawn_execution_context(&spawn);
+    f.outputs_to_download = OutputsToDownload::All;
+    let service = f.new_remote_execution_service();
+    let action = service.build_remote_action(&*spawn, &context).unwrap();
+    f.create_output_directories(&spawn);
+    let tmp_dir = f.temp_path_generator.get_temp_dir().clone();
+
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        service.download_outputs(&action, &result)
+    }))
+    .expect_err("the unchecked failure is a crash");
+
+    assert_eq!(
+        panic_message(&*payload),
+        "java.lang.IllegalStateException: broken"
+    );
+    assert_eq!(f.in_memory_cache_client.get_num_successful_downloads(), 1);
+    assert_eq!(f.in_memory_cache_client.get_num_failed_downloads(), 1);
+    // The downloaded file (the first temporary path) is gone.
+    assert!(!tmp_dir.get_child("0.tmp").exists());
+    assert!(!f.exec_path("outputs/file1").exists());
+    assert!(!context.is_lock_output_files_called());
+}
+
+/// RemoteExecutionService.java:1374-1382 with deletePartialDownloadedOutputs failing
+/// (:921-933): its EnvironmentalExecException leaves the catch block before `throw e`, so the
+/// unchecked exception does not crash. The first temporary path is made a directory that is not
+/// empty, so its download fails (an IOException, collected) and its delete fails.
+#[test]
+fn blaze_only_download_outputs_on_unchecked_failure_with_failed_delete_is_exec_exception() {
+    let mut f = Fixture::set_up();
+    let digest1 = f.add_contents_str("file1");
+    let digest2 = f.add_exception_str(
+        "file2",
+        errors::unchecked_exception("java.lang.IllegalStateException", Some("broken".into())),
+    );
+    let action_result = ActionResult {
+        exit_code: 0,
+        output_files: vec![
+            OutputFile {
+                path: "outputs/file1".to_string(),
+                digest: Some(digest1),
+                ..Default::default()
+            },
+            OutputFile {
+                path: "outputs/file2".to_string(),
+                digest: Some(digest2),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let result = from_cache(action_result);
+    let spawn = f.new_spawn_from_result(&result);
+    let context = f.new_spawn_execution_context(&spawn);
+    f.outputs_to_download = OutputsToDownload::All;
+    let service = f.new_remote_execution_service();
+    let action = service.build_remote_action(&*spawn, &context).unwrap();
+    f.create_output_directories(&spawn);
+    let blocker = f.temp_path_generator.get_temp_dir().get_child("0.tmp");
+    blocker
+        .get_child("not-empty")
+        .create_directory_and_parents()
+        .unwrap();
+
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        service.download_outputs(&action, &result)
+    }))
+    .expect("a failed delete is an ExecException, not a crash");
+
+    // ExecException(message, cause) appends ": " and the cause's getMessage()
+    // (ExecException.java:69-70); the cause is the delete's IOException, made again here.
+    let delete_failure = errors::get_message(&blocker.delete().unwrap_err()).unwrap();
+    match r {
+        Err(SpawnCacheError::Exec(e)) => assert_eq!(
+            e.get_message(),
+            format!("Failed to delete output files after incomplete download: {delete_failure}")
+        ),
+        Err(SpawnCacheError::Io(e)) => panic!("expected an ExecException, got {e:?}"),
+        Ok(_) => panic!("expected an ExecException, the call succeeded"),
+    }
+    assert!(blocker.exists());
+    assert!(!context.is_lock_output_files_called());
+}
+
 // Java: com/google/devtools/build/lib/remote/RemoteExecutionServiceTest.java:1610 RemoteExecutionServiceTest.downloadOutputs_withMultipleErrors_addsThemAsSuppressed
 #[test]
 fn download_outputs_with_multiple_errors_adds_them_as_suppressed() {

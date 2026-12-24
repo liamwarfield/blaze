@@ -8,8 +8,10 @@
 # then poll and drainTo); and a worker's leftover interrupt flag between two tasks, on the
 # ForkJoinPool NamedForkJoinPool.newNamedPool builds and on Executors.newSingleThreadExecutor;
 # and Guava's MoreExecutors.newDirectExecutorService as the install base's A-server.jar ships it
-# (rejections, a throwing task, termination); and ThreadPoolExecutor's size setters refusing
-# a size. Identity hashes are written as @HASH.
+# (rejections, a throwing task, termination); and ThreadPoolExecutor's size setters and its
+# constructor refusing a size; ForkJoinPool's rejection after shutdown; ThreadLocalRandom's
+# bound checks; and Guava's Futures.getDone on a pending SettableFuture. Identity hashes are
+# written as @HASH.
 # Compiles with the compiler module of the system `java` (25); runs on the install base's
 # embedded java inside one systemd-run --user job (MemoryMax=1G). The JVM's stderr goes to
 # stderr.txt beside the record, not into it. No Bazel server, no network, no Cargo.
@@ -18,7 +20,7 @@
 #               (default: ~/.cache/blaze/work/i3/java-concurrent-record/record.txt)
 set -euo pipefail
 if [[ "${1:-}" == help || "${1:-}" == -h || "${1:-}" == --help ]]; then
-  sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 fi
 here=$(cd "$(dirname "$0")" && pwd)

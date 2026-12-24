@@ -491,10 +491,45 @@ fn execute_program(exe: &Path, args_vector: &[String], _run_in_user_cgroup: bool
     );
 }
 
-/// Replaces the current process with the given executable (the `run` command's ExecRequest).
+/// Replaces the current process with the given executable (the `run` command's ExecRequest),
+/// with the environment `env` (see [`exec_request_environment`]).
+///
+/// PORT: `ExecuteProgram`'s `execv` with the process environment becomes `execve` with `env`,
+/// the block the C++ client's environment holds at that point.
 // Java: src/main/cpp/blaze_util_posix.cc:349 ExecuteRunRequest
-pub fn execute_run_request(exe: &Path, run_request_args: &[String]) -> ! {
-    execute_program(exe, run_request_args, /* run_in_user_cgroup= */ false)
+pub fn execute_run_request(exe: &Path, run_request_args: &[String], env: &[Vec<u8>]) -> ! {
+    bazel_log(
+        LogLevel::Info,
+        file!(),
+        line!(),
+        format!(
+            "Invoking binary {} in {}",
+            exe.as_printable_path(),
+            get_cwd()
+        ),
+    );
+
+    let argv: Vec<std::ffi::CString> = run_request_args.iter().map(|a| cstr(a)).collect();
+    let mut argv_ptrs: Vec<*const libc::c_char> = argv.iter().map(|a| a.as_ptr()).collect();
+    argv_ptrs.push(std::ptr::null());
+    // Every entry is cut at its first NUL already (exec_request_environment, or `environ`).
+    let envp: Vec<std::ffi::CString> = env
+        .iter()
+        .map(|e| std::ffi::CString::new(c_str_bytes(e)).unwrap_or_default())
+        .collect();
+    let mut envp_ptrs: Vec<*const libc::c_char> = envp.iter().map(|e| e.as_ptr()).collect();
+    envp_ptrs.push(std::ptr::null());
+    let path = cstr(&exe.as_native_path());
+    // SAFETY: path and every argv and envp entry are NUL-terminated and outlive the call; both
+    // arrays are NULL-terminated.
+    unsafe { libc::execve(path.as_ptr(), argv_ptrs.as_ptr(), envp_ptrs.as_ptr()) };
+    let err = get_last_error_string();
+    bazel_die(
+        exit_code::INTERNAL_ERROR,
+        file!(),
+        line!(),
+        format!("execv of '{}' failed: {}", exe.as_printable_path(), err),
+    );
 }
 
 // Java: src/main/cpp/blaze_util_posix.cc:343 ExecuteServerJvm
@@ -1735,20 +1770,225 @@ pub fn get_self_path(_argv0: &str) -> String {
 
 // Java: src/main/cpp/option_processor_unix.cc:31 GetProcessedEnv
 pub fn get_processed_env() -> Vec<String> {
-    unsafe extern "C" {
-        static environ: *const *const libc::c_char;
-    }
-    let mut processed_env = Vec::new();
-    // SAFETY: environ is a NULL-terminated array of NUL-terminated strings; the client is
-    // single-threaded here.
+    environ_entries()
+        .iter()
+        .map(|entry| from_platform_bytes(entry))
+        .collect()
+}
+
+unsafe extern "C" {
+    /// The C library's environment: a NULL-terminated array of NUL-terminated `NAME=value`.
+    static mut environ: *mut *mut libc::c_char;
+}
+
+/// The entries of the C library's `environ`, as bytes, in their order.
+fn environ_entries() -> Vec<Vec<u8>> {
+    let mut entries = Vec::new();
+    // SAFETY: environ is a NULL-terminated array of NUL-terminated strings. The client writes
+    // the environment only from its main thread before any other thread exists (WithEnvVars,
+    // replace_environ_with_server_environment); the `run` exec builds its block aside.
     unsafe {
-        let mut env = environ;
+        let mut env = environ as *const *const libc::c_char;
         while !env.is_null() && !(*env).is_null() {
-            processed_env.push(from_platform_bytes(CStr::from_ptr(*env).to_bytes()));
+            entries.push(CStr::from_ptr(*env).to_bytes().to_vec());
             env = env.add(1);
         }
     }
-    processed_env
+    entries
+}
+
+/// The client's own environment entries, saved when the in-process server's environment took
+/// the place of `environ` (daemon mode with the server in this process). The C++ client never
+/// changes its own environment in that mode: the server gets its block through `posix_spawn`.
+static CLIENT_ENVIRON: std::sync::OnceLock<Vec<Vec<u8>>> = std::sync::OnceLock::new();
+
+/// Gives the in-process server the environment `ExecuteDaemon` gives the server process: the
+/// block `CharPP(env)` builds from `PrepareEnvironmentForJvm`'s map (its names in order, the
+/// UNSET ones left out), which the C++ hands to `posix_spawn` as the daemon's `envp`. The
+/// client's own entries are saved first (once); [`exec_request_environment`] starts from them.
+///
+/// PORT: the server runs in this process, so the block becomes this process's `environ`
+/// instead of a child's; the array is leaked, as the process lives on it until it exits.
+///
+/// # Safety
+/// Replaces the process environment: no other thread may read or write it meanwhile. The
+/// client calls it from `StartServerAndConnect`, before it starts any thread of its own and
+/// before the in-process server has run.
+///
+/// The C++ passes the map as `ExecuteDaemon`'s third argument (blaze.cc:983-984), and
+/// `ExecuteDaemon` hands `CharPP(env)` to `posix_spawn` as the `envp` (blaze_util_posix.cc:469).
+// Java: src/main/cpp/blaze.cc:936 StartServerAndConnect
+// Java: src/main/cpp/blaze_util_posix.cc:408 ExecuteDaemon
+pub unsafe fn replace_environ_with_server_environment(
+    env: &std::collections::BTreeMap<String, EnvVarValue>,
+) {
+    let _ = CLIENT_ENVIRON.set(environ_entries());
+    let block: &'static CharPP = Box::leak(Box::new(CharPP::from_env(env)));
+    // SAFETY: forwarded to the caller (single-threaded); the block is NULL-terminated, its
+    // strings NUL-terminated, and it lives until the process exits.
+    unsafe { environ = block.get() as *mut *mut libc::c_char };
+}
+
+/// The environment the `run` command's binary gets: the client's entries (saved by
+/// [`replace_environ_with_server_environment`] when the in-process server's environment took
+/// their place, else `environ` as it is), with each name of `to_clear` unset and then each
+/// variable of `to_set` set, as `UnsetEnv` and `SetEnv` (`unsetenv`, `setenv(name, value, 1)`)
+/// change the C++ client's own environment before its `execv`.
+///
+/// PORT: the C++ changes its process environment and then calls `execv`; here the block is
+/// built aside and handed to `execve`, so nothing writes the shared environment while other
+/// threads of the process may still run. The C library's rules are kept: a name is cut at its
+/// first NUL byte (`c_str()`); an empty name or one with `=` changes nothing; an unset removes
+/// every entry of that name; a set replaces the first entry of that name in place, or else adds
+/// the entry at the end. Recorded in the oracle's P-env record (sha256
+/// 3eeddaf3c0d39ea279d17bd703fc440541d77701559014f8e106f927b2731757), where the batch server's
+/// block is its client's environment after these calls: an unset removes the name and the
+/// other entries keep their order, and a set of a name not present adds it at the end. Not
+/// recorded: a set of a name already present, a repeated name, an empty name, a name with `=`
+/// and a NUL in a name; those follow the C library's rules as this port reads them.
+///
+/// The clear and set loops are blaze.cc:2175-2184.
+// Java: src/main/cpp/blaze.cc:2018 BlazeServer::Communicate
+pub fn exec_request_environment(
+    to_clear: &[Vec<u8>],
+    to_set: &[(Vec<u8>, Vec<u8>)],
+) -> Vec<Vec<u8>> {
+    let base = match CLIENT_ENVIRON.get() {
+        Some(saved) => saved.clone(),
+        None => environ_entries(),
+    };
+    apply_unset_and_set(base, to_clear, to_set)
+}
+
+/// The bytes of a C string built from `bytes`: up to the first NUL.
+fn c_str_bytes(bytes: &[u8]) -> &[u8] {
+    match bytes.iter().position(|&b| b == 0) {
+        Some(end) => &bytes[..end],
+        None => bytes,
+    }
+}
+
+/// Whether `entry` (`NAME=value`) is an entry of `name`.
+fn is_entry_of(entry: &[u8], name: &[u8]) -> bool {
+    entry.len() > name.len() && entry.starts_with(name) && entry[name.len()] == b'='
+}
+
+/// `entries` after `unsetenv` of each name of `to_clear`, then `setenv(name, value, 1)` of each
+/// pair of `to_set`, in that order (see [`exec_request_environment`]).
+fn apply_unset_and_set(
+    mut entries: Vec<Vec<u8>>,
+    to_clear: &[Vec<u8>],
+    to_set: &[(Vec<u8>, Vec<u8>)],
+) -> Vec<Vec<u8>> {
+    let valid = |name: &[u8]| !name.is_empty() && !name.contains(&b'=');
+    for name in to_clear {
+        let name = c_str_bytes(name);
+        if valid(name) {
+            entries.retain(|entry| !is_entry_of(entry, name));
+        }
+    }
+    for (name, value) in to_set {
+        let name = c_str_bytes(name);
+        if !valid(name) {
+            continue;
+        }
+        let mut entry = name.to_vec();
+        entry.push(b'=');
+        entry.extend_from_slice(c_str_bytes(value));
+        match entries.iter_mut().find(|e| is_entry_of(e, name)) {
+            Some(existing) => *existing = entry,
+            None => entries.push(entry),
+        }
+    }
+    entries
+}
+
+#[cfg(test)]
+mod char_pp_env_tests {
+    use super::{CharPP, EnvVarAction, EnvVarValue};
+
+    /// `CharPP(const std::map<string, EnvVarValue>&)` (blaze_util_posix.cc:279-300): one
+    /// `name=value` per SET entry, in the map's name order; UNSET entries are left out; an empty
+    /// name stays (`=value`).
+    #[test]
+    fn blaze_only_char_pp_of_an_environment_map() {
+        let mut env = std::collections::BTreeMap::new();
+        for (name, action, value) in [
+            ("PATH", EnvVarAction::Set, "/usr/bin:/bin"),
+            ("LD_PRELOAD", EnvVarAction::Unset, ""),
+            ("EO_SERVER_TWO", EnvVarAction::Set, "2"),
+            ("", EnvVarAction::Set, "empty name"),
+            ("LC_ALL", EnvVarAction::Set, "C.UTF-8"),
+            ("EO_SERVER_ONE", EnvVarAction::Set, "1"),
+        ] {
+            env.insert(name.to_string(), EnvVarValue::new(action, value));
+        }
+        let block = CharPP::from_env(&env);
+        let entries: Vec<&str> = block._strings.iter().map(|s| s.to_str().unwrap()).collect();
+        assert_eq!(
+            entries,
+            vec![
+                "=empty name",
+                "EO_SERVER_ONE=1",
+                "EO_SERVER_TWO=2",
+                "LC_ALL=C.UTF-8",
+                "PATH=/usr/bin:/bin",
+            ]
+        );
+        // NULL-terminated.
+        assert_eq!(block.ptrs.len(), entries.len() + 1);
+        assert!(block.ptrs[entries.len()].is_null());
+    }
+}
+
+#[cfg(test)]
+mod exec_request_environment_tests {
+    use super::apply_unset_and_set;
+
+    fn v(entries: &[&str]) -> Vec<Vec<u8>> {
+        entries.iter().map(|e| e.as_bytes().to_vec()).collect()
+    }
+
+    fn pairs(entries: &[(&str, &str)]) -> Vec<(Vec<u8>, Vec<u8>)> {
+        entries
+            .iter()
+            .map(|(n, val)| (n.as_bytes().to_vec(), val.as_bytes().to_vec()))
+            .collect()
+    }
+
+    /// blaze.cc:2175-2184: the cleared names go first, then the set ones; a set name that
+    /// exists keeps its place, a new one is added at the end, a cleared one is gone (every entry
+    /// of it), and a name cleared and then set comes back at the end. Recorded in the oracle's
+    /// P-env record (sha256 3eeddaf3c0d39ea279d17bd703fc440541d77701559014f8e106f927b2731757):
+    /// an unset removes the name with the other entries in their order, and a set of a name not
+    /// present adds it at the end. Not recorded: a set of a name already present, a repeated
+    /// name, and a name cleared and then set; those follow the C library's rules as this port
+    /// reads them.
+    #[test]
+    fn blaze_only_exec_request_environment_follows_unsetenv_then_setenv() {
+        let entries = v(&["B=1", "A=2", "C=3", "A=4", "NOEQUALS", "D=5"]);
+        let result = apply_unset_and_set(
+            entries,
+            &v(&["A", "D"]),
+            &pairs(&[("C", "30"), ("E", "6"), ("D", "50")]),
+        );
+        assert_eq!(result, v(&["B=1", "C=30", "NOEQUALS", "E=6", "D=50"]));
+    }
+
+    /// The C library refuses an empty name or one with `=` (no change), and a C string ends at
+    /// its first NUL byte (blaze.cc passes `c_str()`). Not recorded: these are the C library's
+    /// setenv and unsetenv rules as this port reads them; the oracle's P-env record (sha256
+    /// 3eeddaf3c0d39ea279d17bd703fc440541d77701559014f8e106f927b2731757) has none of these cases.
+    #[test]
+    fn blaze_only_exec_request_environment_keeps_the_c_library_rules() {
+        let entries = v(&["A=1", "B=2"]);
+        let result = apply_unset_and_set(
+            entries,
+            &v(&["", "A=1", "B\0IGNORED"]),
+            &pairs(&[("", "x"), ("X=Y", "z"), ("A", "new\0cut")]),
+        );
+        assert_eq!(result, v(&["A=new"]));
+    }
 }
 
 #[cfg(test)]

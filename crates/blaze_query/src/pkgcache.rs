@@ -59,8 +59,11 @@ pub enum PreloadTargetPatternsError {
 /// PORT: Java's `getTarget` may return null when Skyframe needs a restart (only under
 /// SkyQuery-style walkable graphs); Blaze's blocking evaluator never does, so the result is
 /// non-null.
+///
+/// PORT: `Send + Sync` because `LabelVisitor` calls `get_target` from its pool threads
+/// (LabelVisitor.java:244-268, :307-327); Java's interface needs no bound for that.
 // Java: com/google/devtools/build/lib/pkgcache/TargetProvider.java:27 TargetProvider
-pub trait TargetProvider {
+pub trait TargetProvider: Send + Sync {
     /// Returns the Target identified by "label", loading, parsing and evaluating the package if
     /// it is not already loaded.
     // Java: com/google/devtools/build/lib/pkgcache/TargetProvider.java:38 TargetProvider.getTarget

@@ -52,7 +52,8 @@ pub struct GraphlessBlazeQueryEnvironment {
     query_transitive_package_preloader: Option<Arc<dyn QueryTransitivePackagePreloader>>,
     target_provider: Arc<dyn TargetProvider>,
     caching_package_locator: Arc<dyn CachingPackageLocator>,
-    error_observer: ErrorPrintingTargetEdgeErrorObserver,
+    /// PORT: in an `Arc` so that the `LabelVisitor`'s pool threads can report to it.
+    error_observer: Arc<ErrorPrintingTargetEdgeErrorObserver>,
     label_visitor: LabelVisitor,
     loading_phase_threads: i32,
     done_query: Cell<bool>,
@@ -86,7 +87,9 @@ impl GraphlessBlazeQueryEnvironment {
             extra_functions,
             label_printer,
         );
-        let error_observer = ErrorPrintingTargetEdgeErrorObserver::new(base.event_handler.clone());
+        let error_observer = Arc::new(ErrorPrintingTargetEdgeErrorObserver::new(
+            base.event_handler.clone(),
+        ));
         let label_visitor =
             LabelVisitor::new(target_provider.clone(), base.dependency_filter.clone());
         GraphlessBlazeQueryEnvironment {
@@ -188,12 +191,15 @@ impl GraphlessBlazeQueryEnvironment {
 
 /// The observer `deps` passes to its LabelVisitor.
 // Java: com/google/devtools/build/lib/query2/query/GraphlessBlazeQueryEnvironment.java:242 GraphlessBlazeQueryEnvironment.deps
-struct DepsObserver<'a> {
-    error_observer: &'a ErrorPrintingTargetEdgeErrorObserver,
+///
+/// PORT: Java's anonymous class reads the environment's `errorObserver` and the local `result`;
+/// the `LabelVisitor`'s tasks need a `'static` observer, so it holds both.
+struct DepsObserver {
+    error_observer: Arc<ErrorPrintingTargetEdgeErrorObserver>,
     result: Mutex<IndexMap<Label, Target>>,
 }
 
-impl TargetEdgeObserver for DepsObserver<'_> {
+impl TargetEdgeObserver for DepsObserver {
     fn edge(&self, from: &Target, attribute: Option<&Attribute>, to: &Target) {
         self.error_observer.edge(from, attribute, to);
     }
@@ -293,7 +299,7 @@ impl QueryEnvironment<Target> for GraphlessBlazeQueryEnvironment {
             self.base.keep_going,
             self.loading_phase_threads,
             max_depth,
-            &self.error_observer,
+            self.error_observer.clone(),
         )?;
         self.handle_transitive_closure_errors(caller)
     }
@@ -427,7 +433,8 @@ impl CustomFunctionQueryEnvironment<Target> for GraphlessBlazeQueryEnvironment {
     }
 
     /// PORT: Java collects the nodes in `Sets.newConcurrentHashSet()` (identity-hashed targets,
-    /// no deterministic order); Blaze keeps the first-visit order.
+    /// no deterministic order); Blaze keeps the first-visit order, which depends on the
+    /// scheduling of the `LabelVisitor`'s pool when it runs on more than one thread.
     // Java: com/google/devtools/build/lib/query2/query/GraphlessBlazeQueryEnvironment.java:242 GraphlessBlazeQueryEnvironment.deps
     fn deps(
         &self,
@@ -437,10 +444,10 @@ impl CustomFunctionQueryEnvironment<Target> for GraphlessBlazeQueryEnvironment {
         callback: &dyn Callback<Target>,
     ) -> Result<(), QueryError> {
         self.preload_transitive_closure(from, max_depth, caller)?;
-        let observer = DepsObserver {
-            error_observer: &self.error_observer,
+        let observer = Arc::new(DepsObserver {
+            error_observer: Arc::clone(&self.error_observer),
             result: Mutex::new(IndexMap::new()),
-        };
+        });
         LabelVisitor::new(
             self.target_provider.clone(),
             self.base.dependency_filter.clone(),
@@ -451,16 +458,11 @@ impl CustomFunctionQueryEnvironment<Target> for GraphlessBlazeQueryEnvironment {
             self.base.keep_going,
             self.loading_phase_threads,
             max_depth,
-            &observer,
+            observer.clone(),
         )?;
 
         self.handle_transitive_closure_errors(caller)?;
-        let result: Vec<Target> = observer
-            .result
-            .into_inner()
-            .unwrap()
-            .into_values()
-            .collect();
+        let result: Vec<Target> = observer.result.lock().unwrap().values().cloned().collect();
         callback.process(&result)
     }
 
@@ -476,7 +478,7 @@ impl CustomFunctionQueryEnvironment<Target> for GraphlessBlazeQueryEnvironment {
         let results = PathLabelVisitor::new(
             self.target_provider.clone(),
             self.base.dependency_filter.clone(),
-            &self.error_observer,
+            &*self.error_observer,
         )
         .some_path(self.base.event_handler(), from, to)?;
         self.handle_transitive_closure_errors(caller)?;
@@ -495,7 +497,7 @@ impl CustomFunctionQueryEnvironment<Target> for GraphlessBlazeQueryEnvironment {
         let results = PathLabelVisitor::new(
             self.target_provider.clone(),
             self.base.dependency_filter.clone(),
-            &self.error_observer,
+            &*self.error_observer,
         )
         .all_paths(self.base.event_handler(), from, to)?;
         self.handle_transitive_closure_errors(caller)?;
@@ -515,7 +517,7 @@ impl CustomFunctionQueryEnvironment<Target> for GraphlessBlazeQueryEnvironment {
         let results = PathLabelVisitor::new(
             self.target_provider.clone(),
             self.base.dependency_filter.clone(),
-            &self.error_observer,
+            &*self.error_observer,
         )
         .rdeps(self.base.event_handler(), from, universe, max_depth)?;
         self.handle_transitive_closure_errors(caller)?;
@@ -546,7 +548,7 @@ impl CustomFunctionQueryEnvironment<Target> for GraphlessBlazeQueryEnvironment {
         let results = PathLabelVisitor::new(
             self.target_provider.clone(),
             self.base.dependency_filter.clone(),
-            &self.error_observer,
+            &*self.error_observer,
         )
         .same_pkg_direct_rdeps(self.base.event_handler(), from)?;
         self.handle_transitive_closure_errors(caller)?;

@@ -7,7 +7,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
-use blaze_sky_top::skyframe_executor::DEFAULT_THREAD_COUNT;
+use blaze_sky_loading::package_manager::default_thread_count;
 use blaze_sky_top::testing::BuildViewTestCase;
 use blaze_skyframe::EvaluationContext;
 use blaze_skyframe::state::{StateMachine, run_for_testing};
@@ -31,7 +31,7 @@ pub fn execute_producer<'a>(
 ) -> bool {
     let context = EvaluationContext {
         keep_going: true,
-        parallelism: DEFAULT_THREAD_COUNT,
+        parallelism: default_thread_count(),
         event_handler: t.event_handler(),
         ..EvaluationContext::default()
     };

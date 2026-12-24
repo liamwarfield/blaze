@@ -2185,6 +2185,7 @@ fn listed_option_value_class(v: &OptionValue) -> Option<String> {
     use blaze_optdefs::fragment::run_under::RunUnder;
     use blaze_optdefs::fragment::test_configuration::TestConfigurationTestOptionsCancelConcurrentTests;
     use blaze_optdefs::fragment::test_sharding_strategy::TestShardingStrategy;
+    use blaze_options::converters::JavaEnum;
     if let Some(class) = java_starlark_class(v) {
         return Some(class.binary_name.to_owned());
     }
@@ -2224,17 +2225,15 @@ fn listed_option_value_class(v: &OptionValue) -> Option<String> {
             .to_owned(),
         );
     }
-    // Plain enums (no constant bodies, not `StarlarkValue`): the enum class itself.
+    // Plain enums (no constant bodies, not `StarlarkValue`): the enum class itself, as its
+    // `option_enum!` declaration names it (`JavaEnum::java_class_name`).
     // Oracle: a transition reading `apk_signing_method` fails with "is of type class
     // com.google.devtools.build.lib.rules.android.AndroidConfiguration$ApkSigningMethod".
     // Java: com/google/devtools/build/lib/rules/android/AndroidConfiguration.java:116 AndroidConfiguration.ApkSigningMethod
     if v.downcast_ref::<AndroidConfigurationApkSigningMethod>()
         .is_some()
     {
-        return Some(
-            "com.google.devtools.build.lib.rules.android.AndroidConfiguration$ApkSigningMethod"
-                .to_owned(),
-        );
+        return Some(AndroidConfigurationApkSigningMethod::java_class_name().to_owned());
     }
     // Nested in `TestOptions`. An `--experimental_*` option, so `transition()` rejects it
     // as an input (oracle: "Cannot transition on --experimental_* or --incompatible_*
@@ -2244,8 +2243,7 @@ fn listed_option_value_class(v: &OptionValue) -> Option<String> {
         .is_some()
     {
         return Some(
-            "com.google.devtools.build.lib.analysis.test.TestConfiguration$TestOptions$CancelConcurrentTests"
-                .to_owned(),
+            TestConfigurationTestOptionsCancelConcurrentTests::java_class_name().to_owned(),
         );
     }
     None

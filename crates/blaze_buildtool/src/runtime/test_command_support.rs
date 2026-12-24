@@ -11,7 +11,8 @@
 //! Use, in this order:
 //! 1. [`TestCommandSupport::new`] before the build (prints the `--test_output=streamed` warning).
 //! 2. Forward every event posted during the build to [`TestCommandSupport::subscriber`]
-//!    (`TestAnalyzedEvent`, `TestResult`, `TargetCompleteEvent` are the ones it reads).
+//!    (`TestAnalyzedEvent`, `TestResult`, `TargetCompleteEvent`, `BuildInterruptedEvent` are
+//!    the ones it reads).
 //! 3. [`TestCommandSupport::build_complete_event`] where Bazel posts `BuildCompleteEvent`
 //!    (`BuildTool.stopRequest`), with the final `BuildResult`.
 //! 4. [`TestCommandSupport::finish`]: prints the summary and returns the command's exit code.
@@ -19,6 +20,7 @@
 use std::any::Any;
 use std::sync::Arc;
 
+use blaze_bep::events::buildtool_events::BuildInterruptedEvent;
 use blaze_cmdline::RepositoryMapping;
 use blaze_events::{Event, EventBus, EventHandler, Mode, Postable};
 use blaze_exec::analysis::test::test_result::TestResult;
@@ -172,10 +174,9 @@ impl TestCommandSupport {
         })
     }
 
-    /// The listener, for the subscriptions whose event types this crate cannot name:
-    /// `analysisFailure` (`AnalysisFailureEvent`, declared in blaze_sky_top) and
-    /// `buildInterrupted` (`BuildInterruptedEvent`, declared in blaze_bep). The test command in
-    /// blaze_runtime forwards them; [`Self::subscriber`] dispatches the rest.
+    /// The listener, for the subscription whose event type this crate cannot name:
+    /// `analysisFailure` (`AnalysisFailureEvent`, declared in blaze_sky_top). The test command in
+    /// blaze_runtime forwards it; [`Self::subscriber`] dispatches the rest.
     pub fn listener(&self) -> &AggregatingTestListener {
         &self.listener
     }
@@ -342,6 +343,9 @@ impl EventBus for TestCommandSupport {
                 }),
                 e.is_skipped,
             );
+        } else if downcast_event::<BuildInterruptedEvent>(&event).is_some() {
+            // Java: com/google/devtools/build/lib/runtime/AggregatingTestListener.java:224 AggregatingTestListener.buildInterrupted
+            self.listener.build_interrupted();
         } else if let Some(e) = downcast_event::<TargetCompleteEvent>(&event) {
             // Java: com/google/devtools/build/lib/runtime/AggregatingTestListener.java:234 AggregatingTestListener.targetComplete
             self.listener.target_complete(

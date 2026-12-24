@@ -16,7 +16,9 @@ use blaze_actions::actions::action::{
     InputMetadataProvider,
 };
 use blaze_actions::actions::action_owner::BuildConfigurationEvent;
-use blaze_actions::skyframe::actiongraph::v2::action_graph_dump::{ActionGraphDump, DumpedTarget};
+use blaze_actions::skyframe::actiongraph::v2::action_graph_dump::{
+    ActionGraphDump, DumpedRuleTarget, DumpedTarget,
+};
 use blaze_actions::skyframe::actiongraph::v2::aquery_output_handler::{
     AqueryOutputHandler, MonolithicOutputHandler,
 };
@@ -259,7 +261,10 @@ fn dump_jsonproto(rec: &Recording) -> Vec<u8> {
             let target_id = a["targetId"].as_u64().unwrap();
             let target = DumpedTarget {
                 label: rec.target_label(target_id),
-                rule_class_string: rec.rule_class(target_id),
+                actual_rule: Some(DumpedRuleTarget {
+                    label: rec.target_label(target_id),
+                    rule_class_string: rec.rule_class(target_id),
+                }),
             };
             let action: Arc<dyn Action> = Arc::new(recorded_action(rec, a));
             dump.dump_configured_target(&target, &[action]).unwrap();

@@ -34,6 +34,7 @@ use crate::ignored_subdirectories::{IgnoredSubdirectories, IgnoredSubdirectories
 use crate::io::IOException;
 use crate::package_function::PackageKey;
 use crate::package_lookup::PackageLookupKey;
+use crate::pattern_expanding_error::ParsingFailedEvent;
 use crate::precomputed::PATH_PACKAGE_LOCATOR;
 use crate::recursive_pkg::{PackageErrorKey, ProcessPackageDirectoryException, RecursivePkgKey};
 use crate::repos::{RepositoryDirectoryKey, RepositoryDirectoryValue};
@@ -1316,7 +1317,12 @@ fn target_pattern_function_internal(
             }
         }
         Err(TargetPatternEvalError::TargetParsing(e)) => {
-            // PORT: Java posts a ParsingFailedEvent here (event bus not ported).
+            // TargetPatternFunction.java:109. Java posts on env.getListener(); `events` is
+            // replayed on it after the resolver's events, in the same order.
+            events.post(Arc::new(ParsingFailedEvent::new(
+                pattern_key.get_pattern(),
+                e.get_message(),
+            )));
             return Err(target_pattern_function_exception(e, false));
         }
         Err(TargetPatternEvalError::ProcessPackageDirectory(e)) => {

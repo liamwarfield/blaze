@@ -13,8 +13,9 @@ use blaze_buildtool::buildtool::build_result::{
 };
 use blaze_buildtool::runtime::aggregating_test_listener::AggregatingTestListener;
 use blaze_buildtool::runtime::terminal_test_result_notifier::TestResultNotifier;
+use blaze_buildtool::runtime::test_command_support::TestCommandSupport;
 use blaze_buildtool::runtime::test_summary::TestSummary;
-use blaze_events::{EventBus, Postable};
+use blaze_events::{Event, EventBus, EventHandler, Postable};
 use blaze_optdefs::command::execution_options::ExecutionOptions;
 use blaze_optdefs::command::test_summary_options::TestSummaryOptions;
 use blaze_protos::blaze::BlazeTestStatus;
@@ -132,4 +133,79 @@ fn failed_to_build_target_fails_the_test_command() {
     );
     // Both summaries were posted to the event bus.
     assert_eq!(bus.posted.lock().len(), 2);
+}
+
+/// The command's event bus as the listener sees it: every posted event goes to each registered
+/// subscriber (blaze_runtime's `CommandEventBus`, above this crate).
+#[derive(Default)]
+struct FanOutBus {
+    subscribers: Mutex<Vec<Arc<dyn EventBus>>>,
+}
+
+impl FanOutBus {
+    fn register(&self, subscriber: Arc<dyn EventBus>) {
+        self.subscribers.lock().push(subscriber);
+    }
+}
+
+impl EventBus for FanOutBus {
+    fn post(&self, event: Arc<dyn Postable>) {
+        let subscribers = self.subscribers.lock().clone();
+        for subscriber in subscribers {
+            subscriber.post(event.clone());
+        }
+    }
+}
+
+struct NoEvents;
+
+impl EventHandler for NoEvents {
+    fn handle(&self, _event: &Event) {}
+}
+
+/// Not in Java's tests (`AggregatingTestListener` has none): a `BuildInterruptedEvent` posted on
+/// the command's event bus reaches `buildInterrupted` through the registered subscriber, so a
+/// test target that did not build is reported as halted before testing, not as failed to build.
+// Java: com/google/devtools/build/lib/runtime/AggregatingTestListener.java:224 AggregatingTestListener.buildInterrupted
+#[test]
+fn blaze_only_build_interrupted_event_on_the_bus_halts_the_listener() {
+    let bus = Arc::new(FanOutBus::default());
+    let support = TestCommandSupport::new(
+        Arc::new(ExecutionOptions::default()),
+        Arc::new(TestSummaryOptions::default()),
+        bus.clone(),
+        &NoEvents,
+    );
+    bus.register(support.subscriber());
+    let a: Arc<dyn ConfiguredTargetView> = target("pkg", "a_test");
+    support.listener().populate_test(&a, configuration(), false);
+
+    bus.post(Arc::new(
+        blaze_bep::events::buildtool_events::BuildInterruptedEvent,
+    ));
+
+    let mut result = BuildResult::new(1);
+    result.set_actual_targets(Some(vec![a.clone()]));
+    result.set_successful_targets(Some(vec![]));
+    result.set_skipped_targets(Some(vec![]));
+    support.build_complete_event(&result);
+
+    let notifier = RecordingNotifier::default();
+    support
+        .listener()
+        .differential_analyze_and_report(&[a.clone()], &[], None, &notifier);
+    let calls = notifier.calls.lock();
+    assert_eq!(calls.len(), 1);
+    let statuses: Vec<(String, BlazeTestStatus)> = calls[0]
+        .0
+        .iter()
+        .map(|s| (s.get_label().to_string(), s.get_status()))
+        .collect();
+    assert_eq!(
+        statuses,
+        vec![(
+            "//pkg:a_test".to_string(),
+            BlazeTestStatus::BlazeHaltedBeforeTesting
+        )]
+    );
 }

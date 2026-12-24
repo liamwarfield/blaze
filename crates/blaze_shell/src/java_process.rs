@@ -7,6 +7,7 @@
 //! `/bin/sh` for `ENOEXEC`. This module reproduces that with `posix_spawn` (see [`ExecPlan`]) so
 //! that the same programs are found and the same `errno` is reported.
 
+use std::cmp::Ordering as CmpOrdering;
 use std::ffi::{CString, c_char};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
@@ -16,7 +17,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use indexmap::IndexMap;
+use blaze_util::java_hash_map::{JavaHashKey, JavaHashTable};
 use parking_lot::Mutex;
 
 use crate::java_file::JavaFile;
@@ -72,7 +73,7 @@ pub enum Redirect {
 #[derive(Clone, Debug)]
 pub struct JavaProcessBuilder {
     command: Vec<String>,
-    environment: IndexMap<String, String>,
+    environment: Environment,
     /// The input is `Redirect.INHERIT` (else `Redirect.PIPE`, the default).
     inherit_input: bool,
     redirect_output: Redirect,
@@ -83,10 +84,12 @@ pub struct JavaProcessBuilder {
 
 impl JavaProcessBuilder {
     /// `new ProcessBuilder()` followed by `environment().clear()`.
+    // Java (JDK 25.0.2): java.base/java/lang/ProcessBuilder.java:344 ProcessBuilder.environment
+    // (the first call makes the copy that `clear` then empties; see [`cleared_copy_length`])
     pub fn new() -> JavaProcessBuilder {
         JavaProcessBuilder {
             command: Vec::new(),
-            environment: IndexMap::new(),
+            environment: cleared(cleared_copy_length()),
             inherit_input: false,
             redirect_output: Redirect::Pipe,
             redirect_error: Redirect::Pipe,
@@ -101,7 +104,7 @@ impl JavaProcessBuilder {
     // java.base unix ProcessEnvironment.java:96 ProcessEnvironment.environment
     pub fn with_process_environment() -> JavaProcessBuilder {
         let mut builder = JavaProcessBuilder::new();
-        builder.environment = process_environment().clone();
+        builder.environment = hash_map_clone(process_environment());
         builder
     }
 
@@ -121,14 +124,22 @@ impl JavaProcessBuilder {
         if value.contains('\0') {
             panic!("IllegalArgumentException: Invalid environment variable value: \"{value}\"");
         }
-        self.environment.insert(key.to_string(), value.to_string());
+        // Java (JDK 25.0.2): java.base unix ProcessEnvironment.java:166-173 Variable.valueOf,
+        // :199-206 Value.valueOf (the platform charset's bytes), :242-244 StringEnvironment.put
+        self.environment.put(
+            EnvVariable(platform_bytes(key).into_owned()),
+            platform_bytes(value).into_owned(),
+        );
         self
     }
 
     /// `environment().remove(key)`; the name is not validated.
     // Java (JDK 25.0.2): java.base unix ProcessEnvironment.java:246 StringEnvironment.remove
     pub fn environment_remove(&mut self, key: &str) -> &mut Self {
-        self.environment.shift_remove(key);
+        // Java (JDK 25.0.2): java.base unix ProcessEnvironment.java:166-168
+        // Variable.valueOfQueryOnly; the others keep their places (HashMap.removeNode)
+        self.environment
+            .remove(&EnvVariable(platform_bytes(key).into_owned()));
         self
     }
 
@@ -287,12 +298,21 @@ impl JavaProcessBuilder {
             SpawnFailure::Child(libc::EAGAIN) => {
                 internal_error_message("posix_spawn failed", libc::EAGAIN)
             }
+            // ENOMEM: glibc's posix_spawn cannot map the child's stack, or its clone fails, in
+            // the parent. The JDK-run record
+            // (~/.cache/blaze/work/debugger-fix/jdk-process-errno/record.txt, sha256
+            // fefd85fb…, made by scripts/jdk-process-errno-probe; lines 9 and 10) shows Java's
+            // form for a start out of address space: its own posix_spawn of the helper fails
+            // (ProcessImpl_md.c:585-588) and the errno glibc left is reported at :775.
+            // PORT: deviation: the child's exec can fail with ENOMEM too (execve(2), kernel
+            // memory), which Java reports as an exec failure (:808-812); glibc's posix_spawn
+            // returns both alike, so the recorded parent form is kept. No record holds the
+            // child's text.
+            SpawnFailure::Child(libc::ENOMEM) => {
+                internal_error_message("posix_spawn failed", libc::ENOMEM)
+            }
             // Java (JDK 25.0.2): java.base unix/native/libjava/ProcessImpl_md.c:808-812 forkAndExec
             // (the errno the child writes at childproc.c:426-442)
-            // PORT: deviation: an ENOMEM from glibc's posix_spawn is either its clone failing in
-            // the parent (Java: `posix_spawn failed`, ProcessImpl_md.c:774-775) or the child's
-            // exec (execve(2)); the two cannot be told apart, and the exec's form is kept. No
-            // record holds either text.
             // PORT: the failures of the default mechanism's spawn helper (ProcessImpl_md.c:397-412
             // and :786-799) cannot happen: Blaze starts no helper.
             SpawnFailure::Child(errnum) => exec_failed_message(errnum),
@@ -331,20 +351,26 @@ impl JavaProcessBuilder {
 /// The process's environment as Java reads it once (`ProcessEnvironment`'s static
 /// initializer), from the C library's `environ`: the name of an entry ends at its first `=`
 /// (which may be its first byte), an entry without `=` is skipped, each name and value is
-/// decoded with the platform charset (ISO-8859-1 for Bazel's server), and of two entries with
-/// the same name the first one is kept.
+/// kept as its bytes (Java's `String` view of them uses the platform charset, ISO-8859-1 for
+/// Bazel's server), and of two entries with the same name the first one's value is kept.
 // Java (JDK 25.0.2): java.base unix/native/libjava/ProcessEnvironment_md.c:55-80
 // ProcessEnvironment.environ; java.base unix ProcessEnvironment.java:68-81 (the static
 // initializer, back to front), :175-176 Variable.valueOf(byte[]), :208-209 Value.valueOf(byte[])
-fn process_environment() -> &'static IndexMap<String, String> {
-    static ENVIRONMENT: OnceLock<IndexMap<String, String>> = OnceLock::new();
+fn process_environment() -> &'static Environment {
+    static ENVIRONMENT: OnceLock<Environment> = OnceLock::new();
     ENVIRONMENT.get_or_init(|| {
         unsafe extern "C" {
             static environ: *const *const c_char;
         }
         let mut entries: Vec<Vec<u8>> = Vec::new();
-        // SAFETY: `environ` is the C library's NULL-terminated array of NUL-terminated strings;
-        // it is read once, and Blaze does not change its environment while it runs.
+        // SAFETY: `environ` is the C library's NULL-terminated array of NUL-terminated strings,
+        // read here once. Blaze changes the process environment only in blaze_client, in three
+        // places, each before a server runs: start_server_and_connect points `environ` at the
+        // server's block (platform.rs replace_environ_with_server_environment) before the
+        // in-process server starts; run_batch_mode sets and unsets entries (WithEnvVars, never
+        // undone) before the in-process batch server starts; and run_server_mode sets and
+        // unsets entries (WithEnvVars) in the client's own process right before it execs the
+        // server. No code changes it after a server has started.
         unsafe {
             let mut entry = environ;
             if !entry.is_null() {
@@ -354,17 +380,96 @@ fn process_environment() -> &'static IndexMap<String, String> {
                 }
             }
         }
-        let mut environment = IndexMap::new();
-        for entry in &entries {
-            let Some(end) = entry.iter().position(|&b| b == b'=') else {
-                continue;
-            };
-            let name = blaze_util::string_encoding::latin1_decode(&entry[..end]).into_owned();
-            let value = blaze_util::string_encoding::latin1_decode(&entry[end + 1..]).into_owned();
-            environment.entry(name).or_insert(value);
-        }
-        environment
+        environment_snapshot(&entries)
     })
+}
+
+/// `ProcessEnvironment`'s static map from the entries of `environ`, in their order: the entries
+/// without `=` are dropped (ProcessEnvironment_md.c), the map is presized for the number left
+/// plus 3, and they are put back to front, so of two entries with the same name the first one's
+/// value stays (in the place the later one took).
+// Java (JDK 25.0.2): java.base unix/native/libjava/ProcessEnvironment_md.c:55-80
+// ProcessEnvironment.environ; java.base unix ProcessEnvironment.java:68-77 (the static
+// initializer)
+fn environment_snapshot(entries: &[Vec<u8>]) -> Environment {
+    let split: Vec<(&[u8], &[u8])> = entries
+        .iter()
+        .filter_map(|entry| {
+            let end = entry.iter().position(|&b| b == b'=')?;
+            Some((&entry[..end], &entry[end + 1..]))
+        })
+        .collect();
+    let mut environment = JavaHashTable::with_initial_capacity(split.len() + 3);
+    for (name, value) in split.iter().rev() {
+        environment.put(EnvVariable(name.to_vec()), value.to_vec());
+    }
+    environment
+}
+
+/// `HashMap.clone()`: a new map presized for the size (`putMapEntries`), then the entries put in
+/// the original's iteration order.
+// Java (JDK 25.0.2): java.base/java/util/HashMap.java HashMap.clone, HashMap.putMapEntries;
+// java.base unix ProcessEnvironment.java:96-99 ProcessEnvironment.environment
+fn hash_map_clone(m: &Environment) -> Environment {
+    let mut copy = JavaHashTable::new();
+    copy.presize_for_put_all(m.len());
+    for (name, value) in m.iter() {
+        copy.put(name.clone(), value.clone());
+    }
+    copy
+}
+
+/// The table length of `environment()`'s copy of the process's environment, which `clear()`
+/// keeps (0 when the copy has no table: an empty process environment).
+fn cleared_copy_length() -> usize {
+    static LENGTH: OnceLock<usize> = OnceLock::new();
+    *LENGTH.get_or_init(|| hash_map_clone(process_environment()).capacity())
+}
+
+/// An empty map that grows as a `HashMap` emptied by `clear()` whose table has `length` slots:
+/// for a length above 0, `new HashMap<>(length)` allocates that length on its first put with the
+/// threshold the copy's own first put gave it (the same branch of `HashMap.resize`), and `clear`
+/// changes neither; for 0 (no table), `new HashMap<>()`.
+// Java (JDK 25.0.2): java.base/java/util/HashMap.java HashMap.clear, HashMap.resize
+fn cleared(length: usize) -> Environment {
+    if length == 0 {
+        JavaHashTable::new()
+    } else {
+        JavaHashTable::with_initial_capacity(length)
+    }
+}
+
+/// `ProcessEnvironment`'s map: `HashMap<Variable, Value>`, each as the platform bytes.
+type Environment = JavaHashTable<EnvVariable, Vec<u8>>;
+
+/// `ProcessEnvironment.Variable`: a name as its platform bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EnvVariable(Vec<u8>);
+
+impl JavaHashKey for EnvVariable {
+    // Java (JDK 25.0.2): java.base unix ProcessEnvironment.java:150-152 ExternalData.hashCode
+    // (Arrays.hashCode(byte[]): signed bytes)
+    fn java_hash_code(&self) -> i32 {
+        self.0.iter().fold(1i32, |h, &b| {
+            h.wrapping_mul(31).wrapping_add(b as i8 as i32)
+        })
+    }
+
+    // Java (JDK 25.0.2): java.base unix ProcessEnvironment.java:179-181 Variable.compareTo
+    // (Arrays.compare(byte[], byte[]): signed bytes, then the length)
+    fn compare_comparable(&self, other: &Self) -> Option<CmpOrdering> {
+        for (a, b) in self.0.iter().zip(other.0.iter()) {
+            let c = (*a as i8).cmp(&(*b as i8));
+            if c != CmpOrdering::Equal {
+                return Some(c);
+            }
+        }
+        Some(self.0.len().cmp(&other.0.len()))
+    }
+
+    fn java_class_name(&self) -> &str {
+        "java.lang.ProcessEnvironment$Variable"
+    }
 }
 
 /// Children are started in a new session (see [`set_start_children_in_new_session`]).
@@ -411,14 +516,24 @@ fn cannot_run_program(program: &str, directory: Option<&str>, detail: &str) -> S
     )
 }
 
-/// The error text in that message: the system's for `errnum`, `none` for 0, and `unknown` for a
-/// number the system does not know.
+/// The error text in that message: the system's for `errnum`, and `unknown` for a number the
+/// system does not know.
 // Java (JDK 25.0.2): java.base unix/native/libjava/ProcessImpl_md.c:342-351
 // throwIOExceptionImpl, jni_util_md.c:64 getErrorString (the XSI strerror_r, which libc's
 // strerror_r is on Linux)
 fn error_detail(errnum: i32) -> String {
+    // PORT: Java prints `none` for errno 0 (ProcessImpl_md.c:349-350). Its callers that pass 0
+    // are all the default mechanism's spawn helper or its fail pipe: the literal zeros at :412
+    // (by way of :789) and :796, and the sites that pass `errno` where no failed call need have
+    // set it after :694 cleared it: :775 after :585-588, and the short reads of the fail pipe
+    // at :803 and :815. Blaze starts the program with posix_spawn and has neither the helper
+    // nor its pipe (the deviation at ExecPlan). Each caller here passes the errno of a call
+    // that failed: os_errno (a failed call's raw errno), the two SpawnFailure::Child arms of
+    // JavaProcessBuilder::start_impl (posix_spawn's result, or ENAMETOOLONG or ENOENT), and the
+    // raw errno of std's failed spawn at blaze_runtime runtime.rs and blaze_remote
+    // google_credentials.rs.
     if errnum == 0 {
-        return "none".to_string();
+        unreachable!("errno 0 has no caller: the JDK's `none` comes only from its spawn helper");
     }
     let mut buf = [0 as c_char; 1024];
     // SAFETY: buf is valid for buf.len() bytes; the XSI strerror_r NUL-terminates it.
@@ -445,8 +560,9 @@ const SPAWN_HELPER_INTERNAL_ERROR_DETAIL: &str = "\nPossible reasons:\n  - Spawn
 /// parent: `<what>, error: <errno> (<detail>) ` and the default mechanism's internal detail.
 // Java (JDK 25.0.2): java.base unix/native/libjava/ProcessImpl_md.c:374 throwInternalIOException,
 // :334 throwIOExceptionImpl (the format at :320)
-// PORT: the record holds errno 24 (the pipes) and errno 11 (the spawn); any other errno is
-// written in the same layout, which no record checks.
+// PORT: the records hold errno 24 (the pipes), errno 11 (the spawn; jdk-process-failure) and
+// errno 12 (the spawn; jdk-process-errno, sha256 fefd85fb…); any other errno is written in
+// the same layout, which no record checks.
 fn internal_error_message(what: &str, errnum: i32) -> String {
     format!(
         "{what}, error: {errnum} ({}) {SPAWN_HELPER_INTERNAL_ERROR_DETAIL}",
@@ -587,12 +703,23 @@ fn platform_bytes(s: &str) -> std::borrow::Cow<'_, [u8]> {
 }
 
 impl ExecPlan {
-    fn new(argv: &[String], env: &IndexMap<String, String>) -> ExecPlan {
+    fn new(argv: &[String], env: &Environment) -> ExecPlan {
         let argv_c: Vec<CString> = argv.iter().map(|a| cstring(&platform_bytes(a))).collect();
-        // PORT: the JDK builds envp from a HashMap (unspecified order); we keep insertion order.
+        // The block in the map's iteration order, `name=value` each.
+        // PORT: exact for a given process environment (its size sets the copy's table length,
+        // see `cleared_copy_length`). Whether Blaze's process holds the environment Bazel's
+        // server JVM holds (the client starts the server, blaze.cc) is outside this module.
+        // Java (JDK 25.0.2): java.base unix ProcessEnvironment.java:271-293
+        // StringEnvironment.toEnvironmentBlock
         let envp_c: Vec<CString> = env
             .iter()
-            .map(|(k, v)| cstring(&platform_bytes(&format!("{k}={v}"))))
+            .map(|(k, v)| {
+                let mut entry = Vec::with_capacity(k.0.len() + 1 + v.len());
+                entry.extend_from_slice(&k.0);
+                entry.push(b'=');
+                entry.extend_from_slice(v);
+                cstring(&entry)
+            })
             .collect();
         let file = platform_bytes(&argv[0]);
         let file: &[u8] = &file;
@@ -1017,6 +1144,108 @@ impl Drop for JavaProcess {
 }
 
 #[cfg(test)]
+mod environment_tests {
+    use super::{EnvVariable, cleared, environment_snapshot, hash_map_clone};
+
+    fn names(n: usize) -> Vec<Vec<u8>> {
+        (0..n)
+            .map(|i| format!("VAR_{i}=v{i}").into_bytes())
+            .collect()
+    }
+
+    /// `cleared` stands for a copy emptied by `clear()`. Removing every key empties a
+    /// `HashMap` the way `clear` does as far as its table goes (neither shrinks it nor changes its
+    /// threshold), so a copy with every key removed must grow, and iterate, as `cleared` of its
+    /// length does. Not oracle-checked (HashMap.java's own rules on both sides).
+    #[test]
+    fn blaze_only_cleared_copy_and_presized_table_agree() {
+        for size in [0usize, 1, 12, 13, 47, 100] {
+            let snapshot = environment_snapshot(&names(size));
+            let mut emptied = hash_map_clone(&snapshot);
+            let length = emptied.capacity();
+            for i in 0..size {
+                assert!(emptied.remove(&EnvVariable(format!("VAR_{i}").into_bytes())));
+            }
+            let mut fresh = cleared(length);
+            for k in 0..(3 * length.max(16)) {
+                let key = format!("PUT_{k}").into_bytes();
+                emptied.put(EnvVariable(key.clone()), Vec::new());
+                fresh.put(EnvVariable(key), Vec::new());
+                assert_eq!(emptied.capacity(), fresh.capacity(), "size {size}, put {k}");
+            }
+            let a: Vec<&Vec<u8>> = emptied.iter().map(|(k, _)| &k.0).collect();
+            let b: Vec<&Vec<u8>> = fresh.iter().map(|(k, _)| &k.0).collect();
+            assert_eq!(a, b, "size {size}");
+        }
+    }
+
+    /// Two entries with one name: the first one's value stays; an entry without `=` is dropped.
+    /// Not oracle-checked (ProcessEnvironment.java:68-77).
+    #[test]
+    fn blaze_only_snapshot_keeps_the_first_value_of_a_name() {
+        let entries = vec![b"A=1".to_vec(), b"NOEQUALS".to_vec(), b"A=2".to_vec()];
+        let snapshot = environment_snapshot(&entries);
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(
+            snapshot.get(&EnvVariable(b"A".to_vec())),
+            Some(&b"1".to_vec())
+        );
+    }
+
+    /// The order of the oracle's action block: the server held 6 entries, the action's 22 were
+    /// put in name order into the emptied copy, and the block came out in this order. Names,
+    /// count and order from the oracle record
+    /// ~/.cache/blaze/work/debugger-fix/probe/envorder-record.txt (sha256 49e7597f…, made by
+    /// scripts/envorder-probe); the values here are placeholders.
+    #[test]
+    fn blaze_only_block_order_of_the_oracle_record() {
+        let server: Vec<Vec<u8>> = SERVER_NAMES
+            .iter()
+            .map(|n| format!("{n}=x").into_bytes())
+            .collect();
+        let snapshot = environment_snapshot(&server);
+        let mut environment = cleared(hash_map_clone(&snapshot).capacity());
+        let mut put_order: Vec<&str> = ACTION_BLOCK.to_vec();
+        put_order.sort();
+        for name in put_order {
+            environment.put(EnvVariable(name.as_bytes().to_vec()), b"x".to_vec());
+        }
+        let block: Vec<String> = environment
+            .iter()
+            .map(|(k, _)| String::from_utf8(k.0.clone()).unwrap())
+            .collect();
+        assert_eq!(block, ACTION_BLOCK);
+    }
+
+    /// The server block's names in the record (envorder-record.txt).
+    const SERVER_NAMES: [&str; 6] = [
+        "EO_SERVER_ONE",
+        "EO_SERVER_TWO",
+        "HOME",
+        "LANG",
+        "LC_ALL",
+        "PATH",
+    ];
+
+    /// The action block's names in block order in the record (envorder-record.txt).
+    const ACTION_BLOCK: [&str; 22] = [
+        "HOTEL", "LIMA", "DELTA", "ROMEO", "MIKE", "JULIET", "ECHO", "INDIA", "TMPDIR", "CHARLIE",
+        "GOLF", "QUEBEC", "NOVEMBER", "PAPA", "ALPHA", "FOXTROT", "KILO", "BRAVO", "PATH", "OSCAR",
+        "TANGO", "SIERRA",
+    ];
+
+    /// `Arrays.hashCode(byte[])` over signed bytes. Not oracle-checked: values worked out from
+    /// the definition (31 * h + b, starting at 1).
+    #[test]
+    fn blaze_only_variable_hash_code_uses_signed_bytes() {
+        use blaze_util::java_hash_map::JavaHashKey;
+        assert_eq!(EnvVariable(Vec::new()).java_hash_code(), 1);
+        assert_eq!(EnvVariable(b"A".to_vec()).java_hash_code(), 31 + 65);
+        assert_eq!(EnvVariable(vec![0xe9]).java_hash_code(), 31 - 23);
+    }
+}
+
+#[cfg(test)]
 mod exec_failed_tests {
     use super::{
         error_detail, exec_failed_message, exec_failed_start_message, internal_error_message,
@@ -1086,12 +1315,6 @@ mod exec_failed_tests {
             exec_failed_start_message("thisisnotreal", None, libc::ENOENT),
             "Cannot run program \"thisisnotreal\": Exec failed, error: 2 (No such file or directory) "
         );
-    }
-
-    /// Not oracle-checked: errno 0 (ProcessImpl_md.c:349-350).
-    #[test]
-    fn error_detail_of_zero_is_none() {
-        assert_eq!(error_detail(0), "none");
     }
 
     /// Not oracle-checked: a number the C library does not know (ProcessImpl_md.c:344-347,

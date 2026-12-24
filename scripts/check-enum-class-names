@@ -13,7 +13,10 @@ is not an enum, that class, flagged in the output), and builds the binary name f
 package and the classes that enclose the declaration (nested classes joined with `$`).
 
 Default (check): compares that name with the declaration's `#[java_class = "..."]` line; prints
-one line per declaration (ok or MISMATCH or MISSING) and exits 1 if any is not ok.
+one line per declaration (ok or MISMATCH or MISSING or CLASS) and exits 1 if any is not ok. A
+declaration that ports a Java class rather than an enum is ok only when CLASS_REASONS below says
+why its name is harmless; otherwise it is CLASS (not ok). The last line counts the Java enums and
+the classes, with each class's reason.
 `suggest`: prints the computed name of each declaration (for writing the lines).
 `--tree DIR`: read the two crates under DIR (a copy of the repository layout) instead of the
 repository.
@@ -26,6 +29,18 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 PIN = Path.home() / ".cache/blaze/src/bazel-9.3.2"
 CRATES = ["crates/blaze_options", "crates/blaze_optdefs"]
+
+# Option enums that port a Java class (not an enum), by binary name, with why the name written
+# on them is never printed. The name of a type in this table can only be printed through
+# EnumConverter's reverse_for_starlark (crates/blaze_options/src/converters.rs:1258,
+# EnumConverter.java:76) or by code that names the type itself; each entry says why neither
+# happens for it.
+CLASS_REASONS = {
+    # --default_visibility uses DefaultVisibilityConverter, not EnumConverter
+    # (crates/blaze_optdefs/src/command/package_options.rs:59, :221; PackageOptions.java:42).
+    "com.google.devtools.build.lib.packages.RuleVisibility":
+        "its name is never printed: DefaultVisibilityConverter",
+}
 
 DECL = re.compile(r"(^|[^\w])option_enum!\s*\{")
 ENUM = re.compile(r"^\s*(pub(\([^)]*\))?\s+)?enum\s+(\w+)")
@@ -172,6 +187,12 @@ def resolve(name, marker, header):
         # names the class, which stands for enumType.
         found = [d for d in decls if d[1] == "class" and d[2] == simple]
         note = " (a class, not an enum)"
+        if found:
+            # The output names the class's kind: `abstract class` when its declaration says so.
+            java_lines = java.read_text().splitlines()
+            head = java_lines[found[0][0] - 1] if found[0][0] <= len(java_lines) else ""
+            if re.search(r"\babstract\s+class\b", head):
+                note = " (an abstract class, not an enum)"
     if not found:
         return None, f"no enum {simple} in {java.relative_to(PIN)}"
     if want_line is None:
@@ -206,6 +227,8 @@ def main(argv):
             return 2
     bad = 0
     count = 0
+    enums = 0
+    classes = {}  # kind -> [(simple name, reason)]
     for path, line, name, java_class, marker, header in declarations(tree):
         count += 1
         binary, where = resolve(name, marker, header)
@@ -221,9 +244,23 @@ def main(argv):
         elif java_class != binary:
             print(f"MISMATCH\t{loc}\twritten {java_class}\tfrom Java {binary}\t{where}")
             bad += 1
+        elif "not an enum)" in where and binary not in CLASS_REASONS:
+            print(f"CLASS\t{loc}\t{binary}\t{where}\tno entry in CLASS_REASONS")
+            bad += 1
         else:
             print(f"ok\t{loc}\t{binary}\t{where}")
-    print(f"# {count} declarations, {bad} not ok")
+        if binary is not None and "not an enum)" in where:
+            kind = "abstract class" if "an abstract class" in where else "class"
+            reason = CLASS_REASONS.get(binary, "no reason given")
+            classes.setdefault(kind, []).append((name, reason))
+        elif binary is not None:
+            enums += 1
+    parts = [f"{enums} Java enum{'' if enums == 1 else 's'}"]
+    for kind, members in classes.items():
+        plural = kind + ("" if len(members) == 1 else "es")
+        listed = "; ".join(f"{n}; {r}" for n, r in members)
+        parts.append(f"{len(members)} {plural} ({listed})")
+    print(f"# {count} declarations: {', '.join(parts)}, {bad} not ok")
     return 1 if bad else 0
 
 
