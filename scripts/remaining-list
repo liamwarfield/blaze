@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""remaining-list: assemble docs/missing-features.md from the owners' REMAINING.md files.
+
+Usage:
+  scripts/remaining-list help            print this text
+  scripts/remaining-list check           print the per-owner counts, write nothing
+  scripts/remaining-list write <commit>  write docs/missing-features.md; <commit> is the tree's
+                                         HEAD the lists were made against (named in the header)
+
+Each owner keeps its list at ~/.cache/blaze/work/<thread>/REMAINING.md in root's format: one
+table whose header has the columns "Kind" and "Size" (kinds MISSING, LOG, TEST, DEDUP, TEXT,
+DEVIATION, STEP; sizes S, M, L), then a "Seen elsewhere" section. This tool copies each file
+whole under a heading of its owner and counts the rows of the first such table. It does not
+judge the rows. An owner whose file is absent is listed as "not in yet".
+
+The output is written to a temporary file and renamed, and only if it is not empty.
+"""
+
+import hashlib
+import os
+import subprocess
+import sys
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WORK = os.path.expanduser("~/.cache/blaze/work")
+OUT = os.path.join(REPO, "docs", "missing-features.md")
+
+# (owner, crates, path under ~/.cache/blaze/work)
+OWNERS = [
+    ("server-5", "blaze, blaze_client, blaze_server, blaze_runtime, blaze_packages, "
+     "blaze_repo_rules, blaze_repo_fetch (except downloader/), blaze_bzlmod, blaze_bzlmod_model",
+     "server-5/REMAINING.md"),
+    ("config", "blaze_build_config, blaze_sky_loading, blaze_config",
+     "config-cluster/REMAINING.md"),
+    ("Analysis 2 (ea-8)", "blaze_analysis, blaze_sky_analysis, blaze_sky_top",
+     "ea-8/REMAINING.md"),
+    ("exec-6", "blaze_exec, blaze_sky_exec, blaze_buildtool, blaze_buildtool_testing",
+     "exec-6/REMAINING.md"),
+    ("remote-9", "blaze_remote, blaze_bes, blaze_network, blaze_repo_fetch downloader/",
+     "remote-9/REMAINING.md"),
+    ("query-6", "blaze_query, blaze_query_engine, blaze_query_testing, blaze_cquery, "
+     "blaze_starlarkdocextract", "query-6/REMAINING.md"),
+    ("sweep (sweep-2)", "blaze_util (except concurrent), blaze_vfs, blaze_bep, blaze_events, "
+     "blaze_options, blaze_optdefs, blaze_protos", "sweep-2/remaining/REMAINING.md"),
+    ("patch owner (debugger-fix)", "blaze_starlark, blaze_starlarkdebug, blaze_actions, "
+     "blaze_cc_features, starlark_conformance, blaze_shell, the starlark-rust patches",
+     "debugger-fix/REMAINING.md"),
+    ("I3", "blaze_skyframe, blaze_util concurrent", "i3/REMAINING.md"),
+    ("test-port (repo-tests-1)", "blaze_rules includescanning (by grant), the test survey",
+     "repo-tests-1/REMAINING.md"),
+]
+
+KINDS = ["MISSING", "LOG", "TEST", "DEDUP", "TEXT", "DEVIATION", "STEP"]
+SIZES = ["S", "M", "L"]
+
+
+def cells(line):
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
+def count_rows(text):
+    """Counts of the first table whose header has Kind and Size, before 'Seen elsewhere'."""
+    kinds = dict.fromkeys(KINDS, 0)
+    sizes = dict.fromkeys(SIZES, 0)
+    other = 0
+    rows = 0
+    kind_col = size_col = None
+    in_table = False
+    for line in text.splitlines():
+        if line.startswith("## ") and "seen elsewhere" in line.lower():
+            break
+        if not line.startswith("|"):
+            if in_table:
+                break
+            continue
+        c = cells(line)
+        if kind_col is None:
+            if "Kind" in c and "Size" in c:
+                kind_col, size_col = c.index("Kind"), c.index("Size")
+                in_table = True
+            continue
+        if set("".join(c)) <= set("-: "):
+            continue
+        if len(c) <= max(kind_col, size_col):
+            other += 1
+            continue
+        rows += 1
+        kind = c[kind_col].split()[0].strip("*`,") if c[kind_col] else ""
+        size = c[size_col].split()[0].strip("*`,") if c[size_col] else ""
+        if kind in kinds:
+            kinds[kind] += 1
+        else:
+            other += 1
+        if size in sizes:
+            sizes[size] += 1
+    return rows, kinds, sizes, other
+
+
+def demote(text):
+    out = []
+    fenced = False
+    for line in text.splitlines():
+        if line.startswith("```"):
+            fenced = not fenced
+        if not fenced and line.startswith("#"):
+            line = "##" + line
+        out.append(line)
+    return "\n".join(out).rstrip() + "\n"
+
+
+def gather():
+    result = []
+    for owner, crates, rel in OWNERS:
+        path = os.path.join(WORK, rel)
+        if not os.path.isfile(path):
+            result.append((owner, crates, rel, None, None, None))
+            continue
+        data = open(path, "rb").read()
+        text = data.decode("utf-8")
+        if "/home/" in text:
+            sys.exit(f"remaining-list: {rel} holds an absolute home path; not copied")
+        result.append((owner, crates, rel, hashlib.sha256(data).hexdigest(), text,
+                       count_rows(text)))
+    return result
+
+
+def summary(result):
+    lines = ["| Owner | Rows | " + " | ".join(KINDS) + " | " + " | ".join(SIZES)
+             + " | File (sha256, first 12) |",
+             "|---|---|" + "---|" * (len(KINDS) + len(SIZES)) + "---|"]
+    total_rows = 0
+    total_k = dict.fromkeys(KINDS, 0)
+    total_s = dict.fromkeys(SIZES, 0)
+    for owner, _crates, rel, digest, _text, counts in result:
+        if digest is None:
+            lines.append(f"| {owner} | not in yet |" + " |" * (len(KINDS) + len(SIZES))
+                         + f" `{rel}` absent |")
+            continue
+        rows, kinds, sizes, _other = counts
+        total_rows += rows
+        for k in KINDS:
+            total_k[k] += kinds[k]
+        for s in SIZES:
+            total_s[s] += sizes[s]
+        lines.append(f"| {owner} | {rows} | " + " | ".join(str(kinds[k]) for k in KINDS)
+                     + " | " + " | ".join(str(sizes[s]) for s in SIZES)
+                     + f" | `{rel}` {digest[:12]} |")
+    lines.append(f"| **Sum of the lists that are in** | {total_rows} | "
+                 + " | ".join(str(total_k[k]) for k in KINDS) + " | "
+                 + " | ".join(str(total_s[s]) for s in SIZES) + " | |")
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] == "help":
+        print(__doc__.strip())
+        return
+    result = gather()
+    table = summary(result)
+    if sys.argv[1] == "check":
+        print(table, end="")
+        return
+    if sys.argv[1] != "write" or len(sys.argv) != 3:
+        sys.exit("remaining-list: see `scripts/remaining-list help`")
+    commit = sys.argv[2]
+    now = subprocess.run(["date"], capture_output=True, text=True, check=True).stdout.strip()
+    absent = [owner for owner, _c, _r, digest, _t, _n in result if digest is None]
+    parts = [
+        "# Missing features: what is still owed, by owner\n",
+        f"Assembled by `scripts/remaining-list` at {now}, from the owners' lists made against the "
+        f"tree at `{commit}` plus the steps landed since. It replaces the list of 2026-11-19.\n",
+        "What this is: every item an owner knows to be owed in its crates, in one format. "
+        "Kinds: MISSING (Java code with no port), LOG (a server-log call, an event subscription "
+        "or a profiler task not made), TEST (a Java test not ported or ignored for a gap), DEDUP "
+        "(one Java class ported more than once), TEXT (a message without a record of the oracle), "
+        "DEVIATION (a recorded difference or a stale note), STEP (a change that is written and "
+        "waits to run). Sizes are the owner's estimate: S a step of an hour or less, M several "
+        "steps, L a work package of its own.\n",
+        "What it is not: a measured total. The rows are what the owners found by scanning their "
+        "crates and by the reviews; a Java class nobody has compared is not here unless the "
+        "test-port thread's class list below names it. What is left out on purpose is in "
+        "`docs/not-ported.md`. The marker count (`unported!(`, `unimplemented!(`, `todo!(` in "
+        "`crates/`) is 0.\n",
+        "## Counts\n",
+        table,
+    ]
+    if absent:
+        parts.append("Not in yet: " + ", ".join(absent) + ". Their rows are not in the sum.\n")
+    parts.append("A kind or size column counts the rows that use exactly that word; a row with "
+                 "another word (a range of sizes, two kinds) is in Rows only, so the columns "
+                 "need not add up to Rows.\n")
+    parts.append("Each section below is the owner's file, copied whole; its own counts may "
+                 "include rows this tool's first-table count does not (a second table, a list).\n")
+    for owner, crates, rel, digest, text, _counts in result:
+        parts.append(f"## {owner}\n")
+        parts.append(f"Crates: {crates}.\n")
+        if digest is None:
+            parts.append(f"Not in yet (`~/.cache/blaze/work/{rel}`).\n")
+            continue
+        parts.append(f"Source: `~/.cache/blaze/work/{rel}`, sha256 `{digest}`.\n")
+        parts.append(demote(text))
+    out = "\n".join(parts)
+    tmp = OUT + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(out)
+    if os.path.getsize(tmp) < 2000:
+        sys.exit("remaining-list: output too small, not renamed")
+    os.rename(tmp, OUT)
+    print(f"wrote {OUT} ({len(out.splitlines())} lines)")
+
+
+if __name__ == "__main__":
+    main()
