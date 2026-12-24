@@ -9073,3 +9073,71 @@ Each entry: date, decision, why, who decided.
   Disk: 95 GB free at 04:40; the fourteenth clean of `target/` brought it to 122 GB.
   B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
   alone.
+- 2026-12-24, 05:07. **Seven landings since 04:42, si1 red on its first run and its fix re-checked, records and reassignments.**
+  Landed since the 04:42 entry, each read from disk (sums and log), all uncommitted for checkpoint
+  62: row 37 (sweep owner: blaze_bep target_complete_event.rs bdbdaccd, the missing-metadata
+  panic carries its exception prefix; 3 passed), row 96 (server owner: MD5 directly in
+  blaze_repo_rules setup.rs c541411b, setup_test.rs 014b4979, Cargo.toml 73288eff, Cargo.lock
+  e1e7b29d; 20 passed), d3-r1 (patch owner: two DigestMap tests, digest_map.rs 56ab4fbc; 13
+  passed; the fingerprint-state assertion ran for the first time and held), the row 33 step
+  (sweep owner, comment-only: user_utils.rs 5803c4ca, java_class.rs 61125992, blaze_optdefs
+  options_utils.rs 67b07701; 1, 1, 5, 1, 15), r14 (config owner: `values_equal` of the
+  non-finalizer package pieces value, package_pieces.rs 4a42de46 and values_equal_test.rs
+  910570f0; held run red on its own assertion at the second try, step 25 passed), and rows 12
+  and 31 (server owner: the two lockfile writes on detached threads and their joins with the
+  interrupted-join SEVERE line, blaze_bzlmod lock_file.rs 14336e45; 4, 13, 8).
+  si1. The reviewed interrupted-sync step was red when first run (2835 passed, 1 failed; the
+  tree restored itself). A trace trial (three eprintln lines, nothing landed) showed the cause
+  in the test fixture: after a failed creation the fixture did not end the command, so the next
+  sync reused the command's token and skipped the diff handling. The fix is a separate diff on
+  top of si1's outputs (fix.diff a7276587, output 3e4556d7); si1.diff and its outputs keep
+  their sums. The same reviewer role re-checked it as a new task: PASS (report committed,
+  58f0f72c), with Java's ground for once-per-command (CommandEnvironment.java:857-861). The
+  re-run has root's word (go.sh aa718621). Its R-5, no counterpart in blaze_runtime of Java's
+  IllegalStateException on a second sync call, is a new row of the server owner.
+  Other held runs that did not show the planned picture, none run on: F-1 (b) showed three red
+  where two were planned; a trace trial showed the requester registered after a sibling dep had
+  started (the blocking batch registers slot by slot; Java registers in request order,
+  AbstractParallelEvaluator.java:762-771 and :172). F-1 (b) goes as recut with that test
+  ignored for the stated reason (recut2 01a5f8d1), and the registration order is a new S1 row
+  of I3 that comes before F-1 (a). The first d3 was red by a test defect (a literal panic's
+  payload read as String); d3-r1 reads both payload types. r14's first held run stopped on a
+  fixture assertion (the BUILD file is a target); the recut asserts the three names.
+  Records made and accepted (sums and line counts read, no home path): the thread-pool record
+  34b505e6 (fixed pool sizes, invokeAll's four outcomes, the zero-size message, factory names,
+  and a thread-per-task future cancelled before its body: Blaze already matches, so the
+  concurrent re-check's N-3 is closed as not confirmed); the user-name record a51696d2 and the
+  class-cast record 5af59f0f (all three message forms equal the blaze_util helper byte for
+  byte); the virtual-thread join record a642e8cb (interrupt pending or arriving: the exception
+  has no message; an ended thread: no throw, the interrupt stays). Tools installed in scripts/,
+  each read whole: java-exception-probe d971e18f, java-concurrent-record b01e16ff and fed49fd4,
+  server/thread-join-record 4a47d193. For one JDK line cite root fetched Boolean.java at 25.0.2
+  into ~/.cache/blaze/src/jdk-25.0.2-boolean/ (fe13c605); it stays outside the repository.
+  Rulings. (1) r32a (struct and exported-provider hash codes, twelve files in five crates) was
+  sent back with six changes, among them `Boolean.hashCode` as one port in blaze_util and no
+  worklist rows in comments; the final diff d1ddfb44 has the yes of all four owners, read by
+  root from their own files, and runs after the script sums and root's word. The older
+  `boolean_hash_code` in blaze_analysis is folded into the blaze_util one right after it.
+  (2) The execution owner's rows 51, 52, 48 part 1 (82 repeated markers to prose, code
+  byte-equal) and 49 (d) (`unreachable!` with a note naming every producer, each confirmed by
+  root's own grep) have root's word, in that order. (3) Row 98 (comment-only) and row 38 (the
+  Md5 variant and blaze_util's md-5 dependency go; narrow check over the enum's seven crates)
+  have root's word. (4) The sleep-interrupted DEDUP (one constant in blaze_util) is read by
+  root and by two of three owners; its doc gets the record's path back first. (5) The row 25
+  ports (newFixedThreadPool, invokeAll) are written by I3 and read by config, reversing root's
+  ruling of 04:33; two changes before config reads: other crates' call sites named by function,
+  and the rejection test asserts only what the record backs. (6) The server owner's row 99 (an
+  interrupt flag leaking into the next command) was withdrawn after it traced every hop.
+  (7) Six LOG rows move from the server owner (99 rows) to the patch owner (7 rows, all
+  waiting): its rows 24, 25, 29, 30, 32, 34; sites in files held for the user wait there.
+  Listed, not blocking: about 680 `ClassCastException` texts across the crates are Blaze-made
+  and have no record; each owner treats its own sites when it next touches them (the helper
+  with the record's form, or `unreachable!` where Java has no cast). The string hash helpers
+  run over UTF-16 units where Bazel's internal strings are Latin-1 bytes; a plan-note row of
+  the blaze_util owner. `Target::OutputFile` compares by value where Java compares by
+  identity; a row of the server owner.
+  Counts by `scripts/remaining-list check`: 380 rows on ten lists (101 MISSING, 40 LOG, 56
+  TEST, 46 DEDUP, 38 TEXT, 51 DEVIATION, 14 STEP), up from 324 because reviews and reads keep
+  adding rows faster than the small ones close. Free disk 113 GB after the fifteenth clean.
+  B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
+  alone.
