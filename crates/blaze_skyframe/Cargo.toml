@@ -17,6 +17,7 @@ blaze_shell = { path = "../blaze_shell" }
 blaze_util = { path = "../blaze_util" }
 indexmap.workspace = true
 parking_lot.workspace = true
+rayon.workspace = true
 
 [dev-dependencies]
 # The thread pool's worker-start failure hook for the engine's tests

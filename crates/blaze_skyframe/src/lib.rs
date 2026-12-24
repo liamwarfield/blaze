@@ -466,7 +466,12 @@ impl<K: Key> DynKey for K {
 
 #[repr(C)]
 struct ThinKeyHeader {
-    refcount: std::sync::atomic::AtomicUsize,
+    refcount: std::sync::atomic::AtomicU32,
+    /// The hash of the key ([`SkyKey`]'s `Hash`), computed once.
+    ///
+    /// PORT: performance; Java caches it per key class (`AbstractSkyKey.WithCachedHashCode`,
+    /// `ActionLookupKey`'s key classes). With a 32-bit count it takes no space.
+    hash: u32,
     vtable: &'static KeyVTable,
 }
 
@@ -516,7 +521,7 @@ impl Clone for SkyKey {
         let prev = unsafe { self.0.as_ref() }
             .refcount
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if prev > (isize::MAX as usize) {
+        if prev > i32::MAX as u32 {
             std::process::abort();
         }
         SkyKey(self.0)
@@ -539,6 +544,16 @@ impl Drop for SkyKey {
 }
 
 impl SkyKey {
+    /// The least alignment of the allocation a key points to.
+    pub(crate) const ALLOCATION_ALIGN: usize = std::mem::align_of::<ThinKeyHeader>();
+
+    #[cfg(test)]
+    pub(crate) fn holders(&self) -> u32 {
+        // SAFETY: the allocation lives while a holder does.
+        let count = unsafe { &self.0.as_ref().refcount };
+        count.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn new<K: Key>(key: K) -> Self {
         const {
             assert!(std::mem::offset_of!(ThinKeyInner<K>, header) == 0);
@@ -549,9 +564,15 @@ impl SkyKey {
                 as_dyn: thin_key_as_dyn::<K>,
             }
         };
+        let mut hasher = <blaze_util::FastFixedState as std::hash::BuildHasher>::build_hasher(
+            &blaze_util::FastFixedState::default(),
+        );
+        key.dyn_hash(&mut hasher);
+        let hash = hasher.finish();
         let boxed = Box::new(ThinKeyInner {
             header: ThinKeyHeader {
-                refcount: std::sync::atomic::AtomicUsize::new(1),
+                refcount: std::sync::atomic::AtomicU32::new(1),
+                hash: (hash ^ (hash >> 32)) as u32,
                 vtable,
             },
             key,
@@ -559,6 +580,12 @@ impl SkyKey {
         let raw = Box::into_raw(boxed) as *mut ThinKeyHeader;
         // SAFETY: `Box::into_raw` is non-null.
         SkyKey(unsafe { std::ptr::NonNull::new_unchecked(raw) })
+    }
+
+    #[inline]
+    fn cached_hash(&self) -> u32 {
+        // SAFETY: `self.0` points to a live `ThinKeyInner<K>` while `self` is borrowed.
+        unsafe { self.0.as_ref() }.hash
     }
 
     #[inline]
@@ -609,13 +636,14 @@ impl SkyKey {
 
 impl PartialEq for SkyKey {
     fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0 || self.as_dyn().dyn_eq(other.as_dyn())
+        self.0 == other.0
+            || self.cached_hash() == other.cached_hash() && self.as_dyn().dyn_eq(other.as_dyn())
     }
 }
 impl Eq for SkyKey {}
 impl Hash for SkyKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.as_dyn().dyn_hash(state)
+        state.write_u32(self.cached_hash())
     }
 }
 impl fmt::Debug for SkyKey {

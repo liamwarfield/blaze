@@ -263,8 +263,8 @@ impl ReverseDepsUtility {
         }
         let set: IndexSet<SkyKey> = reverse_deps.iter().cloned().collect();
         if set.len() != reverse_deps.len() {
-            let mut seen: HashSet<&SkyKey> = HashSet::new();
-            let mut duplicates: HashSet<&SkyKey> = HashSet::new();
+            let mut seen: blaze_util::FastHashSet<&SkyKey> = Default::default();
+            let mut duplicates: blaze_util::FastHashSet<&SkyKey> = Default::default();
             for key in reverse_deps {
                 // PORT: as in Java, this collects every first occurrence (`seen.add` returns
                 // true), not the duplicates; the set is a Java HashSet, whose order this
@@ -545,7 +545,7 @@ impl ReverseDepsUtility {
             return;
         }
         // We're about to crash. Try to print an informative error message.
-        let mut seen: HashSet<&SkyKey> = HashSet::new();
+        let mut seen: blaze_util::FastHashSet<&SkyKey> = Default::default();
         let mut duplicates: Vec<&SkyKey> = Vec::new();
         for key in reverse_deps_as_list {
             if !seen.insert(key) {

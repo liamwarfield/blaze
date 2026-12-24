@@ -13,11 +13,11 @@ use blaze_events::{Event, EventHandler, EventKind, ExtendedEventHandler, Postabl
 use blaze_util::concurrent::fork_join_pool::managed_block;
 use blaze_util::concurrent::listenable_future::ListenableFuture;
 use blaze_util::concurrent::quiescing_executor::QuiescingExecutor;
+use blaze_util::{FastHashMap as HashMap, FastHashSet as HashSet};
 use blaze_util::{check_argument, check_state};
 use indexmap::IndexSet;
 use parking_lot::Mutex;
 use std::any::{Any, TypeId};
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -215,7 +215,7 @@ impl<'a> Environment<'a> {
             node,
             st: EnvState {
                 deps: GroupedDeps::new(),
-                requested: Arc::new(Mutex::new(HashMap::new())),
+                requested: Arc::new(Mutex::new(HashMap::default())),
                 pending: vec![],
                 pending_group_sizes: vec![],
                 old_deps,
@@ -798,7 +798,7 @@ impl<'a> Environment<'a> {
         dep_keys: &[SkyKey],
     ) -> Result<SkyframeLookupResult, Interrupted> {
         self.check_external_interrupt()?;
-        let mut in_request: HashSet<SkyKey> = HashSet::new();
+        let mut in_request: HashSet<SkyKey> = HashSet::default();
         let mut missing_keys: Vec<SkyKey> = vec![];
         {
             let requested = self.st.requested.lock();
@@ -819,7 +819,7 @@ impl<'a> Environment<'a> {
                 requested.insert(k.clone(), e);
             }
         }
-        let mut processed: HashSet<&SkyKey> = HashSet::new();
+        let mut processed: HashSet<&SkyKey> = HashSet::default();
         for k in dep_keys {
             if !processed.insert(k) {
                 continue;
@@ -867,7 +867,7 @@ impl<'a> Environment<'a> {
             return self.get_values_and_exceptions(dep_keys);
         }
         self.check_external_interrupt()?;
-        let mut in_request: HashSet<SkyKey> = HashSet::new();
+        let mut in_request: HashSet<SkyKey> = HashSet::default();
         let mut missing_keys: Vec<SkyKey> = vec![];
         {
             let requested = self.st.requested.lock();
@@ -888,7 +888,7 @@ impl<'a> Environment<'a> {
                 requested.insert(k.clone(), e);
             }
         }
-        let mut processed: HashSet<&SkyKey> = HashSet::new();
+        let mut processed: HashSet<&SkyKey> = HashSet::default();
         for k in dep_keys {
             if !processed.insert(k) {
                 continue;

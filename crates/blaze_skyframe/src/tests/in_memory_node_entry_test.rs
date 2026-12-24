@@ -41,7 +41,7 @@ impl Key for TestKey {
 }
 
 // Java: InMemoryNodeEntryTest.key
-pub(super) fn key(name: &str) -> SkyKey {
+pub(crate) fn key(name: &str) -> SkyKey {
     SkyKey::new(TestKey(name.to_owned()))
 }
 

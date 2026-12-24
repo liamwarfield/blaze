@@ -1041,6 +1041,12 @@ impl InMemoryGraphImpl {
             .collect()
     }
 
+    /// The number of nodes.
+    // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:242 InMemoryGraphImpl.valuesSize
+    pub(crate) fn values_size(&self) -> usize {
+        self.shards.iter().map(|shard| shard.lock().len()).sum()
+    }
+
     /// Every node, with its key (Java: `getAllNodeEntries`, `parallelForEach`).
     ///
     /// PORT: a copy of the node map, so the caller may lock nodes and mutate the graph.
@@ -1063,26 +1069,26 @@ impl InMemoryGraphImpl {
         &self,
         function: crate::SkyFunctionName,
     ) -> Vec<(SkyKey, SkyValue)> {
-        let mut out = Vec::new();
-        for s in self.shards.iter() {
-            let matching: Vec<(SkyKey, Arc<Node>)> = {
-                let guard = s.lock();
-                guard
-                    .iter()
-                    .filter(|(k, _)| k.function_name() == function)
-                    .map(|(k, n)| (k.clone(), n.clone()))
-                    .collect()
-            };
-            for (k, n) in matching {
-                let state = n.state.lock();
-                if state.entry.is_done()
-                    && let Some(v) = state.entry.get_value()
-                {
-                    out.push((k, v));
-                }
-            }
-        }
-        out
+        use rayon::prelude::*;
+        self.shards
+            .par_iter()
+            .flat_map_iter(|s| {
+                let matching: Vec<(SkyKey, Arc<Node>)> = {
+                    let guard = s.lock();
+                    guard
+                        .iter()
+                        .filter(|(k, _)| k.function_name() == function)
+                        .map(|(k, n)| (k.clone(), n.clone()))
+                        .collect()
+                };
+                matching.into_iter().filter_map(|(k, n)| {
+                    let state = n.state.lock();
+                    let value = state.entry.is_done().then(|| state.entry.get_value());
+                    drop(state);
+                    Some((k, value??))
+                })
+            })
+            .collect()
     }
 
     /// Visits every committed done node that has a value.
@@ -1164,3 +1170,8 @@ impl InMemoryGraphImpl {
         }
     }
 }
+
+/// The allocation of a node (with the counts of its `Arc`) fits the allocator's 128-byte class: a
+/// large graph has millions.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Node>() <= 112);

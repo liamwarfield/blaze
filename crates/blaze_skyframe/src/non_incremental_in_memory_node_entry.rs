@@ -237,7 +237,7 @@ impl NonIncrementalInMemoryNodeEntry {
             .base
             .signal_dep(
                 num_temporary_direct_deps,
-                &NodeVersion::Version(Version::minimal()),
+                &NodeVersion::from(Version::minimal()),
                 &child_version,
                 child_for_debugging,
             );

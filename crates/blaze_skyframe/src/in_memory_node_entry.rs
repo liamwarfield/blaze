@@ -20,13 +20,14 @@ use std::fmt;
 /// PORT: Java's interface has two implementations in the engine,
 /// `IncrementalInMemoryNodeEntry` (keeps edges) and `NonIncrementalInMemoryNodeEntry`; which one
 /// a graph creates is fixed by `keepEdges`. A closed set of classes is a Rust enum
-/// (PORTING.md "Types"); an enum also keeps each entry inline in the graph's `Mutex` without a
-/// box, and its match is the same dispatch as Java's virtual call. Construct with
+/// (PORTING.md "Types"); an enum also keeps the entry of an ordinary graph inline in the graph's
+/// `Mutex` (the other one is boxed, so that the enum needs no tag of its own), and its match is
+/// the same dispatch as Java's virtual call. Construct with
 /// [`InMemoryNodeEntry::new`].
 // Java: com/google/devtools/build/skyframe/InMemoryNodeEntry.java:24 InMemoryNodeEntry
 pub(crate) enum InMemoryNodeEntry {
     Incremental(IncrementalInMemoryNodeEntry),
-    NonIncremental(NonIncrementalInMemoryNodeEntry),
+    NonIncremental(Box<NonIncrementalInMemoryNodeEntry>),
 }
 
 macro_rules! dispatch {
@@ -61,7 +62,7 @@ impl InMemoryNodeEntry {
         if keep_edges {
             InMemoryNodeEntry::Incremental(IncrementalInMemoryNodeEntry::new(key))
         } else {
-            InMemoryNodeEntry::NonIncremental(NonIncrementalInMemoryNodeEntry::new(key))
+            InMemoryNodeEntry::NonIncremental(Box::new(NonIncrementalInMemoryNodeEntry::new(key)))
         }
     }
 

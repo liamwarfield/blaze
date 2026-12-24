@@ -34,16 +34,21 @@ use std::collections::HashSet;
 #[derive(Clone, Default)]
 pub struct GroupedDeps {
     inner: GroupedDepsInner,
-    /// Java's class is `GroupedDeps.WithHashSet`.
-    with_hash_set: bool,
 }
 
-#[derive(Clone, Default)]
+/// The `bool` of each form: Java's class is `GroupedDeps.WithHashSet` (in each form, where it
+/// takes no room of its own).
+#[derive(Clone)]
 enum GroupedDepsInner {
-    #[default]
-    Empty,
-    Single(SkyKey),
-    Multi(Box<GroupedDepsMulti>),
+    Empty(bool),
+    Single(bool, SkyKey),
+    Multi(bool, Box<GroupedDepsMulti>),
+}
+
+impl Default for GroupedDepsInner {
+    fn default() -> Self {
+        GroupedDepsInner::Empty(false)
+    }
 }
 
 #[derive(Clone)]
@@ -86,7 +91,7 @@ fn check_unordered_equality_of_groups(group1: &[SkyKey], group2: &[SkyKey]) -> b
     // The order-sensitive comparison usually returns true. When it does, the set doesn't need to
     // be constructed.
     group1 == group2 || {
-        let set: HashSet<&SkyKey> = group1.iter().collect();
+        let set: blaze_util::FastHashSet<&SkyKey> = group1.iter().collect();
         group2.iter().all(|k| set.contains(k))
     }
 }
@@ -100,46 +105,43 @@ impl GroupedDeps {
     // Java: com/google/devtools/build/skyframe/GroupedDeps.java:531 GroupedDeps.WithHashSet
     pub fn with_hash_set() -> Self {
         GroupedDeps {
-            inner: GroupedDepsInner::Empty,
-            with_hash_set: true,
+            inner: GroupedDepsInner::Empty(true),
         }
     }
 
     /// `this instanceof GroupedDeps.WithHashSet`.
     pub fn is_with_hash_set(&self) -> bool {
-        self.with_hash_set
+        match &self.inner {
+            GroupedDepsInner::Empty(w)
+            | GroupedDepsInner::Single(w, _)
+            | GroupedDepsInner::Multi(w, _) => *w,
+        }
     }
 
     fn as_slice(&self) -> &[SkyKey] {
         match &self.inner {
-            GroupedDepsInner::Empty => &[],
-            GroupedDepsInner::Single(k) => std::slice::from_ref(k),
-            GroupedDepsInner::Multi(m) => m.elements.as_slice(),
+            GroupedDepsInner::Empty(_) => &[],
+            GroupedDepsInner::Single(_, k) => std::slice::from_ref(k),
+            GroupedDepsInner::Multi(_, m) => m.elements.as_slice(),
         }
     }
 
     fn ensure_multi(&mut self) -> &mut GroupedDepsMulti {
-        match &mut self.inner {
-            GroupedDepsInner::Empty => {
-                self.inner = GroupedDepsInner::Multi(Box::new(GroupedDepsMulti {
-                    elements: Vec::new(),
+        if !matches!(self.inner, GroupedDepsInner::Multi(..)) {
+            let (with_hash_set, elements) = match std::mem::take(&mut self.inner) {
+                GroupedDepsInner::Empty(w) => (w, Vec::new()),
+                GroupedDepsInner::Single(w, first) => (w, vec![first]),
+                GroupedDepsInner::Multi(..) => unreachable!(),
+            };
+            self.inner = GroupedDepsInner::Multi(
+                with_hash_set,
+                Box::new(GroupedDepsMulti {
+                    elements,
                     group_ends: None,
-                }));
-            }
-            GroupedDepsInner::Single(_) => {
-                let GroupedDepsInner::Single(first) =
-                    std::mem::replace(&mut self.inner, GroupedDepsInner::Empty)
-                else {
-                    unreachable!()
-                };
-                self.inner = GroupedDepsInner::Multi(Box::new(GroupedDepsMulti {
-                    elements: vec![first],
-                    group_ends: None,
-                }));
-            }
-            GroupedDepsInner::Multi(_) => {}
+                }),
+            );
         }
-        let GroupedDepsInner::Multi(m) = &mut self.inner else {
+        let GroupedDepsInner::Multi(_, m) = &mut self.inner else {
             unreachable!()
         };
         m
@@ -153,13 +155,17 @@ impl GroupedDeps {
     // Java: com/google/devtools/build/skyframe/GroupedDeps.java:348 GroupedDeps.compress
     pub fn compress(&mut self) {
         // Java's compressed form is not a `GroupedDeps`, nor a `WithHashSet`.
-        self.with_hash_set = false;
-        if let GroupedDepsInner::Multi(m) = &mut self.inner {
+        match &mut self.inner {
+            GroupedDepsInner::Empty(w)
+            | GroupedDepsInner::Single(w, _)
+            | GroupedDepsInner::Multi(w, _) => *w = false,
+        }
+        if let GroupedDepsInner::Multi(_, m) = &mut self.inner {
             match m.elements.len() {
-                0 => self.inner = GroupedDepsInner::Empty,
+                0 => self.inner = GroupedDepsInner::Empty(false),
                 1 => {
                     let only = m.elements.pop().expect("len == 1");
-                    self.inner = GroupedDepsInner::Single(only);
+                    self.inner = GroupedDepsInner::Single(false, only);
                 }
                 _ => {
                     m.elements.shrink_to_fit();
@@ -236,8 +242,8 @@ impl GroupedDeps {
 
     // Java: com/google/devtools/build/skyframe/GroupedDeps.java:121 GroupedDeps.appendSingleton
     pub fn append_singleton(&mut self, key: SkyKey) {
-        if matches!(self.inner, GroupedDepsInner::Empty) {
-            self.inner = GroupedDepsInner::Single(key);
+        if let GroupedDepsInner::Empty(with_hash_set) = self.inner {
+            self.inner = GroupedDepsInner::Single(with_hash_set, key);
             return;
         }
         let m = self.ensure_multi();
@@ -285,9 +291,9 @@ impl GroupedDeps {
     // Java: com/google/devtools/build/skyframe/GroupedDeps.java:226 GroupedDeps.getDepGroup
     pub fn get_dep_group(&self, i: usize) -> &[SkyKey] {
         match &self.inner {
-            GroupedDepsInner::Empty => &[][i..i + 1],
-            GroupedDepsInner::Single(k) => &std::slice::from_ref(k)[i..i + 1],
-            GroupedDepsInner::Multi(m) => match &m.group_ends {
+            GroupedDepsInner::Empty(_) => &[][i..i + 1],
+            GroupedDepsInner::Single(_, k) => &std::slice::from_ref(k)[i..i + 1],
+            GroupedDepsInner::Multi(_, m) => match &m.group_ends {
                 None => &m.elements[i..i + 1],
                 Some(ends) => {
                     let start = if i == 0 { 0 } else { ends[i - 1] as usize };
@@ -302,9 +308,9 @@ impl GroupedDeps {
     // Java: com/google/devtools/build/skyframe/GroupedDeps.java:238 GroupedDeps.numGroups
     pub fn num_groups(&self) -> usize {
         match &self.inner {
-            GroupedDepsInner::Empty => 0,
-            GroupedDepsInner::Single(_) => 1,
-            GroupedDepsInner::Multi(m) => match &m.group_ends {
+            GroupedDepsInner::Empty(_) => 0,
+            GroupedDepsInner::Single(..) => 1,
+            GroupedDepsInner::Multi(_, m) => match &m.group_ends {
                 None => m.elements.len(),
                 Some(ends) => ends.len(),
             },

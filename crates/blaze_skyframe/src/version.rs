@@ -152,17 +152,42 @@ impl fmt::Debug for IntVersion {
 /// its value last changed.
 ///
 /// PORT: Java's interface is implemented by every `Version` (both versions are the same) and by
-/// `NodeVersion.ChangePruned`; here the two cases are the two variants.
+/// `NodeVersion.ChangePruned`; here both cases are a pair (last changed, last evaluated). The
+/// pairs are interned and never freed, so a node holds one word: a graph has millions of nodes
+/// and one pair per evaluation that changed something, or change-pruned something (Java interns
+/// its `IntVersion`s for the same reason).
 // Java: com/google/devtools/build/skyframe/NodeVersion.java:22 NodeVersion
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub enum NodeVersion {
-    /// A single `Version`, both last changed and last evaluated.
-    Version(Version),
-    /// Basic implementation of `NodeVersion` for the case where `lastChanged` and
-    /// `lastEvaluated` are different versions. Boxed so the common single-version case pays 16B
-    /// instead of 40B per Skyframe node.
-    // Java: com/google/devtools/build/skyframe/NodeVersion.java:53 NodeVersion.ChangePruned
-    ChangePruned(Box<(Version, Version)>),
+// Java: com/google/devtools/build/skyframe/NodeVersion.java:53 NodeVersion.ChangePruned
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NodeVersion(&'static (Version, Version));
+
+/// The interned pair of the two versions.
+// PORT: no Java counterpart (performance).
+fn intern(last_changed: Version, last_evaluated: Version) -> &'static (Version, Version) {
+    type Pair = &'static (Version, Version);
+    thread_local! {
+        /// Nearly every node of an evaluation has the same pair.
+        static LAST: std::cell::Cell<Option<Pair>> = const { std::cell::Cell::new(None) };
+    }
+    static PAIRS: std::sync::LazyLock<parking_lot::Mutex<blaze_util::FastHashSet<Pair>>> =
+        std::sync::LazyLock::new(Default::default);
+    let pair = (last_changed, last_evaluated);
+    if let Some(last) = LAST.get()
+        && *last == pair
+    {
+        return last;
+    }
+    let mut pairs = PAIRS.lock();
+    let interned = match pairs.get(&pair) {
+        Some(known) => *known,
+        None => {
+            let new: Pair = Box::leak(Box::new(pair));
+            pairs.insert(new);
+            new
+        }
+    };
+    LAST.set(Some(interned));
+    interned
 }
 
 impl NodeVersion {
@@ -172,10 +197,7 @@ impl NodeVersion {
     /// already-stored value. In that case, the last changed version will remain the same.
     // Java: com/google/devtools/build/skyframe/NodeVersion.java:30 NodeVersion.lastChanged
     pub fn last_changed(&self) -> &Version {
-        match self {
-            NodeVersion::Version(v) => v.last_changed(),
-            NodeVersion::ChangePruned(pair) => &pair.0,
-        }
+        &self.0.0
     }
 
     /// Returns the last version a `NodeEntry` was evaluated at, even if it re-evaluated to the
@@ -186,39 +208,31 @@ impl NodeVersion {
     /// [`Version::at_most`] this version, even if `lastChanged` is lower.
     // Java: com/google/devtools/build/skyframe/NodeVersion.java:40 NodeVersion.lastEvaluated
     pub fn last_evaluated(&self) -> &Version {
-        match self {
-            NodeVersion::Version(v) => v.last_evaluated(),
-            NodeVersion::ChangePruned(pair) => &pair.1,
-        }
+        &self.0.1
     }
 
     // Java: com/google/devtools/build/skyframe/NodeVersion.java:42 NodeVersion.of
     pub fn of(last_changed: Version, last_evaluated: Version) -> NodeVersion {
-        if last_changed == last_evaluated {
-            return NodeVersion::Version(last_changed);
-        }
-        NodeVersion::ChangePruned(Box::new((last_changed, last_evaluated)))
+        NodeVersion(intern(last_changed, last_evaluated))
     }
 }
 
 impl From<Version> for NodeVersion {
     fn from(v: Version) -> Self {
-        NodeVersion::Version(v)
+        NodeVersion(intern(v.clone(), v))
     }
 }
 
 impl fmt::Debug for NodeVersion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            NodeVersion::Version(v) => fmt::Debug::fmt(v, f),
-            // Java: AutoValue toString.
-            NodeVersion::ChangePruned(pair) => {
-                let (last_changed, last_evaluated) = &**pair;
-                write!(
-                    f,
-                    "ChangePruned{{lastChanged={last_changed:?}, lastEvaluated={last_evaluated:?}}}"
-                )
-            }
+        let (last_changed, last_evaluated) = self.0;
+        if last_changed == last_evaluated {
+            return fmt::Debug::fmt(last_changed, f);
         }
+        // Java: AutoValue toString.
+        write!(
+            f,
+            "ChangePruned{{lastChanged={last_changed:?}, lastEvaluated={last_evaluated:?}}}"
+        )
     }
 }

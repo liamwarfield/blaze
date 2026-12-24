@@ -18,44 +18,100 @@ use std::fmt;
 /// Compact inline-0/1 reverse dependency storage.
 ///
 /// PORT: no Java counterpart as a type (performance, 43a077f9). Java's `reverseDeps` field is an
-/// `Object` that `ReverseDepsUtility` reads as nothing, a bare `SkyKey` or a list; this enum is
-/// that encoding with the cases named. The keys and their order are Java's.
-pub(crate) enum ReverseDeps {
-    Empty,
-    Single(SkyKey),
-    Many(Box<Vec<SkyKey>>),
-}
+/// `Object` that `ReverseDepsUtility` reads as nothing, a bare `SkyKey` or a list; this word is
+/// that encoding: null, a [`SkyKey`] as it is, or a `Box<Vec<SkyKey>>` with its lowest bit set.
+/// The keys and their order are Java's.
+pub(crate) struct ReverseDeps(*mut ());
+
+const _: () = assert!(
+    size_of::<ReverseDeps>() == size_of::<SkyKey>()
+        && align_of::<ReverseDeps>() == align_of::<SkyKey>()
+        && align_of::<Vec<SkyKey>>() > ReverseDeps::MANY
+        && SkyKey::ALLOCATION_ALIGN > ReverseDeps::MANY
+);
+
+// SAFETY: it owns a `SkyKey` or a boxed list of them, and both are `Send` and `Sync`.
+unsafe impl Send for ReverseDeps {}
+unsafe impl Sync for ReverseDeps {}
 
 impl ReverseDeps {
+    const MANY: usize = 1;
+    pub(crate) const EMPTY: ReverseDeps = ReverseDeps(std::ptr::null_mut());
+
+    fn single(key: SkyKey) -> ReverseDeps {
+        // SAFETY: both are one word (asserted above); a key's word is its aligned, non-null
+        // pointer, so it is neither `EMPTY` nor tagged.
+        ReverseDeps(unsafe { std::mem::transmute::<SkyKey, *mut ()>(key) })
+    }
+
+    fn many(v: Vec<SkyKey>) -> ReverseDeps {
+        ReverseDeps(
+            Box::into_raw(Box::new(v))
+                .cast::<()>()
+                .map_addr(|a| a | Self::MANY),
+        )
+    }
+
+    /// The boxed list, if that is the form.
+    fn list(&self) -> Option<*mut Vec<SkyKey>> {
+        (self.0.addr() & Self::MANY != 0).then(|| self.0.map_addr(|a| a & !Self::MANY).cast())
+    }
+
     pub(crate) fn as_slice(&self) -> &[SkyKey] {
-        match self {
-            ReverseDeps::Empty => &[],
-            ReverseDeps::Single(k) => std::slice::from_ref(k),
-            ReverseDeps::Many(v) => v.as_slice(),
+        if let Some(list) = self.list() {
+            // SAFETY: `many` made the pointer, and this value owns the box.
+            return unsafe { (*list).as_slice() };
         }
+        if self.0.is_null() {
+            return &[];
+        }
+        // SAFETY: neither empty nor tagged: the word is the `SkyKey` given to `single`.
+        std::slice::from_ref(unsafe { &*std::ptr::from_ref(&self.0).cast::<SkyKey>() })
+    }
+
+    /// The keys, out of the storage.
+    fn take(&mut self) -> Vec<SkyKey> {
+        let this = std::mem::ManuallyDrop::new(std::mem::replace(self, ReverseDeps::EMPTY));
+        if let Some(list) = this.list() {
+            // SAFETY: `many` made the pointer with `Box::into_raw`; `this` does not drop it.
+            return *unsafe { Box::from_raw(list) };
+        }
+        if this.0.is_null() {
+            return Vec::new();
+        }
+        // SAFETY: the inverse of `single`; `this` does not drop it.
+        vec![unsafe { std::mem::transmute::<*mut (), SkyKey>(this.0) }]
     }
 
     pub(crate) fn push(&mut self, key: SkyKey) {
-        match self {
-            ReverseDeps::Empty => *self = ReverseDeps::Single(key),
-            ReverseDeps::Single(_) => {
-                let ReverseDeps::Single(first) = std::mem::replace(self, ReverseDeps::Empty) else {
-                    unreachable!()
-                };
-                *self = ReverseDeps::Many(Box::new(vec![first, key]));
-            }
-            ReverseDeps::Many(v) => v.push(key),
+        if let Some(list) = self.list() {
+            // SAFETY: as in `as_slice`, and `self` is borrowed mutably.
+            unsafe { (*list).push(key) };
+        } else if self.0.is_null() {
+            *self = ReverseDeps::single(key);
+        } else {
+            let mut keys = self.take();
+            keys.push(key);
+            *self = ReverseDeps::many(keys);
         }
     }
 
     pub(crate) fn from_vec(mut v: Vec<SkyKey>) -> ReverseDeps {
         match v.len() {
-            0 => ReverseDeps::Empty,
-            1 => ReverseDeps::Single(v.pop().expect("len == 1")),
+            0 => ReverseDeps::EMPTY,
+            1 => ReverseDeps::single(v.pop().expect("len == 1")),
             _ => {
                 v.shrink_to_fit();
-                ReverseDeps::Many(Box::new(v))
+                ReverseDeps::many(v)
             }
+        }
+    }
+}
+
+impl Drop for ReverseDeps {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            drop(self.take());
         }
     }
 }
@@ -145,9 +201,9 @@ impl IncrementalInMemoryNodeEntry {
     pub(crate) fn new(key: SkyKey) -> IncrementalInMemoryNodeEntry {
         IncrementalInMemoryNodeEntry {
             base: AbstractInMemoryNodeEntryFields::new(key),
-            version: NodeVersion::Version(Version::minimal()),
+            version: NodeVersion::from(Version::minimal()),
             direct_deps: None,
-            reverse_deps: ReverseDeps::Empty,
+            reverse_deps: ReverseDeps::EMPTY,
             reverse_deps_data_to_consolidate: None,
         }
     }
@@ -247,7 +303,7 @@ impl IncrementalInMemoryNodeEntry {
         } else {
             // If this is a new value, or it has changed since the last build, set the version to
             // the current graph version.
-            self.version = NodeVersion::Version(graph_version);
+            self.version = NodeVersion::from(graph_version);
             self.base.value = Some(value);
         }
         self.set_state_finished_and_return_reverse_deps_to_signal()
@@ -694,5 +750,27 @@ impl fmt::Debug for IncrementalInMemoryNodeEntry {
             Nullable(self.direct_deps.as_ref()),
             ReverseDepsUtility::to_string(self)
         )
+    }
+}
+
+#[cfg(test)]
+mod reverse_deps_tests {
+    use super::ReverseDeps;
+    use crate::SkyKey;
+    use crate::tests::in_memory_node_entry_test::key;
+
+    #[test]
+    fn the_forms_hold_their_keys_in_order_and_drop_them_once() {
+        let keys: Vec<SkyKey> = ["a", "b", "c", "d"].map(key).into();
+        for n in 0..=keys.len() {
+            let mut pushed = ReverseDeps::EMPTY;
+            keys[..n].iter().for_each(|k| pushed.push(k.clone()));
+            let made = ReverseDeps::from_vec(keys[..n].to_vec());
+            assert_eq!(pushed.as_slice(), &keys[..n]);
+            assert_eq!(made.as_slice(), &keys[..n]);
+            assert!(keys[..n].iter().all(|k| k.holders() == 3));
+            drop((pushed, made));
+            assert!(keys.iter().all(|k| k.holders() == 1));
+        }
     }
 }

@@ -344,8 +344,8 @@ pub(crate) struct DirtyAndInflightTrackingProgressReceiver {
 /// PORT: a fixed number of locked shards (Java's `ConcurrentHashMap` locks per bin); every
 /// evaluated node goes through the in-flight set twice.
 pub(crate) struct ConcurrentSet {
-    shards: Vec<Mutex<HashSet<SkyKey>>>,
-    hasher: std::collections::hash_map::RandomState,
+    shards: Vec<Mutex<blaze_util::FastHashSet<SkyKey>>>,
+    hasher: blaze_util::FastBuildHasher,
     len: AtomicUsize,
 }
 
@@ -354,15 +354,13 @@ impl ConcurrentSet {
 
     pub(crate) fn new() -> Self {
         ConcurrentSet {
-            shards: (0..Self::SHARDS)
-                .map(|_| Mutex::new(HashSet::new()))
-                .collect(),
+            shards: (0..Self::SHARDS).map(|_| Mutex::default()).collect(),
             hasher: Default::default(),
             len: AtomicUsize::new(0),
         }
     }
 
-    fn shard(&self, key: &SkyKey) -> &Mutex<HashSet<SkyKey>> {
+    fn shard(&self, key: &SkyKey) -> &Mutex<blaze_util::FastHashSet<SkyKey>> {
         use std::hash::BuildHasher;
         &self.shards[(self.hasher.hash_one(key) as usize) % Self::SHARDS]
     }

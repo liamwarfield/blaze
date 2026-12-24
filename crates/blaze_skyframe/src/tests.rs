@@ -2445,7 +2445,7 @@ mod graph_test;
 mod graph_traversing_helper_test;
 mod grouped_deps_test;
 mod in_memory_graph_test;
-mod in_memory_node_entry_test;
+pub(crate) mod in_memory_node_entry_test;
 mod incremental_in_memory_node_entry_test;
 mod invalidation_progress_receiver;
 mod memoizing_evaluator_test;

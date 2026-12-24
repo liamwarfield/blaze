@@ -1276,6 +1276,7 @@ dependencies = [
  "blaze_util",
  "indexmap",
  "parking_lot",
+ "rayon",
 ]
 
 [[package]]

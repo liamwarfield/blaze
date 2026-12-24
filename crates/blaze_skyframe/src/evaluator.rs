@@ -856,9 +856,9 @@ struct IncrementalState {
 /// The memoizing evaluator: functions and the graph.
 // Java: com/google/devtools/build/skyframe/InMemoryMemoizingEvaluator.java:38 InMemoryMemoizingEvaluator
 pub struct Evaluator {
-    functions: HashMap<SkyFunctionName, Arc<dyn SkyFunction>>,
+    functions: FastHashMap<SkyFunctionName, Arc<dyn SkyFunction>>,
     /// The functions evaluated in the restartable mode ([`EvaluatorBuilder::restartable`]).
-    restartable: HashSet<SkyFunctionName>,
+    restartable: FastHashSet<SkyFunctionName>,
     pub(crate) graph: InMemoryGraphImpl,
     /// Whether to store edges in the graph. Can be false to save memory, in which case
     /// incremental builds are not possible, and all evaluations will be at `Version.constant`.
@@ -929,7 +929,7 @@ pub struct Evaluator {
 /// Builder for an [`Evaluator`].
 #[derive(Clone)]
 pub struct EvaluatorBuilder {
-    functions: HashMap<SkyFunctionName, Arc<dyn SkyFunction>>,
+    functions: FastHashMap<SkyFunctionName, Arc<dyn SkyFunction>>,
     injected: Vec<(SkyKey, SkyValue)>,
     client: Arc<dyn Any + Send + Sync>,
     keep_edges: bool,
@@ -937,7 +937,7 @@ pub struct EvaluatorBuilder {
     event_filter: Arc<dyn EventFilter>,
     graph_inconsistency_receiver: Arc<dyn GraphInconsistencyReceiver>,
     /// See [`EvaluatorBuilder::restartable`].
-    restartable: HashSet<SkyFunctionName>,
+    restartable: FastHashSet<SkyFunctionName>,
 }
 
 impl Default for EvaluatorBuilder {
@@ -949,14 +949,14 @@ impl Default for EvaluatorBuilder {
 impl EvaluatorBuilder {
     pub fn new() -> Self {
         EvaluatorBuilder {
-            functions: HashMap::new(),
+            functions: FastHashMap::default(),
             injected: vec![],
             client: Arc::new(()),
             keep_edges: true,
             progress_receiver: None,
             event_filter: Arc::new(<dyn EventFilter>::NO_STORAGE),
             graph_inconsistency_receiver: Arc::new(crate::graph_inconsistency_receiver::Throwing),
-            restartable: HashSet::new(),
+            restartable: FastHashSet::default(),
         }
     }
     /// Evaluates the keys of the function `name` as Java does: a request of a dep that is not
@@ -1247,7 +1247,7 @@ impl Evaluator {
         let evaluation_stats = self.evaluation_stats.aggregate_and_reset();
         crate::evaluation_stats::SkyframeGraphStatsEvent {
             // graph.valuesSize(): nodeMap.size()
-            graph_size: self.graph.get_all_node_entries().len() as i32,
+            graph_size: self.graph.values_size() as i32,
             evaluation_stats,
         }
     }
@@ -8513,7 +8513,7 @@ impl<'e> Run<'e> {
         let never_evaluated = self.never_evaluated(&root_values);
         let mut error: Arc<ErrorInfo> = leaf_failure.clone();
         let mut error_key = e.failed_value.clone();
-        let mut bubble_error_info: BubbleErrorInfo = HashMap::new();
+        let mut bubble_error_info: BubbleErrorInfo = BubbleErrorInfo::default();
         let mut first_iteration = true;
         loop {
             let error_node = self
