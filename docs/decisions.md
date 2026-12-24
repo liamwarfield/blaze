@@ -7851,3 +7851,56 @@ Each entry: date, decision, why, who decided.
   reason that no longer holds.
   Disk: cleans done 17:39 (93 to 128 GB) and 18:12 (88 to 128 GB).
   B-4 and pto are with the user, unanswered.
+- 2026-12-23, 18:57. **Checkpoint 59, landings since 18:14, rulings.**
+  Checkpoint 59: `671045fe` plus `a99b8abe`, pushed; binary
+  `~/.cache/blaze/work/root-runs/blaze-a99b8ab` (sha256 3c1fad45…); reuse-check ok. Three
+  read-only reviews of the range 678f764d..a99b8abe started at 18:57 (engine and execution, the
+  role of 58d; runtime, server, remote and repository; loading, analysis, query and options).
+  Landed and verified by root (tree sums and summed result lines), all in checkpoint 59 unless
+  said: query-6 D3b (aquery's parallel output handler; 331/0/14) and the cquery transitions
+  formatter (58/0/0); sweep java_random (`blaze_util::java_random::{Random, shuffle}`; 374/0/0)
+  and A7 (the regex tests' private generator onto it; 371/0/0); test-port rr2 step 2 (the
+  depth-first include scanner; 24/0/0); remote-9 4(a) (the combined cache's thread-per-task
+  executor; 166/0/0); the patch owner's b6' (EAGAIN start failure; 25/0/0); server-5 se-c
+  (BazelRepositoryModule.beforeCommand; 99/0/9; Bazel's server crashes with exit 37 on
+  `--repository_cache=<regular file>` and Blaze now does too); Analysis 2 ect and rwan (4/0/0);
+  I3 rr2 step 1 (ExecutorUtil's shutdown helpers, ForkJoinPool.shutdownNow; 885/0/17). After
+  the checkpoint's copy: query-6 lv1 (LabelVisitor step 1: the query graph behind one lock,
+  `TargetProvider: Send + Sync`; 423/0/0; one comment sentence in it is wrong and step 2
+  corrects it).
+  Commits: `2aec235b` (x5a-replace-probe, envorder-probe), `3874fae2` (`blaze_runtime` enters
+  scripts/test-tmpdir-crates.txt after server-5's trial: 556/0/43 with and without the
+  variable, 599 per-test lines identical), `b61dc8c7` (scripts/remote/gauth-probe, two
+  start-failure cases).
+  Records made: x5a-record 3ede5f21…, envorder-record 49e7597f… (both hold a home path: counts,
+  names, order and result strings only), java-random record-2 78ae2542…, java-concurrent record
+  9315013a…, process-wait record 4062b5b0…, gauth oracle record 012e996e…, n3-record c2196142…
+  (all four aquery runs on an unreadable or missing template end "build interrupted", exit 8;
+  a control run with a readable template is approved before anything is built on it).
+  Rulings. (a) blaze_remote's interruptions: all four arms of Utils.java:111-118 in
+  `get_from_future`; step (a) makes the carried interruption a `java.lang.InterruptedException`
+  with a null message (records 74dcfa7e…, 4062b5b0…); step (a2) is BazelOutputService.clean
+  (CleanCommand.java:220-224 catches ExecException only), with clean.rs lines after server-5's
+  yes; startBuild and finalizeBuild need the trait `ModuleOutputService` to carry the interrupt
+  (OutputService.java:151-153, :163-164), shape asked of exec-6, the step run by remote-9 after
+  exec-6's yes, hunks apart from B-4's; an io::Error of kind Interrupted from a system call
+  counts as an interruption today, to be told apart in step (b). (b) The credential helper's
+  start-failure texts come from blaze_shell's start error unchanged. (c) LabelVisitor: an
+  interrupt raised on a pool worker is lost in Java (LabelVisitor.java's runnable sets only its
+  own thread's flag; AbstractQueueVisitor.java:263-284, :573-591 read the caller's); step 2
+  follows that; what a pool does with a worker's leftover flag between tasks is observable and
+  gets a JDK record (I3's tool, two rows per pool). (d) The path resolver of the build event
+  stream is MISSING and becomes port work in four pieces (blaze_bep, blaze_remote, sky_top,
+  blaze_runtime); `ArtifactPathResolver` is ported whole, once, in blaze_actions first; no
+  stopgap trait elsewhere. (e) Patch 0109 (the JDK's character data for U+0100..U+FFFF in the
+  0033 helpers; generated tables, cross-checked by root against blaze_util's) approved to run
+  after x5a, with a held-back run; tests in patches.rs keep the `patch_NNNN_` names. A tool
+  that runs a program on the oracle's JDK comes to root with its sum before its first run,
+  generator or probe alike. (f) X5 (a)'s four loud `replace` rows stay under X3's option (A).
+  (g) The order on blaze_sky_top skyframe_executor.rs was se-c, then gpc, then rwst-b.
+  (h) A record tool with non-daemon threads gets RuntimeMaxSec.
+  Noted: third_party/starlark-rust/patches/blaze.diff carries the registry's absolute path in
+  its "Only in" lines (a home path in a committed file of the private repository); for the
+  user's list.
+  Disk: clean done 18:41 (84 to 122 GB); another queued 18:52.
+  B-4 and pto are with the user, unanswered.
