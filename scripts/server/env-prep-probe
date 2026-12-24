@@ -1,0 +1,110 @@
+#!/bin/bash
+# Usage: scripts/server/env-prep-probe run oracle
+#        scripts/server/env-prep-probe run blaze <blaze binary>
+#        scripts/server/env-prep-probe help
+#
+# Records the environment the `run` command's binary gets, on one side (Bazel 9.3.2 or a Blaze
+# binary), for the F4-2 expectations of the in-process server's environment (review 59, F4).
+# The workspace has one Starlark rule `pe` whose executable is a /bin/sh script that writes
+# /proc/$$/environ (its own environment block, as the process that started it handed it to
+# execve), a separator, and /proc/$PPID/environ.
+#   Case (a) `run //:pe` (default mode): on both sides the client execs the binary itself, so
+#     $$ is the client's process after execve (the block the client built from its environment
+#     and the request's clear and set lists) and $PPID is this tool's runner shell (not used).
+#   Case (b) `--batch run //:pe`: the server starts the binary as a child. Oracle side: $PPID
+#     is the batch server JVM, and its block is the one the client exec'd it with (blaze.cc:805).
+#     Blaze side: $PPID is the Blaze process (client and server in one process), and its
+#     /proc block is the environment that process was started with, not the server's current
+#     environment, so only the binary's own block is compared there.
+# Every client command runs under `env -i` with HOME=<probe dir>/home (an empty directory, not
+# the real home), PATH=/usr/bin:/bin, LANG=C.UTF-8, EO_SERVER_ONE=1, EO_SERVER_TWO=2,
+# BLAZE_SERVER_MODE=inprocess (Bazel ignores it; it keeps Blaze in its in-process mode), the
+# three Java option variables (_JAVA_OPTIONS, JDK_JAVA_OPTIONS, JAVA_TOOL_OPTIONS) and
+# LD_ASSUME_KERNEL= and LD_PRELOAD= (empty). Startup options: --max_idle_secs=60,
+# --output_user_root=~/.cache/blaze/work/server-5/probe-env/<side>/out; build options --jobs=4
+# and the shared repository cache; then `shutdown`. One systemd-run --user job (MemoryMax=12G,
+# MemorySwapMax=0). Refuses to run while a root-* user unit is active or while a server of that
+# output root runs.
+# Writes ~/.cache/blaze/work/server-5/probe-env/<side>-record.txt (exit codes, stderr, each
+# block one entry per line with its count) and prints its sha256. The record holds home
+# paths; it stays under ~/.cache/blaze/work/server-5/ and only names, counts and order are used.
+set -euo pipefail
+case "${1:-help}" in
+  help|-h|--help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  run) ;;
+  *) echo "env-prep-probe: unknown command $1; see help" >&2; exit 2 ;;
+esac
+side=${2:-}
+case "$side" in
+  oracle) bin=$HOME/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64 ;;
+  blaze) bin=${3:?"env-prep-probe: run blaze needs the Blaze binary"} ;;
+  *) echo "env-prep-probe: side must be oracle or blaze; see help" >&2; exit 2 ;;
+esac
+[ -x "$bin" ] || { echo "env-prep-probe: $bin is not executable" >&2; exit 2; }
+active=$(systemctl --user list-units --state=active --plain --no-legend 'root-*' | awk '{print $1}')
+if [ -n "$active" ]; then echo "root unit(s) active: $active; try again later" >&2; exit 2; fi
+dir=$HOME/.cache/blaze/work/server-5/probe-env
+sd=$dir/$side
+ws=$sd/ws
+mkdir -p "$ws" "$sd/out" "$dir/home"
+if pgrep -u "$(id -u)" -f -- "--output_user_root=$sd/out" > /dev/null; then
+  echo "a server of $sd/out is still running; shut it down first" >&2; exit 2
+fi
+: > "$ws/MODULE.bazel"
+: > "$ws/.bazelrc"
+cat > "$ws/defs.bzl" <<'EOF'
+def _impl(ctx):
+    exe = ctx.actions.declare_file(ctx.label.name + ".sh")
+    ctx.actions.write(
+        output = exe,
+        content = "#!/bin/sh\ncat /proc/$$/environ\nprintf '\\0==PARENT==\\0'\ncat /proc/$PPID/environ\n",
+        is_executable = True,
+    )
+    return [DefaultInfo(executable = exe)]
+
+pe = rule(implementation = _impl, executable = True)
+EOF
+cat > "$ws/BUILD" <<'EOF'
+load(":defs.bzl", "pe")
+
+pe(name = "pe")
+EOF
+for f in a.out a.err a.rc b.out b.err b.rc shutdown.log; do : > "$sd/$f"; done
+runner=$sd/runner.sh
+{
+  echo '#!/bin/bash'
+  echo '# Made by scripts/server/env-prep-probe.'
+  printf 'cd %q\n' "$ws"
+  printf 'e=(env -i %q PATH=/usr/bin:/bin LANG=C.UTF-8 EO_SERVER_ONE=1 EO_SERVER_TWO=2 BLAZE_SERVER_MODE=inprocess _JAVA_OPTIONS=-Dpe=1 JDK_JAVA_OPTIONS=-Dpe=2 JAVA_TOOL_OPTIONS=-Dpe=3 LD_ASSUME_KERNEL= LD_PRELOAD=)\n' "HOME=$dir/home"
+  printf 'b=%q\n' "$bin"
+  printf 's=(--max_idle_secs=60 %q)\n' "--output_user_root=$sd/out"
+  printf 'c=(--jobs=4 %q)\n' "--repository_cache=$HOME/.cache/blaze/repo-cache"
+  printf 'd=%q\n' "$sd"
+  echo '"${e[@]}" "$b" "${s[@]}" run "${c[@]}" //:pe > "$d/a.out" 2> "$d/a.err"; echo $? > "$d/a.rc"'
+  echo '"${e[@]}" "$b" --batch "${s[@]}" run "${c[@]}" //:pe > "$d/b.out" 2> "$d/b.err"; echo $? > "$d/b.rc"'
+  echo '"${e[@]}" "$b" "${s[@]}" shutdown > "$d/shutdown.log" 2>&1'
+} > "$runner"
+systemd-run --user --collect --wait -q -p MemoryMax=12G -p MemorySwapMax=0 \
+  --setenv=HOME="$HOME" --setenv=PATH="$PATH" --working-directory="$ws" \
+  bash "$runner"
+# The binary's own block, then the parent's, one entry per line.
+own() { if [ -f "$1" ]; then awk 'BEGIN{RS="\0"} /^==PARENT==$/{exit} {print}' "$1"; fi; }
+parent() { if [ -f "$1" ]; then awk 'BEGIN{RS="\0"} p{print} /^==PARENT==$/{p=1}' "$1"; fi; }
+record=$dir/$side-record.txt
+{
+  echo "== env-prep-probe, side $side, binary $(basename "$bin")"
+  for c in a b; do
+    echo "== case $c rc=$(cat "$sd/$c.rc" 2>/dev/null)"
+    echo "== case $c stderr"; cat "$sd/$c.err" 2>/dev/null
+    echo "== case $c binary environ ($(own "$sd/$c.out" | grep -c . || true) entries, in block order)"
+    own "$sd/$c.out"
+    echo "== case $c parent environ ($(parent "$sd/$c.out" | grep -c . || true) entries, in block order)"
+    parent "$sd/$c.out"
+  done
+  echo "== shutdown"; cat "$sd/shutdown.log" 2>/dev/null
+  echo "== BUILD"; cat "$ws/BUILD"
+  echo "== defs.bzl"; cat "$ws/defs.bzl"
+} > "$record.tmp"
+[ -s "$record.tmp" ] && mv "$record.tmp" "$record"
+grep '^== case . rc=\|entries' "$record"
+sha256sum "$record"

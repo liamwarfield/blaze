@@ -3,31 +3,33 @@
 #        scripts/n3-aquery-template-probe help
 #
 # Oracle side only. Records what Bazel 9.3.2's aquery prints when it dumps a template expansion
-# action whose template file cannot be read, with --include_file_write_contents (the action's
-# contents are computed, so the template is read): once for a template of mode 000, once for a
-# template that does not exist (the review item N3 of the patch owner (debugger-fix); F2's test
-# blaze_only_aquery_dump_of_unreadable_template_fails_with_its_io_exception).
+# action whose template file cannot be read (the review item N3 of the patch owner
+# (debugger-fix); F2's test blaze_only_aquery_dump_of_unreadable_template_fails_with_its_io_exception),
+# with a readable template as the control.
 # The package n3/ holds one Starlark rule whose action is ctx.actions.expand_template with the
-# substitution %K% -> v, and two targets: `unreadable` (template unreadable.txt, written as
-# "a %K% b" and then set to mode 000 for the commands) and `missing` (template missing.txt,
-# never written).
+# substitution %K% -> v, and three targets: `unreadable` (template unreadable.txt, written as
+# "a %K% b" and then set to mode 000 for the commands), `missing` (template missing.txt, never
+# written) and `readable` (template readable.txt, written as "a %K% b", mode 644).
 #
 # Workspace and output root, shared with the other probes of this owner, reused across runs:
-#   ~/.cache/blaze/work/debugger-fix/probe/ws   (this tool writes only the package n3/)
+#   ~/.cache/blaze/work/debugger-fix/probe/ws   (this tool writes the package n3/ and truncates
+#                                                the workspace's MODULE.bazel and .bazelrc)
 #   ~/.cache/blaze/work/debugger-fix/probe/out  (--output_user_root)
-# Commands, in one systemd-run --user job (MemoryMax=12G, MemorySwapMax=0):
-#   aquery --include_file_write_contents --output=jsonproto //n3:unreadable
-#   aquery --include_file_write_contents --output=text //n3:unreadable
-#   aquery --include_file_write_contents --output=jsonproto //n3:missing
-#   aquery --include_file_write_contents --output=text //n3:missing
+# Commands, in one systemd-run --user job (MemoryMax=12G, MemorySwapMax=0), each with
+# --verbose_failures:
+#   aquery --include_file_write_contents --output=jsonproto //n3:<t>   for t = unreadable,
+#   aquery --include_file_write_contents --output=text //n3:<t>          missing, readable
+#   aquery --output=jsonproto //n3:unreadable                            (without the flag)
 # then `shutdown`; afterwards unreadable.txt goes back to mode 600. Startup option
 # --max_idle_secs=60; --jobs=4 and the shared repository cache. Refuses to run while a root-*
 # user unit is active or while another server of this output root runs.
-# Writes ~/.cache/blaze/work/debugger-fix/probe/n3-record.txt (each command's exit code,
-# stderr and stdout, and the BUILD and .bzl texts) and prints its sha256.
+# Writes ~/.cache/blaze/work/debugger-fix/probe/n3-record.txt (each command's exit code, stderr
+# and stdout, the BUILD and .bzl texts, and from the server's java.log of this run the number
+# of lines naming InterruptedException with the first stack frame under each, as class and
+# method only) and prints its sha256.
 set -euo pipefail
 case "${1:-help}" in
-  help|-h|--help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  help|-h|--help) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   run) ;;
   *) echo "n3-aquery-template-probe: unknown command $1; see help" >&2; exit 2 ;;
 esac
@@ -70,12 +72,28 @@ tpl(
     name = "missing",
     template = "missing.txt",
 )
+
+tpl(
+    name = "readable",
+    template = "readable.txt",
+)
 EOF
 if [ -e "$pkg/unreadable.txt" ]; then chmod 600 "$pkg/unreadable.txt"; fi
 printf 'a %%K%% b\n' > "$pkg/unreadable.txt"
+printf 'a %%K%% b\n' > "$pkg/readable.txt"
+chmod 644 "$pkg/readable.txt"
 if [ -e "$pkg/missing.txt" ]; then echo "$pkg/missing.txt exists; it must not" >&2; exit 2; fi
-cases=(unreadable.jsonproto unreadable.text missing.jsonproto missing.text)
-for c in "${cases[@]}"; do for e in stdout stderr rc; do : > "$dir/n3.$c.$e"; done; done
+# case name, target, output, whether --include_file_write_contents is given
+cases=(
+  "unreadable.jsonproto unreadable jsonproto 1"
+  "unreadable.text unreadable text 1"
+  "missing.jsonproto missing jsonproto 1"
+  "missing.text missing text 1"
+  "readable.jsonproto readable jsonproto 1"
+  "readable.text readable text 1"
+  "unreadable.jsonproto.noflag unreadable jsonproto 0"
+)
+for c in "${cases[@]}"; do read -r name _ _ _ <<< "$c"; for e in stdout stderr rc; do : > "$dir/n3.$name.$e"; done; done
 : > "$dir/n3-shutdown.log"
 runner=$dir/n3-runner.sh
 {
@@ -84,15 +102,17 @@ runner=$dir/n3-runner.sh
   printf 'cd %q\n' "$ws"
   printf 'b=%q\n' "$oracle"
   printf 's=(--max_idle_secs=60 %q)\n' "--output_user_root=$dir/out"
-  printf 'c=(--jobs=4 %q --include_file_write_contents)\n' "--repository_cache=$HOME/.cache/blaze/repo-cache"
+  printf 'c=(--jobs=4 %q --verbose_failures)\n' "--repository_cache=$HOME/.cache/blaze/repo-cache"
   printf 'd=%q\n' "$dir"
-  for t in unreadable missing; do
-    for o in jsonproto text; do
-      echo "\"\$b\" \"\${s[@]}\" aquery \"\${c[@]}\" --output=$o //n3:$t > \"\$d/n3.$t.$o.stdout\" 2> \"\$d/n3.$t.$o.stderr\"; echo \$? > \"\$d/n3.$t.$o.rc\""
-    done
+  for c in "${cases[@]}"; do
+    read -r name t o flag <<< "$c"
+    extra=""
+    if [ "$flag" = 1 ]; then extra=" --include_file_write_contents"; fi
+    echo "\"\$b\" \"\${s[@]}\" aquery \"\${c[@]}\"$extra --output=$o //n3:$t > \"\$d/n3.$name.stdout\" 2> \"\$d/n3.$name.stderr\"; echo \$? > \"\$d/n3.$name.rc\""
   done
   echo '"$b" "${s[@]}" shutdown > "$d/n3-shutdown.log" 2>&1'
 } > "$runner"
+started=$(date +%s)
 chmod 000 "$pkg/unreadable.txt"
 set +e
 systemd-run --user --collect --wait -q -p MemoryMax=12G -p MemorySwapMax=0 \
@@ -100,18 +120,35 @@ systemd-run --user --collect --wait -q -p MemoryMax=12G -p MemorySwapMax=0 \
   bash "$runner"
 set -e
 chmod 600 "$pkg/unreadable.txt"
+# The server's java.log of this run: the newest java.log.* of the output base, if it was
+# written after this run started.
+base=$dir/out/$(printf '%s' "$ws" | md5sum | cut -c1-32)
+javalog=""
+for f in $(ls -t "$base"/java.log.* 2>/dev/null); do
+  if [ "$(stat -c %Y "$f")" -ge "$started" ]; then javalog=$f; fi
+  break
+done
 record=$dir/n3-record.txt
 {
   echo "== n3-aquery-template-probe, oracle $(basename "$oracle")"
   for c in "${cases[@]}"; do
-    echo "== $c rc=$(cat "$dir/n3.$c.rc")"
-    echo "== $c stderr"; cat "$dir/n3.$c.stderr"
-    echo "== $c stdout"; cat "$dir/n3.$c.stdout"
+    read -r name _ _ _ <<< "$c"
+    echo "== $name rc=$(cat "$dir/n3.$name.rc")"
+    echo "== $name stderr"; cat "$dir/n3.$name.stderr"
+    echo "== $name stdout"; cat "$dir/n3.$name.stdout"
   done
   echo "== n3/BUILD"; cat "$pkg/BUILD"
   echo "== n3/defs.bzl"; cat "$pkg/defs.bzl"
+  if [ -n "$javalog" ]; then
+    echo "== java.log of this run: $(grep -c 'InterruptedException' "$javalog" || true) lines naming InterruptedException"
+    # The first stack frame after each such line: class and method only.
+    awk '/InterruptedException/ {want = 1; next}
+         want && /^[[:space:]]*at / {sub(/^[[:space:]]*at /, ""); sub(/\(.*$/, ""); print "  first frame: " $0; want = 0}' "$javalog"
+  else
+    echo "== java.log of this run: not found"
+  fi
 } > "$record.tmp"
 [ -s "$record.tmp" ] && mv "$record.tmp" "$record"
-grep -n -i "error\|exception\|denied\|no such file\|== .* rc=" "$record" | head -40
+grep -n -i "error\|exception\|denied\|no such file\|== .* rc=\|first frame" "$record" | head -60
 echo "== shutdown: $(tr '\n' ' ' < "$dir/n3-shutdown.log")"
 sha256sum "$record"
