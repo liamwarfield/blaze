@@ -1,6 +1,7 @@
 // Sampling CPU profiler, loaded with LD_PRELOAD (there is no `perf` on the machine).
 // Build: gcc -O2 -shared -fPIC -o cpuprof.so cpuprof.c -lpthread
 // Use:   CPUPROF_OUT=<file> LD_PRELOAD=.../cpuprof.so blaze ...   then scripts/perf/symbolize.
+// CPUPROF_FROM / CPUPROF_TO (seconds after the start) keep only the samples of that part of the run.
 // SIGPROF at 250 Hz of process CPU time; the table is written every 3 seconds, so that a
 // process that ends with _exit still leaves a profile (at most 3 seconds short).
 #define _GNU_SOURCE
@@ -13,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 #define FRAMES 48
 #define SLOTS (1 << 18)
@@ -21,11 +23,17 @@ static Entry *table;
 static const char *out;
 static uintptr_t base;
 static volatile uint64_t total, dropped;
+static double from_s, to_s = 1e18;
+static struct timespec started;
 static __thread int inside;
 static int first_object(struct dl_phdr_info *i, size_t s, void *d) { (void)s; (void)d; base = i->dlpi_addr; return 1; }
 static void on_prof(int sig) {
     (void)sig;
     if (inside) return;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    double at = (double)(now.tv_sec - started.tv_sec) + (double)(now.tv_nsec - started.tv_nsec) / 1e9;
+    if (at < from_s || at > to_s) return;
     inside = 1;
     void *pc[FRAMES + 2];
     int n = backtrace(pc, FRAMES + 2) - 2;
@@ -75,6 +83,9 @@ __attribute__((constructor)) static void start(void) {
     out = getenv("CPUPROF_OUT");
     if (!out) return;
     unsetenv("LD_PRELOAD");
+    if (getenv("CPUPROF_FROM")) from_s = atof(getenv("CPUPROF_FROM"));
+    if (getenv("CPUPROF_TO")) to_s = atof(getenv("CPUPROF_TO"));
+    clock_gettime(CLOCK_MONOTONIC, &started);
     table = calloc(SLOTS, sizeof(Entry));
     dl_iterate_phdr(first_object, NULL);
     void *warm[4]; backtrace(warm, 4);

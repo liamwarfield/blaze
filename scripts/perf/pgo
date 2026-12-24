@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Profile-guided `dist` build of the blaze binary.
+#
+# usage: scripts/perf/pgo train DIR   build with counters (profile `release`), to DIR/blaze-train
+#        scripts/perf/pgo merge DIR   DIR/raw/*.profraw -> DIR/blaze.profdata
+#        scripts/perf/pgo build DIR   `dist` build that uses DIR/blaze.profdata, to DIR/blaze
+#        scripts/perf/pgo help
+#
+# Between `train` and `merge` run DIR/blaze-train on the builds to optimise for, each with
+# LLVM_PROFILE_FILE=DIR/raw/%p.profraw in its environment.
+# LLVM_PROFDATA names llvm-profdata of the toolchain's LLVM (rustup component llvm-tools).
+# PGO_CARGO_ARGS: more Cargo arguments (--features ..., --config ...).
+set -euo pipefail
+[[ $# -eq 2 && "$1" != help ]] || { sed -n '2,14p' "$0"; exit 0; }
+root="$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/../.." && pwd)"
+mkdir -p "$2/raw"; dir="$(cd -- "$2" && pwd)"
+t=x86_64-unknown-linux-gnu
+cargo_build() { # PROFILE RUSTFLAG...
+  local profile=$1 flags; shift
+  flags=$(printf '"%s",' "$@")
+  # shellcheck disable=SC2086
+  "$root/scripts/cargo-capped" build --profile "$profile" -p blaze --target $t \
+    --config "target.$t.rustflags=[${flags%,}]" ${PGO_CARGO_ARGS:-}
+}
+case $1 in
+  train) cargo_build release "-Cprofile-generate=$dir/raw"; cp "$root/target/$t/release/blaze" "$dir/blaze-train" ;;
+  merge) "${LLVM_PROFDATA:-llvm-profdata}" merge -o "$dir/blaze.profdata" "$dir"/raw/*.profraw ;;
+  build) cargo_build dist "-Cprofile-use=$dir/blaze.profdata"; cp "$root/target/$t/dist/blaze" "$dir/blaze" ;;
+  *) sed -n '2,14p' "$0"; exit 2 ;;
+esac

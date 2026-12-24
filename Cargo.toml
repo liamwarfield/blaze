@@ -101,3 +101,9 @@ opt-level = 3
 
 [profile.release]
 lto = "thin"
+
+# The release build for measurements and use: slower to compile, faster to run.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

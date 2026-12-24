@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """Report of a cpuprof.c profile.
 
-usage: scripts/perf/symbolize PROFILE BINARY [--top N] [--callers REGEX] [--depth D]
+usage: scripts/perf/symbolize PROFILE BINARY [--top N] [--callers REGEX] [--depth D] [--owner REGEX] [--callees REGEX]
        scripts/perf/symbolize help
 
 Prints self time by function and inclusive time by function; with --callers, the call paths
 (outermost D frames above the match) of the samples whose stack holds a function matching REGEX.
+--owner REGEX charges each sample
+whose innermost library frames (core, alloc, std, hash tables, malloc) hold a match to the first
+frame that is not one of them: "who hashes", "who allocates".
+--callees REGEX charges each sample to the frame called by the innermost match (a sample goes to
+one callee only, so nested evaluations are not counted twice), --depth D frames deep.
 Symbol names come from `nm` (no inlined frames).
 """
 import bisect, collections, re, subprocess, sys
@@ -30,14 +35,27 @@ def name(pc):
     return memo[pc]
 total, self_, incl, paths = 0, collections.Counter(), collections.Counter(), collections.Counter()
 rx = re.compile(opt["--callers"]) if "--callers" in opt else None
+ox = re.compile(opt["--owner"]) if "--owner" in opt else None
+cx = re.compile(opt["--callees"]) if "--callees" in opt else None
+lib = re.compile(r"^<*(&|dyn |mut )*(core|alloc|std|hashbrown|indexmap|foldhash|smallvec)::|^_?rjem|^\[lib\]|^do_rallocx|^__rust|tcache|arena|::hash::Hash>::hash|::dyn_hash|DynKey>::|edata|extent|^je_")
 with open(prof) as f:
     print(f.readline().strip())
-    for l in f:
-        p = l.split()
+    lines = [l.split() for l in f]
+    # The signal's return trampoline, when it is the innermost recorded frame of every sample.
+    first = {p[1] for p in lines if len(p) > 1}
+    skip = 2 if len(first) == 1 and len(lines) > 1 else 1
+    for p in lines:
+        p[1:] = p[skip:] or p[1:]
         c, fr = int(p[0]), [name(int(x, 16)) for x in p[1:]]
         total += c
         self_[fr[0]] += c
         for n in set(fr): incl[n] += c
+        if ox:
+            k = next((i for i, n in enumerate(fr) if not lib.search(n)), len(fr) - 1)
+            if any(ox.search(n) for n in fr[:k]): paths[fr[k]] += c
+        if cx:
+            i = next((i for i, n in enumerate(fr) if cx.search(n)), None)
+            if i is not None: paths[" -> ".join(x[:110] for x in reversed(fr[max(0, i - depth):i])) or "(self)"] += c
         if rx:
             for i, n in enumerate(fr):
                 if rx.search(n):
@@ -46,5 +64,7 @@ with open(prof) as f:
 def show(title, c):
     print(f"== {title}")
     for n, v in c.most_common(top): print(f"{100 * v / total:6.2f}%  {n[:230]}")
-if rx: show(f"paths through {rx.pattern}", paths)
+if ox: show(f"owners of {ox.pattern}: {100 * sum(paths.values()) / total:.2f}%", paths)
+elif cx: show(f"callees of {cx.pattern}: {100 * sum(paths.values()) / total:.2f}%", paths)
+elif rx: show(f"paths through {rx.pattern}", paths)
 else: show("self", self_); show("inclusive", incl)
