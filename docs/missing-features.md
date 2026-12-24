@@ -1,6 +1,6 @@
 # Missing features: what is still owed, by owner
 
-Assembled by `scripts/remaining-list` at Wed Dec 23 07:23:18 PM MST 2026, from the owners' lists made against the tree at `4830a6af` plus the steps landed since. It replaces the list of 2026-11-19.
+Assembled by `scripts/remaining-list` at Wed Dec 23 07:33:18 PM MST 2026, from the owners' lists made against the tree at `da31d1ef` plus the steps landed since. It replaces the list of 2026-11-19.
 
 What this is: every item an owner knows to be owed in its crates, in one format. Kinds: MISSING (Java code with no port), LOG (a server-log call, an event subscription or a profiler task not made), TEST (a Java test not ported or ignored for a gap), DEDUP (one Java class ported more than once), TEXT (a message without a record of the oracle), DEVIATION (a recorded difference or a stale note), STEP (a change that is written and waits to run). Sizes are the owner's estimate: S a step of an hour or less, M several steps, L a work package of its own.
 
@@ -11,16 +11,16 @@ What it is not: a measured total. The rows are what the owners found by scanning
 | Owner | Rows | MISSING | LOG | TEST | DEDUP | TEXT | DEVIATION | STEP | S | M | L | File (sha256, first 12) |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | server-5 | 60 | 21 | 14 | 9 | 2 | 1 | 9 | 4 | 41 | 18 | 1 | `server-5/REMAINING.md` 02dc072f5be4 |
-| config | 22 | 3 | 1 | 4 | 9 | 0 | 3 | 2 | 17 | 5 | 0 | `config-cluster/REMAINING.md` 7bedc5c4c2d4 |
-| Analysis 2 (ea-8) | 38 | 3 | 14 | 6 | 6 | 2 | 4 | 3 | 32 | 6 | 0 | `ea-8/REMAINING.md` de32df92cb9c |
+| config | 23 | 3 | 1 | 4 | 10 | 0 | 3 | 2 | 18 | 5 | 0 | `config-cluster/REMAINING.md` ccd8303182b5 |
+| Analysis 2 (ea-8) | 38 | 3 | 14 | 6 | 6 | 2 | 4 | 3 | 32 | 6 | 0 | `ea-8/REMAINING.md` 7740311986de |
 | exec-6 | 27 | 17 | 0 | 1 | 0 | 0 | 2 | 4 | 17 | 6 | 0 | `exec-6/REMAINING.md` b3621698fc1d |
 | remote-9 | not in yet | | | | | | | | | | | `remote-9/REMAINING.md` absent |
 | query-6 | 16 | 3 | 1 | 1 | 4 | 0 | 2 | 5 | 10 | 4 | 2 | `query-6/REMAINING.md` 2e1e50b3f2c9 |
 | sweep (sweep-2) | 24 | 2 | 0 | 3 | 4 | 10 | 3 | 2 | 21 | 3 | 0 | `sweep-2/remaining/REMAINING.md` 43a90893e71e |
-| patch owner (debugger-fix) | 23 | 5 | 0 | 1 | 2 | 3 | 6 | 6 | 16 | 5 | 2 | `debugger-fix/REMAINING.md` 82cffa33ad6c |
+| patch owner (debugger-fix) | 24 | 5 | 0 | 1 | 2 | 3 | 6 | 7 | 18 | 5 | 1 | `debugger-fix/REMAINING.md` b8218b58bfc5 |
 | I3 | not in yet | | | | | | | | | | | `i3/REMAINING.md` absent |
 | test-port (repo-tests-1) | 10 | 4 | 0 | 2 | 0 | 0 | 3 | 1 | 7 | 3 | 0 | `repo-tests-1/REMAINING.md` d051a290195d |
-| **Sum of the lists that are in** | 220 | 58 | 30 | 27 | 27 | 16 | 32 | 27 | 161 | 50 | 5 | |
+| **Sum of the lists that are in** | 222 | 58 | 30 | 27 | 28 | 16 | 32 | 28 | 164 | 50 | 4 | |
 
 Not in yet: remote-9, I3. Their rows are not in the sum.
 
@@ -139,7 +139,7 @@ Per size: S 41, M 18, L 1.
 
 Crates: blaze_build_config, blaze_sky_loading, blaze_config.
 
-Source: `~/.cache/blaze/work/config-cluster/REMAINING.md`, sha256 `7bedc5c4c2d41a2c1d182f3b39d16c86f64f4a6dca23b044e3d956b66db97919`.
+Source: `~/.cache/blaze/work/config-cluster/REMAINING.md`, sha256 `ccd8303182b5345a7825b1355024c86458a20e98b78805204378059ff96fa626`.
 
 ### REMAINING: config cluster (blaze_build_config, blaze_sky_loading, blaze_config)
 
@@ -170,6 +170,7 @@ Sources swept: every `#[ignore` (20), every `PORT:` line that is not `PORT: skip
 | 20 | PrepareDepsOfPatternsFunctionTest uses filegroups where Java uses genrules (harness has no @bazel_tools) | TEST | PrepareDepsOfPatternsFunctionTest (createFooAndFoo2) | blaze_sky_loading src/tests/prepare_deps_of_patterns_function_test.rs:55 | S | nothing (harness gets @bazel_tools) |
 | 21 | PackageLoadingTest's invalidatePackages builds a new evaluator instead of invalidating a kept one | TEST | PackageLoadingTest (invalidatePackages) | blaze_sky_loading src/tests/package_loading_test.rs:232, :479 | M | nothing (crate harness needs file invalidation on a kept evaluator) |
 | 22 | Review T1 (59): blaze_only_test_rule_without_tools_repository_fails pins the port's "NullPointerException: toolsRepository is null"; Java concatenates the null into "null//tools/test:test_wrapper" and fails in labelCache.get (a Caffeine cache over the checked Label::parseCanonical, so a CompletionException around a LabelSyntaxException, not the IllegalArgumentException the test comment names) | DEVIATION | analysis/starlark/StarlarkRuleClassFunctions.java:154-155, :259, :296 | blaze_sky_loading src/tests/bzl_load_function_test.rs:223-246; blaze_packages src/starlark_defs/rule_class_functions.rs:504, src/native_rules/rule_class_provider.rs:168-180 | S | server-5 (get_test_base_rule reads the tools repository as Java, null included) |
+| 23 | JavaHelper.detokenizeJavaOptions ported twice (the fragment's returns the list, blaze_rules' the NestedSet over it) | DEDUP | rules/java/JavaHelper.java:88 | blaze_build_config src/fragments/java_configuration.rs:125; blaze_rules src/java/java_helper.rs:62 | S | row 3 landed |
 
 #### Seen elsewhere
 
@@ -178,33 +179,34 @@ Sources swept: every `#[ignore` (20), every `PORT:` line that is not `PORT: skip
 | E1 | blaze_sky_top | Drop the DEFAULT_THREAD_COUNT copy and re-export blaze_sky_loading's default_thread_count; the `pub const DEFAULT_THREAD_COUNT = 200` kept for blaze_runtime and blaze_cquery callers ignores TestType | DEDUP | skyframe/SkyframeExecutor.java:381-385 | blaze_sky_top src/skyframe_executor.rs:84-97 | S | nothing (dtl landed) |
 | E2 | blaze_vfs | checkBaseName private, so blaze_build_config copies it (row 5) | DEDUP | vfs/FileSystemUtils.java:60 | blaze_vfs (private copy) | S | nothing |
 | E3 | blaze_util | java_regex quote is pub(crate), so blaze_build_config copies Pattern.quote (row 6) | DEDUP | JDK Pattern.quote | blaze_util src/java_regex/engine/mod.rs:224 | S | nothing |
+| E4 | blaze_optdefs | A second port of ShellUtils.tokenize (its PORT says blaze_shell does not port it yet; blaze_shell does now); the Java fragment's tokenizer uses it | DEDUP | shell/ShellUtils.java:74, :90 | blaze_optdefs src/fragment/shell_utils.rs:1-60 | S | blaze_optdefs owner (can blaze_optdefs depend on blaze_shell?) |
 
-#### Counts (rows 1-22, my crates)
+#### Counts (rows 1-23, my crates)
 
 | Kind | Count |
 |---|---|
 | STEP | 2 |
-| DEDUP | 9 |
+| DEDUP | 10 |
 | MISSING | 3 |
 | LOG | 1 |
 | DEVIATION | 3 |
 | TEST | 4 |
 | TEXT | 0 |
-| **total** | **22** |
+| **total** | **23** |
 
 | Size | Count |
 |---|---|
-| S | 17 |
+| S | 18 |
 | M | 5 |
 | L | 0 |
 
-Seen elsewhere: 3 (DEDUP 3; S 3).
+Seen elsewhere: 4 (DEDUP 4; S 4).
 
 ## Analysis 2 (ea-8)
 
 Crates: blaze_analysis, blaze_sky_analysis, blaze_sky_top.
 
-Source: `~/.cache/blaze/work/ea-8/REMAINING.md`, sha256 `de32df92cb9c2c9f97f84c82d833e6c73e3cf147a1cac8b286b5c8c45ee61bcc`.
+Source: `~/.cache/blaze/work/ea-8/REMAINING.md`, sha256 `7740311986deebf32349c3d54560522ee1b7cbc488e567dc67a2d311ffa748b6`.
 
 ### REMAINING: ea-8 / Analysis 2 (blaze_analysis, blaze_sky_analysis, blaze_sky_top)
 
@@ -263,7 +265,7 @@ How the list was made:
 | 28 | ignored: testFocus_removeActionCacheEntries needs ActionsTestUtil.NullAction and BasicActionLookupValue graph values | TEST | test: skyframe/SkyframeFocuserTest.java:215 | blaze_sky_top/src/skyfocus.rs:1240 | S | owner of blaze_actions test utilities (NullAction) |
 | 29 | ignored: notReportedAssertion passes only with TEST_TMPDIR set at process start | TEST | test: skyframe/CyclesReporterTest.java:49 | blaze_sky_top/src/cycles_reporter.rs:773 | S | root's TEST_TMPDIR rollout to blaze_sky_top (test-tmpdir-crates) |
 | 30 | StarlarkDefinedAspectsTest.WithKeepGoing: Java reruns all 182 tests with --keep_going and keepGoing() true. Blaze runs each test once (keepGoing() false). No not-ported row | TEST | test: starlark/StarlarkDefinedAspectsTest.java:10355-10366 | blaze_sky_top/src/tests/starlark_defined_aspects_test_{1,2,3}.rs (note at _3.rs:11-15) | M | nothing (a keep_going parameter in the three files' fixture, then run every test twice) |
-| 31 | `default_thread_count` ported twice (config is porting the choice into blaze_sky_loading); mine becomes a re-export | DEDUP | skyframe/SkyframeExecutor.java:381 | blaze_sky_top/src/skyframe_executor.rs (`default_thread_count`); blaze_sky_loading/src/package_manager.rs:45-47 | S | config's blaze_sky_loading step landing |
+| 31 | `default_thread_count` ported twice (config is porting the choice into blaze_sky_loading); mine becomes a re-export | DEDUP | skyframe/SkyframeExecutor.java:381 | blaze_sky_top/src/skyframe_executor.rs (`default_thread_count`); blaze_sky_loading/src/package_manager.rs:45-47 | S | after rwst-b (config's dtl landed: package_manager.rs a7ba8bf7; draft staged in staged/dtr, diff to root after rwst-b) |
 | 32 | Own LCG Random and shuffle in a test instead of blaze_util::java_random (root's low item) | DEDUP | java.util.Random; test: skyframe/TransitiveDependencyStateTest.java (shuffle) | blaze_sky_analysis/tests/transitive_dependency_state_test.rs:36, :79-84 | S | nothing (diff first, with a note on how the shuffles were checked unchanged) |
 | 33 | TopLevelArtifactHelper.getAllArtifactsToBuild marked in two crates | DEDUP | analysis/TopLevelArtifactHelper.java (getAllArtifactsToBuild) | blaze_sky_top (marker) and blaze_sky_exec (marker) | S | blaze_sky_exec owner (check whether this is a copy or a call-site marker) |
 | 34 | SkyframeExecutor methods marked both here and in other crates: 11 in blaze_sky_loading (getDiff, preparePackageLoading, syncPackageLoading, getMainRepoMapping, skyFunctions, newGlobFunction, syscallCache, setDeletedPackages, DEFAULT_THREAD_COUNT, ...), 13 in blaze_runtime (configureTargets, getActionGraph, getGeneratingAction, createWorkspaceStatusAction, ...), 4 in blaze_buildtool, 3 in blaze_sky_exec | DEDUP | skyframe/SkyframeExecutor.java, skyframe/SequencedSkyframeExecutor.java | blaze_sky_top/src/skyframe_executor.rs, blaze_sky_top/src/incremental.rs against the named crates | M | each owner; read whether each pair is a copy, a split or a call-site marker (not yet read) |
@@ -540,7 +542,7 @@ Seen elsewhere: 8 rows (MISSING 5: E1, E3, E5, E6, E7; DEDUP 2: E2, E4; DEVIATIO
 
 Crates: blaze_starlark, blaze_starlarkdebug, blaze_actions, blaze_cc_features, starlark_conformance, blaze_shell, the starlark-rust patches.
 
-Source: `~/.cache/blaze/work/debugger-fix/REMAINING.md`, sha256 `82cffa33ad6c9a9d6937599813b16bf3816b953b7ddd3dd8ad004cf77544424a`.
+Source: `~/.cache/blaze/work/debugger-fix/REMAINING.md`, sha256 `b8218b58bfc5f42d8af283026207160fd73517fe6238ec8bd3e76d65cb48fdc4`.
 
 ### REMAINING: patch owner (debugger-fix)
 
@@ -567,7 +569,7 @@ How I made the list:
 
 | Item | Kind | Java cite | Blaze file:line | Size | Waits on |
 |---|---|---|---|---|---|
-| ArtifactPathResolver, the whole class (trait, IDENTITY, the three factories, both resolvers), 10 tests; run: apr-hb then apr | STEP | com/google/devtools/build/lib/actions/ArtifactPathResolver.java:28 | crates/blaze_actions/src/actions/artifact_path_resolver.rs:1 (new; staged 4e3e3fcc…) | S | root's yes on apr.diff 18976300… |
+| ArtifactPathResolver, the whole class (trait, IDENTITY, the three factories, both resolvers), 10 tests; run: apr-hb then apr | STEP | com/google/devtools/build/lib/actions/ArtifactPathResolver.java:28 | crates/blaze_actions/src/actions/artifact_path_resolver.rs:1 (new; staged 4e3e3fcc…) | S | nothing (root's yes 19:12; launched 19:13, waiting for the tree lock) |
 | Templates read through a resolver instead of the IDENTITY stand-in | MISSING | com/google/devtools/build/lib/analysis/actions/Template.java:37; LocalTemplateExpansionStrategy.java:75 | crates/blaze_actions/src/analysis/actions/template.rs:28; template_expansion_action.rs:100 | S | the ArtifactPathResolver step (row 1) |
 | `replace` with an empty `old` counts UTF-16 units (patch 0108 amendment, X5 (a)); run: x5a-hb then x5a | STEP | net/starlark/java/eval/StringModule.java:355 | third_party/starlark-rust/starlark/src/values/types/string/methods.rs:949 | S | nothing (queued after apr) |
 | Patch 0109: the JDK's BMP character data for the 0033 helpers (X5 (e2)); restage, then e2-hb, then e2 | STEP | net/starlark/java/eval/StringModule.java:872, :531, :548 | third_party/starlark-rust/starlark/src/values/types/string/methods.rs:183 | S | x5a landing |
@@ -585,10 +587,11 @@ How I made the list:
 | ExecutionStatisticsTest on a real directory; its reason ("InMemoryFileSystem not ported") is no longer true | DEVIATION | src/test/java/com/google/devtools/build/lib/shell/ExecutionStatisticsTest.java:39 | crates/blaze_shell/tests/execution_statistics_test.rs:12 | S | nothing |
 | Process start through glibc's posix_spawn, not the JDK's jspawnhelper/childproc path (b6 option A, deferred); ENOMEM's side is ambiguous | DEVIATION | java.base/java/lang/ProcessImpl.java:282, :300 (JDK 25.0.2) | crates/blaze_shell/src/java_process.rs:303 | M | root's ruling (option A deferred) |
 | HashMap cites without line numbers in the environment model | DEVIATION | java.base/java/util/HashMap.java (JDK 25.0.2) | crates/blaze_shell/src/java_process.rs:396, :418 | S | root (the HashMap.java source on the machine; I do not fetch) |
-| Process start: `none` for errno 0 and `unknown` for an errno the C library has no text for, both unchecked by a record (review engine-exec-59 U-4). A Java program can produce `none`, but only on a copy of the oracle's JDK whose lib/jspawnhelper exits without its alive ping (throwExitCause, ProcessImpl_md.c:412: `Failed to exec spawn helper: …, error: 0 (none) `). `unknown` cannot be produced: no system call on the path returns an errno glibc has no text for, short of an LD_PRELOAD shim on the helper's execve. Blaze has no spawn helper, so neither text is reachable in Blaze; if no record comes, both would become unreachable!-with-cite | TEXT | java.base unix/native/libjava/ProcessImpl_md.c:342-351, :412 (JDK 25.0.2); jni_util_md.c:64 | crates/blaze_shell/src/java_process.rs:510-518 | S | root (a JDK-copy tool, sum first; probe slot) |
-| Process start: the parent-side layout for an errno other than 24 and 11 (review engine-exec-59 U-5). errno 12 (posix_spawn's ENOMEM) is likely producible: prlimit RLIMIT_AS on the Java pid, the way the nproc case was made; the JVM may fail first. errno 23 (ENFILE) needs the machine-wide file table full, so not on this machine. A `Read failed` errno needs a read error on the fail pipe, which is not producible | TEXT | java.base unix/native/libjava/ProcessImpl_md.c:374, :735, :775, :803, :815 (JDK 25.0.2) | crates/blaze_shell/src/java_process.rs:540 (the PORT line at :537) | S | root (tool sum first; probe slot) |
-| Process start: the child-side form for an errno other than 2 (review engine-exec-59 U-6; errno 13 is now in remote-9's gauth record 012e996e…). A Java program on the oracle's JDK can produce the rest: 20 ENOTDIR (a working directory or path component that is a file, which also covers the missing-directory test's form), 40 ELOOP, 36 ENAMETOOLONG, 7 E2BIG, 26 ETXTBSY | TEXT | java.base unix/native/libjava/ProcessImpl_md.c:812; childproc.c:426 (JDK 25.0.2) | crates/blaze_shell/src/java_process.rs:480 | S | root (tool sum first; probe slot) |
-| The feature-configuration cache is unbounded where Java's has maximumSize(10000) (review loading-analysis-query-59 B1); the PORT line's "not owed" goes. Eviction needs Caffeine 3.1.8's size-bounded cache: W-TinyLFU (admission window, segmented main LRU, a count-min frequency sketch with aging, hill-climbing window size), with maintenance drained on the common ForkJoinPool, so the moment of eviction is not deterministic in Java either. It should be one port in blaze_util for every Caffeine maximumSize user (blaze_exec's DigestCache has an LRU stand-in, see below). Caffeine's source is not on the machine | MISSING | com/google/devtools/build/lib/rules/cpp/CcToolchainFeatures.java:1222-1226, :1260-1266 | crates/blaze_cc_features/src/cc_toolchain_features.rs:1239, :1397 | L | root (Caffeine 3.1.8 source; who owns the shared port) |
+| Process start, errno 0 arm: under root's ruling of 19:26 it becomes `unreachable!`, as an invariant of Blaze's own code. `none` comes only from the JDK's spawn helper failing (ProcessImpl_md.c:412, :796, :585-588 with :775); Blaze has no spawn helper, and every errno it formats comes from a failed system call. The test changes with it | STEP | java.base unix/native/libjava/ProcessImpl_md.c:342-351, :412, :796, :585-588, :775 (JDK 25.0.2) | crates/blaze_shell/src/java_process.rs:510-512 | S | my next step on java_process.rs |
+| Process start, `unknown` for an errno the C library has no text for: stays as it is and stays unchecked (review engine-exec-59 U-4). That every errno has a text is a fact about the system, not something the code guarantees; no record can be made without an LD_PRELOAD shim | TEXT | java.base unix/native/libjava/ProcessImpl_md.c:342-351 (JDK 25.0.2); jni_util_md.c:64-67 | crates/blaze_shell/src/java_process.rs:513-518 | S | nothing (listed as unchecked) |
+| Process start: the parent-side layout for an errno other than 24 and 11 (review engine-exec-59 U-5). errno 12 (posix_spawn's ENOMEM) is likely producible: prlimit RLIMIT_AS on the Java pid, the way the nproc case was made; the JVM may fail first. errno 23 (ENFILE) needs the machine-wide file table full, so not on this machine. A `Read failed` errno needs a read error on the fail pipe, which is not producible | TEXT | java.base unix/native/libjava/ProcessImpl_md.c:374, :735, :775, :803, :815 (JDK 25.0.2) | crates/blaze_shell/src/java_process.rs:540 (the PORT line at :537) | S | the JDK-run tool after e2 (errno 12 and the five U-6 errnos; tool and sum to root first) |
+| Process start: the child-side form for an errno other than 2 (review engine-exec-59 U-6; errno 13 is now in remote-9's gauth record 012e996e…). A Java program on the oracle's JDK can produce the rest: 20 ENOTDIR (a working directory or path component that is a file, which also covers the missing-directory test's form), 40 ELOOP, 36 ENAMETOOLONG, 7 E2BIG, 26 ETXTBSY | TEXT | java.base unix/native/libjava/ProcessImpl_md.c:812; childproc.c:426 (JDK 25.0.2) | crates/blaze_shell/src/java_process.rs:480 | S | the JDK-run tool after e2 (errno 12 and the five U-6 errnos; tool and sum to root first) |
+| The feature-configuration cache is unbounded where Java's has maximumSize(10000) (review loading-analysis-query-59 B1). Under root's rulings of 19:22 and 19:26, the bound is ported and the library's choice of victim is not. sweep makes one bounded least-recently-used cache type in blaze_util. My part: this cache uses it at 10000, and the PORT line's "not owed" goes | MISSING | com/google/devtools/build/lib/rules/cpp/CcToolchainFeatures.java:1222-1226, :1260-1266 | crates/blaze_cc_features/src/cc_toolchain_features.rs:1239, :1397 | S | sweep's bounded cache step (blaze_util) |
 | The process environment as a prepared view (server-5's seam) | MISSING | java.base/java/lang/ProcessEnvironment.java (JDK 25.0.2, static initializer) | crates/blaze_shell/src/java_process.rs:350 | S | server-5 |
 
 #### Seen elsewhere
@@ -603,18 +606,18 @@ How I made the list:
 | blaze_remote | Own java.util.Random copies | DEDUP | java/util/Random.java (JDK) | crates/blaze_remote/tests/util/java_random.rs:10; crates/blaze_remote/tests/byte_stream_uploader_test.rs:75 | S | nothing |
 | blaze_sky_top | An inline LCG seeded with Random's multiplier for doRandom (looks like a Random copy; not read through) | DEDUP | java/util/Random.java (JDK) | crates/blaze_sky_top/src/artifact_conflict_finder.rs:825 | S | nothing |
 | blaze_bep, blaze_remote, blaze_sky_top, blaze_runtime | Aquery's parallel output: Java's interrupt path, the four pieces in decisions | MISSING | com/google/devtools/build/lib/query2/aquery/ActionGraphProtoOutputFormatterCallback.java:152-187 | (per decisions, 2026-12-23) | M | their owners |
-| blaze_exec | DigestCache evicts least-recently-used where Caffeine uses W-TinyLFU (a per-crate stand-in for the shared bounded cache) | DEVIATION | com/google/devtools/build/lib/actions/cache/DigestUtils.java (Caffeine.newBuilder().maximumSize) | crates/blaze_exec/src/actions/cache/digest_utils.rs:60 | M | the shared Caffeine port (B1 row) |
+| blaze_exec | DigestCache's least-recently-used stand-in becomes a use of sweep's bounded cache type (root's ruling of 19:22) | DEDUP | com/google/devtools/build/lib/actions/cache/DigestUtils.java (Caffeine.newBuilder().maximumSize) | crates/blaze_exec/src/actions/cache/digest_utils.rs:60 | S | sweep's bounded cache step; exec-6 |
 | blaze_packages | PackageFactory's re-interrupt branch (ruling open since my logger report) | MISSING | com/google/devtools/build/lib/packages/PackageFactory.java:549 | crates/blaze_packages/src/package_factory.rs (at the :549 port) | S | root's ruling |
 
 #### Counts
 
-Owned crates, 23 rows:
-- Kind: STEP 6, MISSING 5, DEVIATION 6, DEDUP 2, TEST 1, LOG 0, TEXT 3.
-- Size: S 16, M 5, L 2.
+Owned crates, 24 rows:
+- Kind: STEP 7, MISSING 5, DEVIATION 6, DEDUP 2, TEST 1, LOG 0, TEXT 3.
+- Size: S 18, M 5, L 1.
 
 Seen elsewhere, 10 rows:
-- Kind: DEDUP 7, MISSING 2, DEVIATION 1.
-- Size: S 8, M 2.
+- Kind: DEDUP 8, MISSING 2.
+- Size: S 9, M 1.
 
 TEXT: the three rows above come from review engine-exec-59's list U. The recorded process-start texts
 (record e23547d4…, exec-6's errno-2 line) match. LOG: none left (ls1, ls2, lq1 and the logger census landed; the
