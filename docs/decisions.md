@@ -8881,3 +8881,72 @@ Each entry: date, decision, why, who decided.
   The twelfth clean started at 03:39 with 81 GB free.
   B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
   alone.
+- 2026-12-24, 04:10. **Twelve landings since 03:40, three probe records, rulings on six plans.**
+  Landed since the 03:40 entry, each read from disk (sums and log), all uncommitted for checkpoint
+  62: r49 (Analysis 2: skyframe_error_processor.rs a724ec05, aspect_function.rs af426c84; the
+  whole sky_top lib, 2833 passed; its held run with TEST_TMPDIR set had one failure, the guard
+  test that cannot pass), r12a and r12b (config: blaze_starlark structs.rs b880a995,
+  blaze_packages starlark_defs/provider.rs 827cd63a, blaze_config transitions.rs f8f5e40d; held
+  run red on the value), r13 (server-5: info items.rs ed32efb4), r10 (server-5:
+  command_environment.rs dad9b68e, info.rs 85af693f and a new test ba876622; its first held run
+  failed before its assertions because the test passed no fixture options, the second form
+  changes the test alone and was red as predicted), the item B fix (engine owner: evaluator.rs
+  88afb61c, deferring_lookup_test.rs a1e62eed; 783 passed and the sky_top visibility test; held
+  run red on `runs("p") == 1`), F3+F7 (engine owner: future_task.rs 8c2cd283,
+  thread_pool_executor_test.rs 6f89b1e0; 149 passed), the execution owner's comment step
+  (execution_tool.rs 1c131880, skyframe_action_executor.rs 29d6a29f,
+  action_execution_function.rs 6738db93) and its row 61 (execution_tool.rs 000b81ff; five tests
+  three times), osv1 (patch owner: blaze_shell util/os.rs 5df25041 and its test a2fec294;
+  `OS.getVersion` reads the os.version property; held run red on the value) and hm1
+  (java_process.rs c9d0716d, line numbers for two HashMap cites), row 35 (sweep owner:
+  blaze_util fingerprint.rs 622379b3, `Fingerprint.digestAndReset(byte[], int, int)` with three
+  tests; 16 passed).
+  Recorded for osv1's comment: server-5's plain.out line 37 (the JVM's os.version without a
+  flag) equalled `uname -r` on this machine when root compared them at 03:40.
+  Item B, from the review (report fb3b3b97): F-1 stays owed in three paths. The engine owner's
+  plan is accepted: a comment step (follow1 b251dd98, approved), then (b) the stop also skips a
+  stack parked before its return to an inline parent, then (a) the stop's interrupt scoped to
+  the frame it was sent for, which gets a read-only review of its staged diff before it lands.
+  Records. The Blaze side of the uniquifier probe (server-5's blaze-record-uq.txt bdcace8a, with
+  the patch owner's binary 1ede9c71): both cases exit 37 with the oracle's three header lines
+  on stderr; Blaze prints a Rust backtrace where Java prints frames, which is listed as a
+  cross-language text difference without a row; the uniquifier row is closed whole. The digest
+  record (sweep owner's digest-into-output.txt 37f210f9, 31 lines, made by the new `digest-into`
+  mode of scripts/java-exception-probe ad57d3a2): the four paths of the buffer form on the
+  oracle's runtime and through Bazel's own class. The transition-hash probe (config's three
+  summaries 18ab5c3f, fe243c3c, f0d5a420, driver scripts/config/r31-probe 56a64fa9): for a
+  provider instance with a schema Blaze prints the oracle's hash in both oracle runs; the struct
+  case differs between the two oracle runs themselves. Row 31 is closed. The probe slot is with
+  root.
+  Fetched by root, public OpenJDK repository (openjdk/jdk25u, tag jdk-25.0.2-ga), nothing about
+  the project in the request: HashMap.java f3f1d144 at `~/.cache/blaze/src/jdk-25.0.2-hashmap/`.
+  It stays out of the repository; line numbers and names only.
+  Rulings on plans:
+  Row 5 of server-5 (an interrupted sync must fail the command, as each Java catcher does):
+  accepted. The second creations use the dispatcher's message; `info build-language` is in the
+  same step through one path; the second sync Blaze does is a DEVIATION row (95). The sky_top
+  part (a `SyncInterrupted` creation error; the graph after the interrupt) is routed to Analysis
+  2, whose hunk and server-5's one-line arm land in one step.
+  Row 56 of the execution owner: sent back once. Two new tests pinned an NPE text for a tree
+  value without metadata, where Java's marker throws UnsupportedOperationException; a new
+  expectation comes from Java. Its held run must end in a judge that cannot pass.
+  Row 36 of the sweep owner (the ranged `addBytes`): no new method, no record, no counter that
+  copies the protobuf encoder's buffer position. A slice is Java's (array, offset, length);
+  `add_bytes` ports both overloads; the four callers at the pin pass valid ranges and are named
+  in a note (79ad40bd, approved). blaze_util's own enum of hash functions stays, as a DEVIATION
+  row (the crate dependency runs against Java's); its `Md5` variant goes after server-5's row
+  96 hashes the workspace path with MD5 directly.
+  Row 32 of config (four classes whose Java hash has a per-run term): StarlarkDefinedAspect is
+  identity in Java too and leaves the row; the attr descriptor stays a DEVIATION row for the
+  user's list; StructImpl and SelectorList may be done, ranked below every MISSING row, with
+  config writing every hunk. Config's rows 13 and 14 are unblocked (order 14, 13, 25); for row
+  25 config writes `Executors.newFixedThreadPool` and `invokeAll` under the engine owner's
+  read.
+  Patch owner: the prepared-environment row is closed with no seam (the reader gets the client's
+  block through the landed `environ` swap, as the JVM does). The interruptible markPhase is
+  MISSING and next: the patch owner cuts the whole cross-crate diff, server-5 and Analysis 2
+  read. build.rs is one of B-4's files; it is not frozen, but the diff may hold no hunk of
+  B-4's, and root compares.
+  The twelfth clean ended with 121 GB free; the thirteenth started at 04:09 with 93 GB free.
+  B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
+  alone.
