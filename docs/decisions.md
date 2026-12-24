@@ -9202,3 +9202,63 @@ Each entry: date, decision, why, who decided.
   Free disk 119 GB after the sixteenth clean.
   B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
   alone.
+- 2026-12-24, 06:10. **Checkpoint 62 taken; thirteen landings since 05:21; one review passed, one started; rulings.**
+  Checkpoint 62 is commit 605a5958 (the tree copy was taken at 05:47:46 under the tree lock; check
+  and build passed on the first attempt; binary blaze-605a595, sha256 prefix 2508b2deea037ca0).
+  Its guard started at 05:53:19 and the upstream suite follows it; their results go into the next
+  entry, against checkpoint 61 (fdc9c48f: suite 220 pass and 17 fail of 237; functions 2871 pass,
+  3 skip, 33 fail; guard MATCH on brotli and re2 outputs and execution log). After it: b40bc07a
+  (four record and probe tools of 2026-12-24) and ed93703a (the review report named below).
+  Landed since the 05:21 entry, each read by root from the tree sums and the step log. In
+  checkpoint 62: r32a (config owner: struct and provider hash codes, twelve files; 18, 70, 64 with
+  2 ignored, 8, 3, 11 and 1 passed; the list run before the step had shown seven fewer tests than
+  its table, which were the seven tests the step adds), the thread-pool ports for the config
+  owner's row 25 (I3: thread_pool_executor.rs 9829e6dd and its test 96f9e010; 163 passed), si1
+  on its re-run with the harness fix (Analysis 2: interrupted sync, six files; sky_top lib 2836
+  passed, 0 failed, 12 ignored; the three sync tests ok), row 49 (d) (execution owner:
+  completion_context.rs af4547c3; 3 passed), step A (patch owner: blaze_repo_rules
+  base_external_context.rs e72180e9; 6 and 17 passed), r101 (server owner:
+  command_environment.rs f9a5b09a; 7 passed), step GT (remote owner: google_credentials.rs
+  3053878f; 1 and 37 passed), and row 46 (blaze_util owner: hash_codes.rs 6643ee56 with
+  `string_hash_code` as the one port of String.hashCode and `boolean_hash_code` beside it,
+  profiler/java_hash_order.rs cca72b29, java_hash_map.rs 38fe36eb; 9, 1, 4 and 3 passed).
+  After the checkpoint's copy, uncommitted for checkpoint 63: rows 102 and 103 (server owner:
+  output_file.rs a552dfc7, target.rs 6d713c88, fake_load_target.rs 41307494; 10 and 19 passed),
+  row 64 (I3: old deps registered first and the done signal inside the loop, evaluator.rs f7fbfb63,
+  deferring_lookup_test.rs 8924da52; held run 2 failed on their own assert_eq, step 787 passed
+  with 18 ignored, sky_top 2836/0/12), step B (patch owner: the Starlark-options parse log,
+  dispatcher.rs 0d01e96e and the new parse_starlark_options_log_test.rs 004762a0; held run red
+  with `left: []`, step 1 and 30 passed), bfold (config owner: blaze_analysis java_hash_codes.rs
+  462ba0ab re-exports the Boolean.hashCode port; 11 and 9 passed) and r123 (Analysis 2: the
+  harness's end-of-command follow-up, testing/build_view_test_case.rs 7641b32d; sky_top lib
+  2836/0/12).
+  Reviews. The read-only review of I3's staged registration-order diff (row 62, r62.diff
+  fe22c12b) returned PASS (docs/reviews/2026-12-24-skyframe-r62-registration-order.md, 63460b90)
+  with three findings that do not block and become rows of I3 before the step lands: the new
+  path registers with the node the request read where Java looks the node up at the
+  registration (fix step right after row 62); the single-dep and restartable branches keep
+  `was_done: true` for a dep done between the read and the registration (today's behaviour);
+  the "node in flight from an earlier evaluation" failure becomes a quiet restart on the
+  multi-dep path. The held run has root's go; the step waits for root's word. A second review
+  has started, of the query owner's staged S1 diff (s1real2.diff fb74b1c9, 59 files: Send and
+  Sync bounds, cells to atomics and locks); nothing of S1 runs before its verdict.
+  Rulings. Query S1: the XML callback's `close` keeps its lock while the document is written
+  (Java's synchronized wrapper, XmlOutputFormatter.java:76 and :129); the cquery configuration
+  cache is a locked map held across the lookup that stores only a present value
+  (CqueryThreadsafeCallback.java:110), in place of the concurrent-map order model, which this
+  never-iterated cache does not need. Config's row 25 takes option (A), the in-memory graph
+  handle with a read from I3; its request is routed. Config's row 24 has root's yes on content
+  and is recut after r33 and r123. Execution owner's row 67: step 1 (six typed store methods and
+  two more sites to `unreachable!` with producer notes, six cite fixes) and step 2 released;
+  site 1 by passing the artifact through the trait, whose `get_path` default already exists;
+  the class listing for sites 3 and 6 by a Python class-file reader, tool to root first. The
+  server owner's row 5 runs its held run first and cites the Bazel line of the message-less
+  InterruptedException before the swap. Analysis 2's r53 runs in two phases, red then real. The
+  remote owner's step CC, the blaze_util owner's row 44 (thread names in comments replaced by
+  record paths and sums; one line waited for a path-free summary, now written by the record's
+  owner as user-name-claim.txt d492f8be), config's row 38 with its held run, the patch owner's
+  jo1, step C and the sleep-interrupted step (all four owners' reads in) are released.
+  Free disk 84 GB at 06:10; the seventeenth and eighteenth cleans freed to 119 GB at 05:38, the
+  nineteenth waits for the tree lock behind the queued steps.
+  B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
+  alone.
