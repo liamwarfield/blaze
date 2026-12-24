@@ -1,0 +1,194 @@
+#!/bin/bash
+# Usage: scripts/jdk-thread-per-task-probe run [--out DIR]
+#        scripts/jdk-thread-per-task-probe help
+#
+# Records what the oracle's embedded JDK does with a thread-per-task executor
+# (Executors.newThreadPerTaskExecutor over a virtual-thread factory), the executor Bazel builds
+# for its background work, plainly and wrapped in Guava's MoreExecutors.listeningDecorator from
+# the install base's A-server.jar (the form Bazel uses). Cases, one record line each:
+#   reject   submit, and execute, after shutdown() and after shutdownNow(), on the plain and on
+#            the decorated executor: the thrown exception's class and message (the whole cause
+#            chain), or "accepted".
+#   names    the thread names of the first three tasks for a factory named (prefix, 0) and for
+#            one named (prefix) without a counter.
+#   await    awaitTermination(200 ms): before shutdown with a task running, after shutdown with
+#            the task still running, and after shutdown once the task has ended; also
+#            isShutdown and isTerminated at each point.
+#   sleep    a task blocked in Thread.sleep when shutdownNow() runs: what the task catches
+#            (exception chain, and its interrupt flag afterwards), and what the submitter's
+#            Future.get() throws, on the plain and on the decorated executor.
+# In a message a backslash is doubled and a line break is written as \n; a null message is
+# written as null.
+#
+# Writes the Java source, classes and the record (record.txt) under DIR (default
+# ~/.cache/blaze/work/remote-9/jdk-thread-per-task). Compiles with the compiler module of the
+# system `java` (25); runs on the install base's embedded java inside one systemd-run --user
+# job (MemoryMax=2G). No Bazel server, no network, no Cargo.
+set -euo pipefail
+case "${1:-help}" in
+  help|-h|--help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  run) shift ;;
+  *) echo "jdk-thread-per-task-probe: unknown command $1; see help" >&2; exit 2 ;;
+esac
+out="$HOME/.cache/blaze/work/remote-9/jdk-thread-per-task"
+if [[ "${1:-}" == "--out" ]]; then out="$2"; shift 2; fi
+base="$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9"
+java_bin="$base/embedded_tools/jdk/bin/java"
+server_jar="$base/A-server.jar"
+mkdir -p "$out/classes"
+cat > "$out/JdkThreadPerTaskProbe.java" <<'JAVA'
+import com.google.common.util.concurrent.MoreExecutors;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+public class JdkThreadPerTaskProbe {
+  static String escape(String m) {
+    return m == null ? "null" : m.replace("\\", "\\\\").replace("\n", "\\n");
+  }
+
+  static String chain(Throwable t) {
+    StringBuilder sb = new StringBuilder();
+    for (Throwable c = t; c != null; c = c.getCause()) {
+      if (sb.length() > 0) {
+        sb.append("\tcaused by ");
+      }
+      sb.append(c.getClass().getName()).append(": [").append(escape(c.getMessage())).append("]");
+      sb.append(" toString=[").append(escape(c.toString())).append("]");
+    }
+    return sb.toString();
+  }
+
+  static ExecutorService make(String form, String prefix) {
+    ExecutorService plain =
+        Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name(prefix, 0).factory());
+    return form.equals("decorated") ? MoreExecutors.listeningDecorator(plain) : plain;
+  }
+
+  static String tryCall(String how, ExecutorService e) {
+    try {
+      if (how.equals("submit")) {
+        e.submit(() -> {});
+      } else {
+        e.execute(() -> {});
+      }
+      return "accepted";
+    } catch (Throwable t) {
+      return chain(t);
+    }
+  }
+
+  static void reject() throws Exception {
+    for (String form : new String[] {"plain", "decorated"}) {
+      for (String end : new String[] {"shutdown", "shutdownNow"}) {
+        for (String how : new String[] {"submit", "execute"}) {
+          ExecutorService e = make(form, "probe-");
+          if (end.equals("shutdown")) {
+            e.shutdown();
+          } else {
+            e.shutdownNow();
+          }
+          System.out.println("reject\t" + form + "\t" + end + "\t" + how + "\t" + tryCall(how, e));
+        }
+      }
+    }
+  }
+
+  static void names() throws Exception {
+    for (String kind : new String[] {"counter", "plain-name"}) {
+      Thread.Builder.OfVirtual builder =
+          kind.equals("counter") ? Thread.ofVirtual().name("probe-", 0) : Thread.ofVirtual().name("probe-");
+      ExecutorService e = Executors.newThreadPerTaskExecutor(builder.factory());
+      List<String> seen = new ArrayList<>();
+      for (int i = 0; i < 3; i++) {
+        seen.add(e.submit(() -> Thread.currentThread().getName()).get());
+      }
+      e.shutdown();
+      System.out.println("names\t" + kind + "\t" + String.join(",", seen));
+    }
+  }
+
+  static String state(ExecutorService e) {
+    return "isShutdown=" + e.isShutdown() + " isTerminated=" + e.isTerminated();
+  }
+
+  static void await() throws Exception {
+    ExecutorService e = make("plain", "probe-");
+    CountDownLatch release = new CountDownLatch(1);
+    Future<?> task = e.submit(() -> {
+      release.await();
+      return null;
+    });
+    System.out.println("await\tbefore-shutdown-task-running\t"
+        + e.awaitTermination(200, TimeUnit.MILLISECONDS) + "\t" + state(e));
+    e.shutdown();
+    System.out.println("await\tafter-shutdown-task-running\t"
+        + e.awaitTermination(200, TimeUnit.MILLISECONDS) + "\t" + state(e));
+    release.countDown();
+    task.get();
+    System.out.println("await\tafter-shutdown-task-ended\t"
+        + e.awaitTermination(200, TimeUnit.MILLISECONDS) + "\t" + state(e));
+  }
+
+  static void sleep() throws Exception {
+    for (String form : new String[] {"plain", "decorated"}) {
+      ExecutorService e = make(form, "probe-");
+      CountDownLatch started = new CountDownLatch(1);
+      AtomicReference<String> seen = new AtomicReference<>("nothing");
+      Future<?> task = e.submit(() -> {
+        started.countDown();
+        try {
+          Thread.sleep(60_000);
+          seen.set("slept to the end");
+        } catch (Throwable t) {
+          seen.set(chain(t) + "\tinterruptedAfter=" + Thread.currentThread().isInterrupted());
+          throw t;
+        }
+        return null;
+      });
+      started.await();
+      Thread.sleep(100);
+      e.shutdownNow();
+      String get;
+      try {
+        task.get(10, TimeUnit.SECONDS);
+        get = "completed";
+      } catch (Throwable t) {
+        get = chain(t);
+      }
+      e.awaitTermination(10, TimeUnit.SECONDS);
+      System.out.println("sleep\t" + form + "\ttask: " + seen.get() + "\tget: " + get);
+    }
+  }
+
+  public static void main(String[] args) throws Exception {
+    switch (args[0]) {
+      case "reject" -> reject();
+      case "names" -> names();
+      case "await" -> await();
+      case "sleep" -> sleep();
+      default -> throw new IllegalArgumentException(args[0]);
+    }
+  }
+}
+JAVA
+java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -cp "$server_jar" -d "$out/classes" \
+  "$out/JdkThreadPerTaskProbe.java"
+"$java_bin" -version > "$out/java-version.txt" 2>&1
+runner="$out/run-cases.sh"
+cat > "$runner" <<EOF
+#!/bin/bash
+set -u
+for c in reject names await sleep; do
+  "$java_bin" -Xmx128m -XX:+UseSerialGC -cp "$out/classes:$server_jar" JdkThreadPerTaskProbe "\$c" 2>&1
+done
+EOF
+chmod +x "$runner"
+systemd-run --user --collect --wait --quiet --pipe -p MemoryMax=2G -p MemorySwapMax=0 \
+  "$runner" | tee "$out/record.txt"
+sha256sum "$out/record.txt"
