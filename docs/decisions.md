@@ -8212,3 +8212,62 @@ Each entry: date, decision, why, who decided.
   waits for the tree lock. Commits: 72a5fedf, d149f268 (missing-features, 319 rows),
   f2098ca6.
   B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
+- 2026-12-23, 22:56. **Sixteen more steps landed; review 59's F1, F3, P1 and N1 closed in the tree; rulings.**
+  (1) Landed and checked from disk (tree sums, summed result lines): config's r16 (19
+  passed), r17 (78) and r10 (19); I3's step 4 (Guava's direct executor service, 135) and 4b
+  (submit on both executors and the pool-size setters, 141); query-6's row 2 (141) and rows
+  20 and 21 in one step (144); Analysis 2's dtr (2) and N1 (7); exec-6's h23 (28) and negd
+  (6); server-5's F3 step with exec-6's two files (eight files, 58) and its client_test fix
+  (24); the patch owner's F2 comment step (16) and pe2 (36); remote-9's four-owner mos step
+  with exec-6, server-5 and Analysis 2 (eight files, 22). With the thirty-two before:
+  forty-eight steps since the suite of checkpoint 59.
+  (2) Review 59, closed in the tree: F1 (start, finalize and clean of the output service
+  give an interruption back: (a2) and mos), F3 (the last
+  `-DBAZEL_TRACK_SOURCE_DIRECTORIES` host JVM flag sets the tracking flag in the server; the
+  trust store and key store options are refused as "not supported"), P1 (row 2), N1 (a null
+  configuration throws in the crate's NullPointerException form), besides F2, F4, A1 and A2
+  before. Open: R1 (exec-6's move plan bdd35702 is accepted: one ActionInputMap and the
+  completion context in blaze_exec, blaze_bep re-exports, no held run for a move; then the
+  three-owner fill step) and B-4, which is the user's.
+  (3) Rulings. An ENOMEM from posix_spawn takes the recorded parent form; the child's
+  execve ENOMEM stays a deviation (pe2, record fefd85fb from scripts/jdk-process-errno-probe).
+  ThreadLocalRandom gets one port, in blaze_util concurrent/, following JDK 25.0.1 (I3's row
+  37; blaze_remote's older formula goes, with remote-9's yes on its file); no test compares
+  a drawn value with Java. ListenableFuture moves down from blaze_remote with a value-free
+  supertrait for Java's wildcard, an interruptible get and the interruptTask hook, and one
+  error and cause type (I3's row 7; remote-9 answers on each). I3's plan for
+  WorkStealingThreadPoolExecutor is accepted after rows 37 and 7; at the flag's default it
+  starts 5000 OS threads where Java starts virtual threads (row 36, a deviation for the
+  user's list). `--cache_computed_file_digests=-1` crashes as the oracle does (exit 37,
+  IllegalArgumentException from the cache builder; negd). SkyframeErrorProcessor's bug
+  reports (#13): the reporter is a field of the executor, filled from the runtime's in
+  production (WorkspaceBuilder.java:132), a parameter of the build view's methods and of the
+  process functions, as in Java; 13b goes first with process_execution_errors' signature
+  changed once, then 13a and 13c. A second marker for a Java method at an inner call site
+  becomes prose (I3's blaze_remote hunk). A JDK line is cited in messages, not quoted.
+  (4) Faults. Root's: the empty pointer file
+  crates/blaze_actions/tests/runfiles_repo_mapping_manifest_test.rs was first kept on a
+  reason root had not checked (the coverage map does not read it; the patch owner showed
+  that); root deleted it by its full path after pe2. Root approved F3's message change
+  without a grep of the old text: blaze_client's client_test still asserted it and was red
+  in the tree from 22:27 until server-5's tests-only fix. remote-9's first held script had
+  no last judge that cannot pass, and its red run then stopped at the check (a closure's
+  type was named only by the arm the held copy removes); three lines changed, root compared.
+  config's r15: the first test used a pattern that never reaches TARGET_PATTERN
+  (SkyframeTargetPatternEvaluator.java:202-204 gives a targets-in-package pattern a simple
+  lookup), so its held run was red for the wrong reason and the real step failed on the
+  same assert; remade with a below-directory pattern, held run again. From now on a held
+  run's report says in one line of Java why the assert fails on today's code. exec-6
+  checked only its own four bases for r27, which also changes build.rs; it waited for mos.
+  exec-6's probe tool copied only the last server's log and ended on a grep's status; fixed
+  (c7db8cd0).
+  (5) Probes and records: server-5's track-dirs record (1b0bef69); exec-6's oracle run of
+  the negative digest cache size (exit 37, then 0 on a new server); I3's record-misc.txt
+  (05dee4da, 35 lines: the pool constructor's refusals, ForkJoinPool's rejection after
+  shutdown, ThreadLocalRandom's bound checks, Futures.getDone on a pending future). The
+  slot is with root. Owed on checkpoint 60's binary: the patch owner's N3 run and exec-6's
+  negative-size run.
+  (6) Disk: the third clean ended 22:12 (71 GB before, 126 after), the fourth 22:43 (79
+  before, 126 after); 113 GB at 22:54. Row 101 of docs/not-ported.md carries F3's landed
+  text. Commit: 97cabfbd.
+  B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
