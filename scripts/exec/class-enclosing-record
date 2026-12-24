@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""class-enclosing-record: print, for named class files inside a jar, the binary class name,
+the super class name, and the EnclosingMethod attribute (enclosing class, method name and
+descriptor), read from the class-file format (JVMS chapter 4). No JDK is needed.
+
+usage: class-enclosing-record <jar> <entry> [<entry> ...]
+       class-enclosing-record help
+
+  <jar>    full path of the jar, opened read-only
+  <entry>  a class-file entry inside the jar, e.g.
+           com/google/devtools/build/lib/actions/ActionInputHelper$1.class
+
+Output (stdout), one block per entry, in the order given:
+
+  jar-sha256 <sha256 of the jar file>
+  entry <entry>
+    class-file-version <major>.<minor>
+    binary-name <this_class, '/' replaced by '.'>
+    super <super_class, '/' replaced by '.'>
+    enclosing-class <EnclosingMethod class, '.'-separated>     (only with the attribute)
+    enclosing-method <name><descriptor> | none                 (only with the attribute)
+
+Nothing else is printed: no path of the jar, no constant other than those named above.
+Run it with `python3 -I` under systemd-run with a memory cap (it reads one jar).
+Exit status: 0 on success, 2 on usage errors, 1 if an entry is missing or malformed.
+"""
+import hashlib
+import struct
+import sys
+import zipfile
+
+
+def usage(code):
+    print(__doc__)
+    sys.exit(code)
+
+
+class Reader:
+    def __init__(self, data):
+        self.data = data
+        self.pos = 0
+
+    def take(self, n):
+        if self.pos + n > len(self.data):
+            raise ValueError("truncated class file")
+        b = self.data[self.pos:self.pos + n]
+        self.pos += n
+        return b
+
+    def u1(self):
+        return self.take(1)[0]
+
+    def u2(self):
+        return struct.unpack(">H", self.take(2))[0]
+
+    def u4(self):
+        return struct.unpack(">I", self.take(4))[0]
+
+
+# Constant-pool tags (JVMS 4.4) and the size of their bodies after the tag byte.
+FIXED = {3: 4, 4: 4, 5: 8, 6: 8, 7: 2, 8: 2, 9: 4, 10: 4, 11: 4, 12: 4, 15: 3, 16: 2,
+         17: 4, 18: 4, 19: 2, 20: 2}
+
+
+def parse(data):
+    r = Reader(data)
+    if r.u4() != 0xCAFEBABE:
+        raise ValueError("bad magic")
+    minor = r.u2()
+    major = r.u2()
+    count = r.u2()
+    pool = [None] * count
+    i = 1
+    while i < count:
+        tag = r.u1()
+        if tag == 1:
+            length = r.u2()
+            pool[i] = ("utf8", r.take(length).decode("utf-8", "surrogateescape"))
+        elif tag in FIXED:
+            body = r.take(FIXED[tag])
+            pool[i] = (tag, body)
+            if tag in (5, 6):  # long and double take two slots
+                i += 1
+        else:
+            raise ValueError(f"unknown constant-pool tag {tag} at {i}")
+        i += 1
+
+    def utf8(index):
+        entry = pool[index]
+        if not entry or entry[0] != "utf8":
+            raise ValueError(f"constant {index} is not Utf8")
+        return entry[1]
+
+    def class_name(index):
+        if index == 0:
+            return None
+        entry = pool[index]
+        if not entry or entry[0] != 7:
+            raise ValueError(f"constant {index} is not a Class")
+        return utf8(struct.unpack(">H", entry[1])[0]).replace("/", ".")
+
+    def name_and_type(index):
+        entry = pool[index]
+        if not entry or entry[0] != 12:
+            raise ValueError(f"constant {index} is not a NameAndType")
+        name, desc = struct.unpack(">HH", entry[1])
+        return utf8(name) + utf8(desc)
+
+    r.u2()  # access_flags
+    this_class = class_name(r.u2())
+    super_class = class_name(r.u2())
+    for _ in range(r.u2()):  # interfaces
+        r.u2()
+
+    def skip_attributes():
+        for _ in range(r.u2()):
+            r.u2()
+            r.take(r.u4())
+
+    for _ in range(2):  # fields, then methods
+        for _ in range(r.u2()):
+            r.u2(), r.u2(), r.u2()
+            skip_attributes()
+
+    enclosing = None
+    for _ in range(r.u2()):
+        name = utf8(r.u2())
+        length = r.u4()
+        body = r.take(length)
+        if name == "EnclosingMethod":
+            cls, method = struct.unpack(">HH", body)
+            enclosing = (class_name(cls), name_and_type(method) if method else "none")
+    return major, minor, this_class, super_class, enclosing
+
+
+def main(argv):
+    if len(argv) < 1 or argv[0] in ("help", "-h", "--help"):
+        usage(0 if argv and argv[0] in ("help", "-h", "--help") else 2)
+    if len(argv) < 2:
+        usage(2)
+    jar, entries = argv[0], argv[1:]
+    h = hashlib.sha256()
+    with open(jar, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    print(f"jar-sha256 {h.hexdigest()}")
+    status = 0
+    with zipfile.ZipFile(jar, "r") as z:
+        for entry in entries:
+            print(f"entry {entry}")
+            try:
+                data = z.read(entry)
+                major, minor, this_class, super_class, enclosing = parse(data)
+            except (KeyError, ValueError) as e:
+                print(f"  error {e}")
+                status = 1
+                continue
+            print(f"  class-file-version {major}.{minor}")
+            print(f"  binary-name {this_class}")
+            print(f"  super {super_class}")
+            if enclosing:
+                print(f"  enclosing-class {enclosing[0]}")
+                print(f"  enclosing-method {enclosing[1]}")
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

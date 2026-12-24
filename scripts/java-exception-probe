@@ -4,6 +4,10 @@
 #        scripts/java-exception-probe digest-into [--out DIR]
 #        scripts/java-exception-probe user-name [--out DIR]
 #        scripts/java-exception-probe class-cast [--out DIR]
+#        scripts/java-exception-probe sleep [--out DIR]
+#        scripts/java-exception-probe surrogate [--out DIR]
+#        scripts/java-exception-probe jid [--out DIR]
+#        scripts/java-exception-probe race-order [--out DIR]
 #        scripts/java-exception-probe help
 #
 # Resolves Java exception class names with the oracle's embedded JDK and the oracle's
@@ -49,9 +53,37 @@
 # Per case it prints the exception's class name and getMessage(). Output in
 # DIR/class-cast-output.txt (default DIR ~/.cache/blaze/work/sweep-2/probe-class-cast).
 #
-# `user-name` and `class-cast` stop without running when their output file is already there;
-# they run java from inside DIR with a relative class path, and refuse to keep an output that
-# contains the home directory's path (the text is left in the .tmp file, not the output).
+# `sleep`: Thread.sleep interrupted two ways: (1) the main thread sets its own interrupt flag,
+# then calls Thread.sleep(1000); (2) a second platform thread calls Thread.sleep(60000), the
+# main thread waits until that thread's state is TIMED_WAITING, then interrupts it. Per case it
+# prints the exception's class name, getMessage(), and whether the thread's interrupt flag is
+# still set inside the catch block. Output in DIR/sleep-output.txt (default DIR
+# ~/.cache/blaze/work/sweep-2/probe-sleep).
+#
+# `surrogate`: runs the three regex probes of ~/.cache/blaze/work/sweep-2/surrogate-probe/
+# (SplitProbe, AlignedProbe, SurrogateProbe), unchanged: it copies each source into DIR after
+# checking its sha256 against the one written below, and refuses to run on a mismatch. Output
+# in DIR/surrogate-output.txt (default DIR ~/.cache/blaze/work/sweep-2/probe-surrogate); one
+# header line per source with its sum, then that program's output, then a line `# exit status N`
+# (a program that exits with a status other than 0 does not stop the mode).
+#
+# `jid`: the same for ~/.cache/blaze/work/sweep-2/jid-probe/JidProbe.java (prints, per code
+# point in hex, Character.isJavaIdentifierStart and isJavaIdentifierPart). Output in
+# DIR/jid-output.txt (default DIR ~/.cache/blaze/work/sweep-2/probe-jid).
+#
+# `race-order`: calls the pin's own MetricsCollector.DynamicExecutionStats from A-server.jar
+# (the probe class sits in its package, com.google.devtools.build.lib.metrics, to reach the
+# package-private class): update(mnemonic, localName, remoteName, winner) with the six races
+# and the winner rotation of blaze_bep's metrics_collector.rs test
+# races_are_listed_in_the_concurrent_hash_map_order (three rounds; round r, race i takes
+# winners[(i + r) % 6], 0 LOCAL, 1 REMOTE), then toMetrics(), and prints each RaceStatistics in
+# list order: mnemonic, local runner, remote runner, local wins, remote wins. Output in
+# DIR/race-order-output.txt (default DIR ~/.cache/blaze/work/sweep-2/probe-race-order).
+#
+# `user-name`, `class-cast`, `sleep`, `surrogate`, `jid` and `race-order` stop without running
+# when their output file is already there; they run java from inside DIR with a relative class
+# path (A-server.jar is passed by its path, which is not printed), and refuse to keep an output
+# that contains the home directory's path (the text is left in the .tmp file, not the output).
 #
 # Writes the probe's Java source, classes and output under DIR (default
 # ~/.cache/blaze/work/sweep-2/probe-java-exception). Compiles with the compiler module of the
@@ -59,12 +91,13 @@
 # Bazel server (only that java runs); no network, no Cargo.
 set -euo pipefail
 case "${1:-help}" in
-  help|-h|--help) sed -n '2,59p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  help|-h|--help) sed -n '2,91p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   run) shift ;;
   simple-names) shift; mode=simple-names ;;
   digest-into) shift; mode=digest-into ;;
   user-name) shift; mode=user-name ;;
   class-cast) shift; mode=class-cast ;;
+  sleep|surrogate|jid|race-order) mode="$1"; shift ;;
   *) echo "java-exception-probe: unknown command $1; see help" >&2; exit 2 ;;
 esac
 mode="${mode:-run}"
@@ -85,7 +118,21 @@ keep_output() {
   mv "$out/$1.tmp" "$out/$1"
   cat "$out/$1"
 }
-if [[ "$mode" == user-name || "$mode" == class-cast ]]; then
+case "$mode" in
+  user-name|class-cast|sleep|surrogate|jid|race-order) record_mode=1 ;;
+  *) record_mode=0 ;;
+esac
+# Copies the source $1 into DIR as $2 when its sha256 is $3; refuses to run otherwise.
+copy_checked_source() {
+  local got
+  got="$(sha256sum < "$1" | awk '{print $1}')"
+  if [[ "$got" != "$3" ]]; then
+    echo "java-exception-probe: $(basename "$1") has sha256 $got, not $3; not run" >&2
+    exit 1
+  fi
+  cp "$1" "$out/$2"
+}
+if [[ "$record_mode" == 1 ]]; then
   [[ "$out" == "$HOME/.cache/blaze/work/sweep-2/probe-java-exception" ]] \
     && out="$HOME/.cache/blaze/work/sweep-2/probe-$mode"
   if [[ ${#names[@]} -ne 0 ]]; then
@@ -177,6 +224,128 @@ JAVA
     "$java_bin" -cp class-cast-classes blazeprobe.ClassCastProbe 2>&1
   } > "$out/class-cast-output.txt.tmp"
   keep_output class-cast-output.txt
+  exit 0
+fi
+if [[ "$mode" == sleep ]]; then
+  cat > "$out/SleepInterruptProbe.java" <<'JAVA'
+public class SleepInterruptProbe {
+  static void print(String name, InterruptedException e) {
+    System.out.println(
+        "case=" + name + "\tclass=" + e.getClass().getName() + "\tmessage=" + e.getMessage()
+            + "\tflag-in-catch=" + Thread.currentThread().isInterrupted());
+  }
+
+  public static void main(String[] args) throws Exception {
+    Thread.currentThread().interrupt();
+    try {
+      Thread.sleep(1000);
+      System.out.println("case=before-sleep\tno exception");
+    } catch (InterruptedException e) {
+      print("before-sleep", e);
+    }
+    Thread sleeper =
+        new Thread(
+            () -> {
+              try {
+                Thread.sleep(60000);
+                System.out.println("case=during-sleep\tno exception");
+              } catch (InterruptedException e) {
+                print("during-sleep", e);
+              }
+            });
+    sleeper.start();
+    while (sleeper.getState() != Thread.State.TIMED_WAITING) {
+      Thread.onSpinWait();
+    }
+    sleeper.interrupt();
+    sleeper.join();
+  }
+}
+JAVA
+  java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -d "$out/sleep-classes" \
+    "$out/SleepInterruptProbe.java"
+  cd "$out"
+  { echo "# java.version=$(java_version)"
+    "$java_bin" -cp sleep-classes SleepInterruptProbe 2>&1
+  } > "$out/sleep-output.txt.tmp"
+  keep_output sleep-output.txt
+  exit 0
+fi
+if [[ "$mode" == surrogate || "$mode" == jid ]]; then
+  if [[ "$mode" == surrogate ]]; then
+    src="$HOME/.cache/blaze/work/sweep-2/surrogate-probe"
+    probes=(SplitProbe AlignedProbe SurrogateProbe)
+    sums=(fd508b4ffc2197b08e29ecb76842746c5d2809f653d2657ab634a60c4a837494
+      55a76899ceeeadd2ba56c982a7598493347726773d19171cdd9901a661e2ca73
+      d54f6a6da9abe4736671b7d2139f8148db476c84254b88af1ab01b55aa8bb575)
+  else
+    src="$HOME/.cache/blaze/work/sweep-2/jid-probe"
+    probes=(JidProbe)
+    sums=(32a1e7c69db8f550646ecf9989240965dc37f1e78fa71f15ad12a520807ef7ca)
+  fi
+  for i in "${!probes[@]}"; do
+    copy_checked_source "$src/${probes[$i]}.java" "${probes[$i]}.java" "${sums[$i]}"
+  done
+  cd "$out"
+  java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -encoding UTF-8 -d "$mode-classes" \
+    "${probes[@]/%/.java}"
+  { echo "# java.version=$(java_version)"
+    for i in "${!probes[@]}"; do
+      echo "# source ${probes[$i]}.java sha256 ${sums[$i]}"
+      rc=0
+      "$java_bin" -cp "$mode-classes" "${probes[$i]}" 2>&1 || rc=$?
+      echo "# exit status $rc"
+    done
+  } > "$out/$mode-output.txt.tmp"
+  keep_output "$mode-output.txt"
+  exit 0
+fi
+if [[ "$mode" == race-order ]]; then
+  jar="$base/A-server.jar"
+  pkg=com/google/devtools/build/lib/metrics
+  mkdir -p "$out/$pkg"
+  cat > "$out/$pkg/BlazeRaceOrderProbe.java" <<'JAVA'
+package com.google.devtools.build.lib.metrics;
+
+import com.google.devtools.build.lib.actions.DynamicStrategyRegistry.DynamicMode;
+import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.DynamicExecutionMetrics;
+
+public class BlazeRaceOrderProbe {
+  public static void main(String[] args) {
+    String[][] races = {
+      {"CppCompile", "sandboxed", "remote"},
+      {"Javac", "worker", "remote"},
+      {"Genrule", "local", "remote"},
+      {"CppLink", "sandboxed", "remote"},
+      {"CppCompile", "local", "remote"},
+      {"GoCompile", "sandboxed", "grpc"},
+    };
+    int[] winners = {0, 1, 0, 1, 1, 0};
+    MetricsCollector.DynamicExecutionStats stats = new MetricsCollector.DynamicExecutionStats();
+    for (int r = 0; r < 3; r++) {
+      for (int i = 0; i < races.length; i++) {
+        DynamicMode winner =
+            winners[(i + r) % winners.length] == 0 ? DynamicMode.LOCAL : DynamicMode.REMOTE;
+        stats.update(races[i][0], races[i][1], races[i][2], winner);
+      }
+    }
+    for (DynamicExecutionMetrics.RaceStatistics s : stats.toMetrics().getRaceStatisticsList()) {
+      System.out.println(
+          "mnemonic=" + s.getMnemonic() + "\tlocal=" + s.getLocalRunner() + "\tremote="
+              + s.getRemoteRunner() + "\tlocal_wins=" + s.getLocalWins() + "\tremote_wins="
+              + s.getRemoteWins());
+    }
+  }
+}
+JAVA
+  cd "$out"
+  java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -cp "$jar" -d race-order-classes \
+    "$pkg/BlazeRaceOrderProbe.java"
+  { echo "# java.version=$(java_version)"
+    "$java_bin" -cp "race-order-classes:$jar" \
+      com.google.devtools.build.lib.metrics.BlazeRaceOrderProbe 2>&1
+  } > "$out/race-order-output.txt.tmp"
+  keep_output race-order-output.txt
   exit 0
 fi
 if [[ "$mode" == digest-into ]]; then
