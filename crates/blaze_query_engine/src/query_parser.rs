@@ -67,7 +67,7 @@ fn java_parse_int(s: &str) -> Option<i32> {
     i32::try_from(result).ok()
 }
 
-impl<'a, T: 'static> QueryParser<'a, T> {
+impl<'a, T: Send + Sync + 'static> QueryParser<'a, T> {
     /// Scan and parse the specified query expression.
     // Java: com/google/devtools/build/lib/query2/engine/QueryParser.java:60 QueryParser.parse
     pub fn parse(

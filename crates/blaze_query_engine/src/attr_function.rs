@@ -66,7 +66,7 @@ impl QueryFunctionBase for AttrFunction {
     }
 }
 
-impl<T: Clone + 'static> RegexFilterExpression<T> for AttrFunction {
+impl<T: Clone + Send + Sync + 'static> RegexFilterExpression<T> for AttrFunction {
     fn invert_flag(&self) -> bool {
         self.invert
     }
@@ -105,7 +105,7 @@ impl<T: Clone + 'static> RegexFilterExpression<T> for AttrFunction {
     }
 }
 
-impl<T: Clone + 'static> QueryFunction<T> for AttrFunction {
+impl<T: Clone + Send + Sync + 'static> QueryFunction<T> for AttrFunction {
     fn eval(
         &self,
         env: &dyn QueryEnvironment<T>,
@@ -122,7 +122,7 @@ impl<T: Clone + 'static> QueryFunction<T> for AttrFunction {
     }
 }
 
-impl<T: Clone + 'static> FilteringQueryFunction<T> for AttrFunction {
+impl<T: Clone + Send + Sync + 'static> FilteringQueryFunction<T> for AttrFunction {
     // Java: com/google/devtools/build/lib/query2/engine/AttrFunction.java:51 AttrFunction.invert
     fn invert(&self) -> Arc<dyn FilteringQueryFunction<T>> {
         Arc::new(AttrFunction {

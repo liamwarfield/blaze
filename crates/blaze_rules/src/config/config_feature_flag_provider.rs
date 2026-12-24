@@ -71,10 +71,16 @@ impl ConfigFeatureFlagProvider {
         target.get(&FEATURE_FLAG_INFO.key())
     }
 
-    /// Java `((ConfigFeatureFlagProvider) info)` for a frozen info.
+    /// The `ConfigFeatureFlagProvider` of an info that [`ConfigFeatureFlagProvider::from_target`]
+    /// returned. Java has no cast: `fromTarget` is typed (ConfigFeatureFlagProvider.java:107-108,
+    /// `target.get(STARLARK_CONSTRUCTOR)`). A provider map files an info under the key the value
+    /// reports, and only `ConfigFeatureFlagProvider`'s `provide` (this file) reports
+    /// `FEATURE_FLAG_INFO`. Its values come from `feature_flag_info_constructor` (this file);
+    /// blaze_packages config_common.rs's constructor for the same id makes none.
     pub fn of(info: &OwnedFrozenValue) -> &ConfigFeatureFlagProvider {
-        downcast_info::<ConfigFeatureFlagProvider>(info)
-            .expect("ClassCastException: not a ConfigFeatureFlagProvider")
+        downcast_info::<ConfigFeatureFlagProvider>(info).unwrap_or_else(|| {
+            unreachable!("a FeatureFlagInfo info is not a ConfigFeatureFlagProvider: {info:?}")
+        })
     }
 
     /// Gets the current value of the flag in the flag's current configuration (`None` when

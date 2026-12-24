@@ -21,7 +21,6 @@
 //! ordering) can show the difference; the oracle cases compared so far printed the same order in
 //! three runs, which this port also prints.
 
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -92,7 +91,7 @@ pub const BATCH_CALLBACK_SIZE: usize = 10000;
 /// Builds the graph of a universe and gives access to it (Java `WalkableGraphFactory`, the
 /// `SkyframeExecutor`).
 // Java: com/google/devtools/build/skyframe/WalkableGraph.java:110 WalkableGraph.WalkableGraphFactory
-pub trait WalkableGraphFactory {
+pub trait WalkableGraphFactory: Send + Sync {
     /// Performs a graph update to make sure the transitive closure of `roots` is present in the
     /// graph, unconditionally in keep-going mode, and returns the result and the graph.
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2689 SkyframeExecutor.prepareAndGet
@@ -175,9 +174,13 @@ pub struct SkyQueryEnvironment {
     visibility_deps_are_allowed: bool,
     toolchain_type_deps_are_allowed: bool,
     // The following fields are set in the #beforeEvaluateQuery method.
-    graph: RefCell<Option<Arc<dyn WalkableGraph>>>,
+    /// PORT: Java's `graph` and `graphBackedRecursivePackageProvider` (SkyQueryEnvironment.java:170,
+    /// :171) are plain fields, written in `beforeEvaluateQuery` before any task reads them; the
+    /// locks are there because `QueryEnvironment` is `Sync` in Rust. A reader clones the `Arc` and
+    /// drops the guard at once.
+    graph: Mutex<Option<Arc<dyn WalkableGraph>>>,
     graph_backed_recursive_package_provider:
-        RefCell<Option<Arc<GraphBackedRecursivePackageProvider>>>,
+        Mutex<Option<Arc<GraphBackedRecursivePackageProvider>>>,
 }
 
 impl SkyQueryEnvironment {
@@ -223,21 +226,23 @@ impl SkyQueryEnvironment {
             query_evaluation_parallelism_level,
             visibility_deps_are_allowed,
             toolchain_type_deps_are_allowed,
-            graph: RefCell::new(None),
-            graph_backed_recursive_package_provider: RefCell::new(None),
+            graph: Mutex::new(None),
+            graph_backed_recursive_package_provider: Mutex::new(None),
         }
     }
 
     pub(crate) fn graph(&self) -> Arc<dyn WalkableGraph> {
         self.graph
-            .borrow()
+            .lock()
+            .unwrap()
             .clone()
             .expect("the graph is set by beforeEvaluateQuery")
     }
 
     fn provider(&self) -> Arc<GraphBackedRecursivePackageProvider> {
         self.graph_backed_recursive_package_provider
-            .borrow()
+            .lock()
+            .unwrap()
             .clone()
             .expect("the provider is set by beforeEvaluateQuery")
     }
@@ -291,8 +296,8 @@ impl SkyQueryEnvironment {
             UniverseTargetPattern::Of(self.get_target_patterns_for_universe_key(&universe_key)),
             self.pkg_path.clone(),
         );
-        *self.graph.borrow_mut() = Some(graph);
-        *self.graph_backed_recursive_package_provider.borrow_mut() = Some(Arc::new(provider));
+        *self.graph.lock().unwrap() = Some(graph);
+        *self.graph_backed_recursive_package_provider.lock().unwrap() = Some(Arc::new(provider));
         Ok(())
     }
 

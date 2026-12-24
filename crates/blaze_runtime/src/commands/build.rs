@@ -1052,8 +1052,15 @@ fn run_build_with_bep(
         "buildTargets",
         &format!("Build identifier: {}", env.get_command_id()),
     );
-    let mut detailed_exit_code =
-        to_runtime_detailed_exit_code(build_tool.process_request(&request));
+    // BuildTool.processRequest's `catch (Throwable throwable)` (BuildTool.java:1002): the crash
+    // still reaches the `finally` block's stopRequest before it leaves.
+    let processed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        build_tool.process_request(&request)
+    }));
+    let mut detailed_exit_code = match processed {
+        Ok(detailed_exit_code) => to_runtime_detailed_exit_code(detailed_exit_code),
+        Err(payload) => stop_request_after_crash(payload, &execution_phase.build_result, bep),
+    };
     // For the test fixture (see BlazeCommandResult::get_build_failed_message).
     let build_failed_message = build_tool.get_build_failed_message();
     // The project file's flags were parsed into the command's options parser
@@ -1063,20 +1070,7 @@ fn run_build_with_bep(
 
     // BuildTool.stopRequest.
     // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:1155 BuildTool.stopRequest
-    if !detailed_exit_code.is_success() {
-        // `%s` of the FailureDetail: its text format, or `null`.
-        blaze_util::server_logger::info(
-            "com.google.devtools.build.lib.buildtool.BuildTool",
-            "stopRequest",
-            &format!(
-                "Unsuccessful command ended with FailureDetail: {}",
-                detailed_exit_code
-                    .get_failure_detail()
-                    .map(blaze_protos::text_format::message_to_string)
-                    .unwrap_or_else(|| "null".to_owned())
-            ),
-        );
-    }
+    log_unsuccessful_command(&detailed_exit_code);
     let mut build_result = execution_phase.build_result.replace(new_build_result(
         start_time_millis,
         keep_going,
@@ -1438,9 +1432,9 @@ pub(crate) fn module_execution_hooks(
 }
 
 /// `BuildTool.stopRequest` of a request without an execution phase (`cquery`, `aquery`: their
-/// `editOptions` adds `--nobuild`): stops the clock and lets the `BuildCompleteEvent`
-/// subscribers print the build summary. `detailed_exit_code` is the result of
-/// `BuildTool.processRequest`.
+/// `editOptions` adds `--nobuild`): logs the INFO line of an unsuccessful command, stops the
+/// clock and lets the `BuildCompleteEvent` subscribers print the build summary.
+/// `detailed_exit_code` is the result of `BuildTool.processRequest`.
 ///
 /// `BuildSummaryStatsModule.buildComplete` prints `Elapsed time: ...` alone (no `ExecutionTool`
 /// was created, so `executorInit` set up no critical path computer) and `0 processes.`; the UI
@@ -1466,6 +1460,8 @@ pub(crate) fn stop_request_without_execution(
 ) -> blaze_query_engine::DetailedExitCode {
     let reporter = reporter(env);
     let mut result = build_result.borrow_mut();
+    // stopRequest's INFO line (BuildTool.java:1160), before the stop time.
+    log_unsuccessful_command(&to_runtime_detailed_exit_code(detailed_exit_code.clone()));
     // The stop time has to be captured before we send the BuildCompleteEvent.
     result.set_stop_time(JavaClock.current_time_millis());
     // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:1174 BuildTool.stopRequest
@@ -1508,24 +1504,83 @@ pub(crate) fn stop_request_without_execution(
     detailed_exit_code.clone()
 }
 
+/// `BuildTool.stopRequest`'s INFO line for an unsuccessful command (BuildTool.java:1160-1163;
+/// `%s` of the FailureDetail: its text format, or `null`). Nothing for a successful one.
+fn log_unsuccessful_command(detailed_exit_code: &DetailedExitCode) {
+    if !detailed_exit_code.is_success() {
+        blaze_util::server_logger::info(
+            "com.google.devtools.build.lib.buildtool.BuildTool",
+            "stopRequest",
+            &format!(
+                "Unsuccessful command ended with FailureDetail: {}",
+                detailed_exit_code
+                    .get_failure_detail()
+                    .map(blaze_protos::text_format::message_to_string)
+                    .unwrap_or_else(|| "null".to_owned())
+            ),
+        );
+    }
+}
+
+/// `BuildTool.processRequest` after a crash in its body (BuildTool.java:1002-1015): the
+/// `catch (Throwable throwable)` block takes the crash's exit code
+/// (`CrashFailureDetails.detailedExitCodeForThrowable`), and the `finally` block runs
+/// `stopRequest(result, crash, detailedExitCode)` in its "stopRequest" profile span; then the
+/// crash goes on to the dispatcher's handler (bugreport.rs `catch_command_crash`) with the same
+/// payload.
+///
+/// With a crash, `stopRequest` (BuildTool.java:1155-1190) keeps the crash and the exit code in
+/// the result, logs the INFO line and takes the stop time; it skips `markPhase(FINISH)` and the
+/// `BuildCompleteEvent`, so no subscriber adds its tool logs, and posts the `BuildToolLogs` event
+/// with what the collection holds ([`BepCommandSupport::post_build_tool_logs_after_crash`]).
+///
+/// The payload [`crate::project_options::StopRequestCheckStateCrash`] is the exception
+/// `stopRequest` itself throws at its start (see there): it goes on at once, with the result
+/// untouched.
+fn stop_request_after_crash(
+    payload: Box<dyn std::any::Any + Send>,
+    build_result: &RefCell<BuildResult>,
+    bep: Option<&Arc<BepCommandSupport>>,
+) -> ! {
+    if payload.is::<crate::project_options::StopRequestCheckStateCrash>() {
+        std::panic::resume_unwind(payload);
+    }
+    let crash = crate::bugreport::payload_message(payload.as_ref());
+    let detailed_exit_code =
+        crate::bugreport::CrashFailureDetails::detailed_exit_code_for_throwable(&crash);
+    {
+        let _c = blaze_util::profiler::Profiler::instance()
+            .profile(blaze_util::profiler::ProfilerTask::INFO, "stopRequest");
+        let mut result = build_result.borrow_mut();
+        result.set_unhandled_throwable(Some(crash));
+        result.set_detailed_exit_code(Arc::new(to_util_detailed_exit_code(&detailed_exit_code)));
+        log_unsuccessful_command(&detailed_exit_code);
+        // The stop time has to be captured before we send the BuildCompleteEvent.
+        result.set_stop_time(JavaClock.current_time_millis());
+        // Post the build tool logs event; the corresponding local files may be contributed from
+        // modules.
+        if let Some(bep) = bep {
+            bep.post_build_tool_logs_after_crash(&mut result);
+        }
+    }
+    std::panic::resume_unwind(payload)
+}
+
 /// The message of `BuildTool.stopRequest`'s interrupted `markPhase(FINISH)`: the error event and
 /// the failure detail of the exit code.
 const BUILD_INTERRUPTED_DURING_COMMAND_COMPLETION: &str =
     "Build interrupted during command completion";
 
-/// The `toString()` of the `InterruptedException` that `markPhase` throws, the cause of
-/// `stopRequest`'s warning: the memory profiler's sleeper is `Thread.sleep`
-/// (MemoryProfiler.java:101), whose exception message was measured on the oracle's embedded JDK;
-/// the record's cite is on blaze_exec dynamic/branch.rs `SLEEP_INTERRUPTED_MESSAGE`.
-const MARK_PHASE_INTERRUPTED_CAUSE: &str = "java.lang.InterruptedException: sleep interrupted";
-
 /// `BuildTool.stopRequest`'s `markPhase(FINISH)` with its `catch (InterruptedException e)`:
 /// `mark_phase` is the call's result. On an interrupt, the error event, and `true` (Java's
 /// `ie != null`).
 ///
-/// PORT: Java makes the call only when `crash == null`. A crash in the port is a panic, which
-/// unwinds past the command to the dispatcher's handler (bugreport.rs `catch_command_crash`), so
-/// none of `stopRequest` runs for a crash, and the guard holds wherever this runs.
+/// Java makes the call only when `crash == null`: the crash form of the build command's
+/// `stopRequest` ([`stop_request_after_crash`]) does not make it.
+///
+/// PORT: cquery and aquery have no crash form: a panic in their `processRequest` unwinds past
+/// the command to the dispatcher's handler (bugreport.rs `catch_command_crash`), and none of
+/// their `stopRequest` runs.
 // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:1172 BuildTool.stopRequest
 fn stop_request_finish_phase_interrupted(
     mark_phase: Result<(), blaze_util::thread_interrupt::InterruptedException>,
@@ -1560,7 +1615,13 @@ fn stop_request_interrupted_exit_code(
                 "Suppressed interrupted exception during stop request because already failing \
                  with: {detailed_exit_code}"
             ),
-            Some(MARK_PHASE_INTERRUPTED_CAUSE),
+            // The cause is the `toString()` of markPhase's InterruptedException; the memory
+            // profiler's sleeper is `Thread.sleep` (MemoryProfiler.java:101).
+            Some(&format!(
+                "{}: {}",
+                blaze_util::thread_interrupt::InterruptedException,
+                blaze_util::thread_interrupt::SLEEP_INTERRUPTED_MESSAGE
+            )),
         );
     }
     None
@@ -4330,6 +4391,59 @@ mod tests {
     use blaze_skyframe::{ErrorInfo, EvaluationResult, SkyFunctionException, Transience};
 
     use super::*;
+
+    /// BuildTool.java:1002-1015 and :1155-1190: a crash in `processRequest` still runs
+    /// `stopRequest`, which keeps the crash, its exit code (37) and the stop time in the result;
+    /// the same payload then goes on.
+    #[test]
+    fn blaze_only_a_crash_runs_the_crash_form_of_stop_request() {
+        let build_result = RefCell::new(BuildResult::new(0));
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            stop_request_after_crash(Box::new("RuntimeException: injected"), &build_result, None)
+        }))
+        .unwrap_err();
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"RuntimeException: injected")
+        );
+        let result = build_result.borrow();
+        assert_eq!(
+            result.get_unhandled_throwable(),
+            Some("RuntimeException: injected")
+        );
+        let detailed_exit_code = result.get_detailed_exit_code(
+            &blaze_buildtool::runtime::test_command_support::UtilDetailedExitCodes,
+        );
+        assert_eq!(
+            detailed_exit_code.get_exit_code().get_numeric_exit_code(),
+            37
+        );
+        assert!(result.get_stop_time() > 0);
+    }
+
+    /// BuildResult.java:125-128: the exception of `setUnhandledThrowable`'s `checkState` ends
+    /// `stopRequest` at its start, so the crash form leaves the result untouched and the payload
+    /// goes on as it came.
+    #[test]
+    fn blaze_only_the_check_state_crash_of_stop_request_skips_its_crash_form() {
+        let build_result = RefCell::new(BuildResult::new(0));
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            stop_request_after_crash(
+                Box::new(crate::project_options::StopRequestCheckStateCrash),
+                &build_result,
+                None,
+            )
+        }))
+        .unwrap_err();
+        assert!(payload.is::<crate::project_options::StopRequestCheckStateCrash>());
+        assert_eq!(
+            crate::bugreport::payload_message(payload.as_ref()),
+            "IllegalStateException"
+        );
+        let result = build_result.borrow();
+        assert_eq!(result.get_unhandled_throwable(), None);
+        assert_eq!(result.get_stop_time(), 0);
+    }
 
     /// BuildTool.java:1172-1178: an interrupted `markPhase(FINISH)` reports "Build interrupted
     /// during command completion" as an error, and `stopRequest` goes on with `ie` set.

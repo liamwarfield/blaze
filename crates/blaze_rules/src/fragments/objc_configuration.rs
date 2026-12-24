@@ -130,10 +130,15 @@ fn objc_configuration_methods(builder: &mut MethodsBuilder) {
 
         let attributes = rule_context.attributes();
         if attributes.is_attribute_value_explicitly_specified("alwayslink") {
+            // Java has no cast here. An `alwayslink` attribute of another type fails in `get` with
+            // RuleOrMacroInstance.getAttr's IllegalArgumentException (blaze_packages
+            // rule_or_macro_instance.rs `check_attr_type`), and a boolean attribute's values are
+            // `AttrValue::Bool`: `Type::Boolean`'s conversion and default (blaze_packages
+            // types/type_.rs) and a select's branch or default resolve to one.
             return Ok(match attributes.get("alwayslink", Type::Boolean) {
                 Some(AttrValue::Bool(b)) => b,
-                other => panic!(
-                    "ClassCastException: attribute alwayslink of {} is not a boolean: {other:?}",
+                other => unreachable!(
+                    "attribute alwayslink of {} is not a boolean: {other:?}",
                     rule_context.get_label()
                 ),
             });

@@ -101,21 +101,25 @@ pub(crate) fn create_skyframe_executor(
     create_skyframe_executor_with_options(env, env.get_options().clone(), top_level_build_options)
 }
 
-/// [`create_skyframe_executor`] for the commands that sync package loading themselves and report
-/// an `AbruptExitException` of that sync as "Unknown error: " followed by its message, with its
-/// detailed exit code (query, canonicalize-flags, mod). In Blaze the sync throws two such
-/// exceptions: Skyfocus's refusal of a change outside the active directories
-/// ([`SkyframeExecutorCreationError::Skyfocus`]) and a failed stat of a file a diff names
-/// ([`SkyframeExecutorCreationError::DiffStatFailed`]); the other creation errors are those of
-/// Java's `beforeCommand`, which the dispatcher reports as they are. For query and mod,
-/// `beforeCommand` refuses a focused graph first (CommandEnvironment.java:972), so Skyfocus's
-/// refusal reaches the prefix through canonicalize-flags only. `info` maps the same errors with
-/// [`creation_error_detailed_exit_code`] in its configuration supplier.
+/// [`create_skyframe_executor`] for the commands that sync package loading themselves and catch
+/// the exceptions of that sync with their own `catch` (query, canonicalize-flags, mod, and
+/// `info`'s build-language item): an `AbruptExitException` is reported with the catch's prefix
+/// ("Unknown error: " for query, canonicalize-flags and mod) and its detailed exit code, the
+/// sync's `InterruptedException` ([`SkyframeExecutorCreationError::SyncInterrupted`]) as the
+/// catch says. In Blaze the sync throws two such `AbruptExitException`s: Skyfocus's refusal of a
+/// change outside the active directories ([`SkyframeExecutorCreationError::Skyfocus`]) and a
+/// failed stat of a file a diff names ([`SkyframeExecutorCreationError::DiffStatFailed`]); the
+/// other creation errors are those of Java's `beforeCommand`, which the dispatcher reports as
+/// they are. For query and mod, `beforeCommand` refuses a focused graph first
+/// (CommandEnvironment.java:972), so Skyfocus's refusal reaches the prefix through
+/// canonicalize-flags only. `info`'s configuration supplier maps the same errors with
+/// [`creation_error_detailed_exit_code`].
 // Java: com/google/devtools/build/lib/runtime/commands/QueryEnvironmentBasedCommand.java:123 QueryEnvironmentBasedCommand.execInternal
 // Java: com/google/devtools/build/lib/runtime/commands/CanonicalizeCommand.java:181 CanonicalizeCommand.exec
 // Java: com/google/devtools/build/lib/bazel/commands/ModCommand.java:330 ModCommand.execInternal
 pub(crate) fn create_skyframe_executor_for_own_sync(
     env: &CommandEnvironment,
+    catch: &SyncCatch,
 ) -> Result<SkyframeExecutor, BlazeCommandResult> {
     create_skyframe_executor_internal(
         env,
@@ -124,9 +128,80 @@ pub(crate) fn create_skyframe_executor_for_own_sync(
         None,
         reporter(env),
         Default::default(),
-        "Unknown error: ",
+        catch,
     )
 }
+
+/// How a command catches the exceptions of the `syncPackageLoading` it runs: the prefix of the
+/// error event of an `AbruptExitException`, and what its `InterruptedException` gives. In Blaze
+/// that exception comes from the evaluation that applies the pending invalidations, where Bazel
+/// creates it with no message (AbstractQueueVisitor.java:589; the interrupts of the waits before
+/// it are caught at :276, :617 and :637 and only mark the visitor).
+pub(crate) struct SyncCatch {
+    /// Put before the message of the sync's `AbruptExitException` in its error event.
+    abrupt_exit_prefix: &'static str,
+    /// The message of the `Interrupted` detailed exit code, and of the error event if there is
+    /// one.
+    interrupted_message: &'static str,
+    /// Whether the interrupt is reported as an error event.
+    interrupted_event: bool,
+    /// Whether the catch sets the thread's interrupt again (`Thread.currentThread().interrupt()`)
+    /// before it reports.
+    reinterrupt: bool,
+}
+
+/// The dispatcher's catch, for the commands that analyze (BlazeCommandDispatcher.java:651-660):
+/// the interrupt is set again, then reported. The default of every creation that is not one of
+/// the commands below.
+/// PORT: the commands that create their executor again in `exec` (fetch, vendor, and the
+/// commands that re-parse their options) sync there a second time, where Java syncs once; an
+/// interrupt in that second sync gets this catch.
+pub(crate) const DISPATCHER_SYNC_CATCH: SyncCatch = SyncCatch {
+    abrupt_exit_prefix: "",
+    interrupted_message: "command interrupted while syncing package loading",
+    interrupted_event: true,
+    reinterrupt: true,
+};
+
+/// QueryEnvironmentBasedCommand.java:120-124 (`reportAndCreateInterruptResult`, :287-291).
+pub(crate) const QUERY_SYNC_CATCH: SyncCatch = SyncCatch {
+    abrupt_exit_prefix: "Unknown error: ",
+    interrupted_message: "query interrupted",
+    interrupted_event: true,
+    reinterrupt: false,
+};
+
+/// CanonicalizeCommand.java:175-182 (`handleInterruptedException`, :267-271).
+pub(crate) const CANONICALIZE_SYNC_CATCH: SyncCatch = SyncCatch {
+    abrupt_exit_prefix: "Unknown error: ",
+    interrupted_message: "canonicalization interrupted",
+    interrupted_event: true,
+    reinterrupt: false,
+};
+
+/// ModCommand.java:324-331: "mod command interrupted: " followed by the exception's message,
+/// null for the exception of AbstractQueueVisitor.java:589 (see [`SyncCatch`]).
+/// PORT: an interrupt that Java's sync takes in a JDK wait (the futures of
+/// FileSystemValueCheckerInferringAncestors.java:207) carries the JDK's exception and message;
+/// that point of the sync is not interruptible in Blaze.
+pub(crate) const MOD_SYNC_CATCH: SyncCatch = SyncCatch {
+    abrupt_exit_prefix: "Unknown error: ",
+    interrupted_message: "mod command interrupted: null",
+    interrupted_event: true,
+    reinterrupt: false,
+};
+
+/// `info`'s `exec` around `ensureSyncPackageLoading` for an item that needs it
+/// (InfoCommand.java:226, :257): its `InterruptedException` gives "info interrupted" with no
+/// event (:274-276).
+/// PORT: Java's `exec` returns the code of the sync's `AbruptExitException` with no event
+/// (:265-266); here it is reported as an error event, as for the other commands.
+pub(crate) const INFO_SYNC_CATCH: SyncCatch = SyncCatch {
+    abrupt_exit_prefix: "",
+    interrupted_message: "info interrupted",
+    interrupted_event: false,
+    reinterrupt: false,
+};
 
 /// `BlazeRuntime.afterCommand` for the command's executor, run when dropped (so on every exit
 /// path of the command, unwinding included): first `SkyframeExecutor.notifyCommandComplete`,
@@ -237,7 +312,7 @@ pub(crate) fn create_skyframe_executor_reporting_to(
         execution,
         event_handler,
         Default::default(),
-        "",
+        &DISPATCHER_SYNC_CATCH,
     )
 }
 
@@ -257,7 +332,7 @@ pub(crate) fn create_skyframe_executor_with_execution_and_repo_precomputed(
         execution,
         reporter(env),
         repo_precomputed,
-        "",
+        &DISPATCHER_SYNC_CATCH,
     )
 }
 
@@ -274,7 +349,7 @@ pub(crate) fn create_skyframe_executor_with_repo_precomputed(
         None,
         reporter(env),
         repo_precomputed,
-        "",
+        &DISPATCHER_SYNC_CATCH,
     )
 }
 
@@ -321,7 +396,7 @@ fn create_skyframe_executor_internal(
     execution: Option<blaze_sky_top::execution_phase::ExecutionSetup>,
     event_handler: Arc<dyn ExtendedEventHandler>,
     repo_precomputed: blaze_repo_rules::registration::RepoPrecomputedValues,
-    sync_abrupt_exit_prefix: &str,
+    catch: &SyncCatch,
 ) -> Result<SkyframeExecutor, BlazeCommandResult> {
     let keep_going = options
         .get_options::<KeepGoingOption>()
@@ -408,12 +483,26 @@ fn create_skyframe_executor_internal(
         }
     }
     created.map_err(|e| {
+        // The InterruptedException of syncPackageLoading, caught by the command that synced
+        // (see SyncCatch).
+        if let SkyframeExecutorCreationError::SyncInterrupted = e {
+            if catch.reinterrupt {
+                blaze_util::thread_interrupt::interrupt_current();
+            }
+            if catch.interrupted_event {
+                env.get_reporter()
+                    .handle(&Event::error(catch.interrupted_message));
+            }
+            return BlazeCommandResult::detailed_exit_code(
+                crate::dispatcher::interrupted_detailed_exit_code(catch.interrupted_message),
+            );
+        }
         // The AbruptExitExceptions of syncPackageLoading, prefixed by the commands that catch
         // them themselves (see create_skyframe_executor_for_own_sync).
         let reported = match &e {
             SkyframeExecutorCreationError::Skyfocus(_)
             | SkyframeExecutorCreationError::DiffStatFailed(_) => {
-                format!("{sync_abrupt_exit_prefix}{e}")
+                format!("{}{e}", catch.abrupt_exit_prefix)
             }
             _ => e.to_string(),
         };
@@ -452,8 +541,9 @@ pub(crate) fn creation_error_detailed_exit_code(
         },
         // The dispatcher's catch of syncPackageLoading's InterruptedException
         // (BlazeCommandDispatcher.java:651-656): its message,
-        // InterruptedFailureDetails.detailedExitCode(message). The error event is
-        // create_skyframe_executor_internal's, the variant's Display (the same text).
+        // InterruptedFailureDetails.detailedExitCode(message). Not reached from
+        // create_skyframe_executor_internal or info's configuration supplier, which catch the
+        // variant themselves; kept so that the mapping stays total.
         SkyframeExecutorCreationError::SyncInterrupted => FailureDetail {
             message: "command interrupted while syncing package loading".to_string(),
             category: Some(Category::Interrupted(failure_details::Interrupted {
@@ -543,7 +633,8 @@ impl QueryCommand {
         // env.syncPackageLoading(options)
         // Java: com/google/devtools/build/lib/runtime/commands/QueryEnvironmentBasedCommand.java:111 QueryEnvironmentBasedCommand.execInternal
         prepare_package_loading(env.get_package_locator(), env.get_ui_event_handler());
-        let skyframe_executor = match create_skyframe_executor_for_own_sync(env) {
+        let skyframe_executor = match create_skyframe_executor_for_own_sync(env, &QUERY_SYNC_CATCH)
+        {
             Ok(e) => e,
             Err(result) => return result,
         };

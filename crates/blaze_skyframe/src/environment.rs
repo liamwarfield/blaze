@@ -1186,21 +1186,20 @@ impl<'a> Environment<'a> {
                     node: nodes[i].clone(),
                 })
                 .collect();
-            let registrations = self.run.register_deferred_deps(&requester, &undone_deps);
-            for (dep, (registered_done, generation)) in undone_deps.into_iter().zip(registrations) {
-                self.st.deferred.push(DeferredDep {
-                    key: dep.key,
-                    node: dep.node,
-                    registered_done,
-                    generation,
-                });
-            }
+            let registered = self.run.register_deferred_deps(&requester, &undone_deps);
+            self.st.deferred.extend(registered);
             for &i in &undone {
                 entries[i] = Some(PENDING.clone());
             }
             return Ok(entries.into_iter().map(|e| e.expect("filled")).collect());
         }
-        let undone_keys: Vec<SkyKey> = undone.iter().map(|&i| canonical_keys[i].clone()).collect();
+        let undone_deps: Vec<PendingDep> = undone
+            .iter()
+            .map(|&i| PendingDep {
+                key: canonical_keys[i].clone(),
+                node: nodes[i].clone(),
+            })
+            .collect();
         if let Some(pre_fetch) = &mut self.pre_fetch {
             pre_fetch()?;
         }
@@ -1209,7 +1208,7 @@ impl<'a> Environment<'a> {
             node: self.node,
             old_deps: &self.st.old_deps,
         };
-        let results = self.run.eval_keys(&undone_keys, Some(&requester));
+        let results = self.run.eval_requested_deps(undone_deps, &requester);
         for (&i, r) in undone.iter().zip(results) {
             let entry = self.run.entry_seen_in_normal_evaluation(r);
             if entry.kind == DoneKind::Rewound {

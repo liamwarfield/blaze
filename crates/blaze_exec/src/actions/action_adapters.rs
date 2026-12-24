@@ -107,6 +107,18 @@ pub fn as_blaze_artifact(input: &ActionInputRef) -> Option<&BlazeArtifact> {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ArtifactTreeArtifactFactory;
 
+/// The blaze_actions artifact behind the `parent` the action cache checker passes to the tree
+/// factory. Java casts it, `(SpecialArtifact) artifact` after `artifact.isTreeArtifact()`
+/// (ActionCacheChecker.java:324-325), a cast that cannot fail. The factory's only caller,
+/// `ActionCacheChecker::load_cached_output_metadata`, passes an output of
+/// `CacheCheckAction::get_outputs` with `is_tree_artifact`; the only production
+/// `CacheCheckAction` is the executor's `CacheCheckActionAdapter`, which builds its outputs
+/// with `artifact_input`. `construct_proxy_tree_metadata` passes its own `parent` on.
+fn tree_parent(parent: &ActionInputRef) -> &BlazeArtifact {
+    as_blaze_artifact(parent)
+        .unwrap_or_else(|| unreachable!("a tree artifact parent is not an Artifact: {parent}"))
+}
+
 impl super::action_cache_checker::TreeArtifactFactory for ArtifactTreeArtifactFactory {
     // Java: com/google/devtools/build/lib/actions/Artifact.java:1089 TreeFileArtifact.createTreeOutput
     fn create_tree_output(
@@ -114,8 +126,7 @@ impl super::action_cache_checker::TreeArtifactFactory for ArtifactTreeArtifactFa
         parent: &ActionInputRef,
         parent_relative_path: &PathFragment,
     ) -> ActionInputRef {
-        let parent = as_blaze_artifact(parent)
-            .unwrap_or_else(|| panic!("ClassCastException: {parent} is not a SpecialArtifact"));
+        let parent = tree_parent(parent);
         artifact_input(&BlazeArtifact::create_tree_output(
             parent,
             parent_relative_path.clone(),
@@ -124,8 +135,7 @@ impl super::action_cache_checker::TreeArtifactFactory for ArtifactTreeArtifactFa
 
     // Java: com/google/devtools/build/lib/actions/Artifact.java:966 ArchivedTreeArtifact.createForTree
     fn create_archived_tree_artifact(&self, parent: &ActionInputRef) -> ActionInputRef {
-        let parent = as_blaze_artifact(parent)
-            .unwrap_or_else(|| panic!("ClassCastException: {parent} is not a SpecialArtifact"));
+        let parent = tree_parent(parent);
         artifact_input(&BlazeArtifact::create_archived_tree_artifact_for_tree(
             parent,
         ))
@@ -150,9 +160,7 @@ impl super::action_cache_checker::TreeArtifactFactory for ArtifactTreeArtifactFa
         super::TreeArtifactValue,
         super::cache::output_metadata_store::IoOrInterruptedException,
     > {
-        let parent_path = as_blaze_artifact(parent)
-            .unwrap_or_else(|| panic!("ClassCastException: {parent} is not a SpecialArtifact"))
-            .get_path();
+        let parent_path = tree_parent(parent).get_path();
         // Java: TreeArtifactValue.newBuilder(parent); putChild for each visited child.
         // PORT: Java's visitTree runs the visitor on several threads and synchronizes on the
         // builder; the port's visitTree is sequential (see `TreeArtifactValue::visit_tree`).

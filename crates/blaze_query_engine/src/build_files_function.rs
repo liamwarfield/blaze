@@ -43,7 +43,7 @@ impl QueryFunctionBase for BuildFilesFunction {
     }
 }
 
-impl<T: Clone + 'static> QueryFunction<T> for BuildFilesFunction {
+impl<T: Clone + Send + Sync + 'static> QueryFunction<T> for BuildFilesFunction {
     // Java: com/google/devtools/build/lib/query2/engine/BuildFilesFunction.java:45 BuildFilesFunction.eval
     fn eval(
         &self,

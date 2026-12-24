@@ -17,7 +17,7 @@ pub struct QueryExpressionContext<T> {
     context: IndexMap<String, Arc<dyn ThreadSafeMutableSet<T>>>,
 }
 
-impl<T> Clone for QueryExpressionContext<T> {
+impl<T: Send + Sync> Clone for QueryExpressionContext<T> {
     fn clone(&self) -> Self {
         QueryExpressionContext {
             context: self.context.clone(),
@@ -25,7 +25,7 @@ impl<T> Clone for QueryExpressionContext<T> {
     }
 }
 
-impl<T> QueryExpressionContext<T> {
+impl<T: Send + Sync> QueryExpressionContext<T> {
     /// Returns the value bound to the specified variable given by `name`, or `None` if there is
     /// no such binding.
     // Java: com/google/devtools/build/lib/query2/engine/QueryExpressionContext.java:42 QueryExpressionContext.get

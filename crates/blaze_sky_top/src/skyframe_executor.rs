@@ -155,11 +155,10 @@ pub enum SkyframeExecutorCreationError {
     /// (`blaze_repo_rules::setup`, Blaze only).
     #[error("{0}")]
     ExternalRepos(String),
-    /// The repository setup failed with an `ExternalRepository` code (message and code name):
-    /// `CommandEnvironment.<init>`'s refusal of a non-positive `--http_max_parallel_downloads`,
-    /// or a check of `BazelRepositoryModule.beforeCommand` that no module made for this command
-    /// (a caller of `create` without the runtime's module; with it, the module's
-    /// `beforeCommand` fails the command before any executor).
+    /// The repository setup failed with an `ExternalRepository` code (message and code name): a
+    /// check of `BazelRepositoryModule.beforeCommand` that no module made for this command (a
+    /// caller of `create` without the runtime's module; with it, the module's `beforeCommand`
+    /// fails the command before any executor).
     #[error("{message}")]
     Bzlmod { message: String, code: &'static str },
     /// `setBaselineConfiguration` failed (the exec transition could not be loaded or applied).
@@ -2142,9 +2141,10 @@ impl SkyframeExecutor {
         }
         // Java: case DetailedException detailedException ->
         //     throw new InvalidConfigurationException(detailedException.getDetailedExitCode(), e);
-        // PORT: the DetailedExceptions that reach the configuration functions are
-        // ToolchainExceptions (a bad --host_platform / --platforms target). Their detailed exit
-        // code is their cause's when the cause is a DetailedException
+        // PORT: ToolchainExceptions (a bad --host_platform / --platforms target) are asked
+        // first, in the form their wrapper's code needs; the other DetailedExceptions follow
+        // (`detailed_exception_failure_detail`, below). A ToolchainException's detailed exit
+        // code is its cause's when the cause is a DetailedException
         // (`ToolchainException.getDetailedExitCode`): a platform whose package could not be
         // loaded because a remote file was evicted gives `Filesystem.REMOTE_FILE_EVICTED` (exit
         // code 39), which the dispatcher retries. Otherwise the wrapper carries the Toolchain code
@@ -2196,6 +2196,37 @@ impl SkyframeExecutor {
                 e.get_message(),
                 format!("ExternalDeps.{code_name}"),
             ));
+        }
+        // Java's `case DetailedException` for every other class: the cause's detailed exit code
+        // in an InvalidConfigurationException with the cause's message
+        // (InvalidConfigurationException.java:62). The classes are those of
+        // `skyframe_error_processor::detailed_exception_failure_detail` (its contract lists them);
+        // any other exception falls to the cycle check and the IllegalStateException below.
+        if !wrap_any_exception
+            && let Some(e) = error.get_exception()
+            && let Some(failure_detail) =
+                crate::skyframe_error_processor::detailed_exception_failure_detail(e)
+        {
+            let detailed_exit_code = blaze_packages::exceptions::DetailedExitCode::from_util(
+                &blaze_util::DetailedExitCode::of(failure_detail),
+            );
+            let message = e.to_string();
+            let wrapped = match detailed_exit_code.code {
+                blaze_packages::exceptions::FailureCode::PackageLoading(code) => {
+                    InvalidConfigurationException::with_package_loading_code(
+                        message.clone(),
+                        code as i32,
+                    )
+                }
+                blaze_packages::exceptions::FailureCode::Other(name) => {
+                    InvalidConfigurationException::with_wrapped_failure_code(message.clone(), name)
+                }
+            };
+            return Err(if detailed_exit_code.message == message {
+                wrapped
+            } else {
+                wrapped.with_detail_message(detailed_exit_code.message)
+            });
         }
         if wrap_any_exception {
             // Wrap exceptions related to loading.
@@ -2854,17 +2885,12 @@ fn construct_no_cycle_target_parsing_exception(
 /// `DetailedException.getDetailedExitCode(exception)` of the first exception of the cause chain
 /// that has one.
 ///
-/// PORT: `DetailedException` is a Java interface; the exception classes recognised are those of
-/// `skyframe_error_processor::detailed_exception_failure_detail` and `TargetParsingException`.
-/// The ported `TargetParsingException` does not hold its cause's exit code (see
-/// `TargetPatternPhaseDetailedError`): its own `TargetPatterns` code is returned.
+/// PORT: `DetailedException` is a Java interface; the classes are those of
+/// `skyframe_error_processor::detailed_exception_failure_detail` (its contract lists them).
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3262 SkyframeExecutor.traverseExceptionChain
 fn traverse_exception_chain(
     top_level_exception: &blaze_skyframe::SkyError,
 ) -> Option<blaze_query_engine::DetailedExitCode> {
-    if let Some(tpe) = top_level_exception.downcast_ref::<TargetParsingException>() {
-        return Some(target_parsing_detailed_exit_code(tpe));
-    }
     if let Some(failure_detail) =
         crate::skyframe_error_processor::detailed_exception_failure_detail(top_level_exception)
     {
@@ -2878,9 +2904,6 @@ fn traverse_exception_chain(
             break;
         };
         traverse_exception = cause;
-        if let Some(tpe) = traverse_exception.downcast_ref::<TargetParsingException>() {
-            return Some(target_parsing_detailed_exit_code(tpe));
-        }
         if let Some(failure_detail) =
             crate::skyframe_error_processor::detailed_exception_failure_detail_of(
                 traverse_exception,

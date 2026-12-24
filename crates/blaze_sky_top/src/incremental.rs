@@ -57,6 +57,7 @@ use blaze_skyframe::{
 };
 use blaze_starlark::StarlarkSemantics;
 use blaze_util::io::timestamp_granularity_monitor::TimestampGranularityMonitor;
+use blaze_util::thread_interrupt::InterruptedException;
 use blaze_vfs::{ModifiedFileSet, Path, Root, RootedPath};
 use indexmap::IndexSet;
 use parking_lot::{Mutex, RwLock};
@@ -271,9 +272,10 @@ pub struct SkyframeIncrementalState {
     /// of a file a diff names failed), taken by the executor's creation
     /// ([`SkyframeIncrementalState::take_handle_diffs_abrupt_exit`]).
     handle_diffs_abrupt_exit: Mutex<Option<blaze_util::DetailedExitCode>>,
-    /// `handleDiffs` threw `InterruptedException` out of the sync of this command (the
-    /// evaluation that applies the pending invalidations was interrupted), taken by the
-    /// executor's creation ([`SkyframeIncrementalState::take_sync_interrupted`]).
+    /// `handleDiffs` threw `InterruptedException` out of the sync of this command (a diff
+    /// awareness's `getDiff`, or the evaluation that applies the pending invalidations, was
+    /// interrupted), taken by the executor's creation
+    /// ([`SkyframeIncrementalState::take_sync_interrupted`]).
     sync_interrupted: std::sync::atomic::AtomicBool,
     /// The `actionCountByMnemonic` of the server's `SkyframeBuildView`: cumulative over the
     /// server's commands (`ActionLookupValueProgressReceiver.reset` does not clear it, and the
@@ -1227,11 +1229,10 @@ impl SkyframeIncrementalState {
                     blaze_util::profiler::ProfilerTask::INFO,
                     "setDeletedPackages",
                 ));
-                // Java's handleDiffs runs on every graph, also a new one: it evaluates the
-                // ignored subdirectories (new nodes) before it takes the diff awareness's view,
-                // and a first view is EVERYTHING_MODIFIED, so the missing-diff check stats the
-                // nodes just made after the watches exist (review round 2, S1-C).
-                // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3775 SkyframeExecutor.handleDiffs
+                // Java's handleDiffs (SkyframeExecutor.java:3774) runs on every graph, also a new
+                // one: it evaluates the ignored subdirectories (new nodes) before it takes the diff
+                // awareness's view, and a first view is EVERYTHING_MODIFIED, so the missing-diff
+                // check stats the nodes just made after the watches exist.
                 let evaluator = builder.build();
                 inputs
                     .progress_receiver
@@ -1250,9 +1251,13 @@ impl SkyframeIncrementalState {
                 );
                 if !completed {
                     // handleDiffs threw before handleClientEnvironmentChanges and
-                    // handleRepositoryEnvironmentChanges (SkyframeExecutor.java:3861-3862): Java's
-                    // previous environments stay empty, so its next handleDiffs injects every
-                    // variable. `note_new_graph` recorded them above; they are taken back.
+                    // handleRepositoryEnvironmentChanges (SkyframeExecutor.java:3861-3862). Java's
+                    // previous environments stay as they were (resetEvaluator, :1176-1188, does not
+                    // clear them), and the new graph has no environment node: its next handleDiffs
+                    // injects every variable, and what it invalidates for a variable gone since
+                    // names no node (injectEnvironmentValues, :3895-3916). `note_new_graph`
+                    // recorded the environments above; they are taken back, which leaves the same
+                    // graph.
                     // PORT: Java's isCleanBuild stays true (:3863 is not reached); Blaze's next
                     // sync takes the kept-graph path with is_clean_build false, which only
                     // schedules the diff-check status message (:3832).
@@ -1560,8 +1565,9 @@ impl SkyframeIncrementalState {
             );
             if !completed {
                 // handleDiffs threw (a Skyfocus refusal, a failed stat, an interrupt): Java leaves
-                // syncPackageLoading before SkyframeExecutor.java:3861-3863. The creation takes
-                // the reason and gives the graph back.
+                // it before SkyframeExecutor.java:3861-3863, and with it
+                // SequencedSkyframeExecutor.sync (SequencedSkyframeExecutor.java:306). The creation
+                // takes the reason and gives the graph back.
                 return Some(evaluator);
             }
 
@@ -1721,7 +1727,7 @@ impl SkyframeIncrementalState {
     /// whole), then the external and output files. Returns the evaluator and whether
     /// `handleDiffs` returned normally: false when it threw (a Skyfocus refusal, a failed stat, an
     /// interrupt), whose reason the executor's creation takes from the incremental state.
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3775 SkyframeExecutor.handleDiffs
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3774 SkyframeExecutor.handleDiffs
     fn handle_diffs(
         state: &SkyframeIncrementalState,
         _inner: &mut Inner,
@@ -1739,7 +1745,17 @@ impl SkyframeIncrementalState {
             ..EvaluationContext::default()
         };
         let mut diff_awareness = state.diff_awareness.lock();
-        let diffs = Self::get_diffs(state, &mut diff_awareness, &evaluator, &ctx, inputs);
+        let diffs = match Self::get_diffs(state, &mut diff_awareness, &evaluator, &ctx, inputs) {
+            Ok(diffs) => diffs,
+            Err(InterruptedException) => {
+                // diffAwarenessManager.getDiff's InterruptedException (SkyframeExecutor.java:3807)
+                // leaves handleDiffs before any diff is applied or marked processed.
+                state
+                    .sync_interrupted
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                return (evaluator, false);
+            }
+        };
         let mut modified_files_by_path_entry = Vec::new();
         let mut path_entries_without_diff_information = Vec::new();
         for (path_entry, modified_file_set) in diffs {
@@ -1845,18 +1861,18 @@ impl SkyframeIncrementalState {
         (evaluator, completed)
     }
 
-    /// The part of `handleDiffs` that asks the diff awareness of each package path entry for its
-    /// changes: the evaluation of the ignored subdirectories (`.bazelignore`), then
-    /// `diffAwarenessManager.getDiff` per entry. The evaluation does not take an interrupt
-    /// (Java's `callUninterruptibly`): the interrupt is set again once it returned.
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3775 SkyframeExecutor.handleDiffs
+    /// The part of `handleDiffs` (SkyframeExecutor.java:3786-3822) that asks the diff awareness of
+    /// each package path entry for its changes: the evaluation of the ignored subdirectories
+    /// (`.bazelignore`), then `diffAwarenessManager.getDiff` per entry. The evaluation does not
+    /// take an interrupt (Java's `callUninterruptibly`): the interrupt is set again once it
+    /// returned.
     fn get_diffs(
         state: &SkyframeIncrementalState,
         diff_awareness: &mut DiffAwarenessSync,
         evaluator: &Evaluator,
         ctx: &EvaluationContext,
         inputs: &SyncInputs<'_>,
-    ) -> Vec<(Root, ProcessableModifiedFileSet)> {
+    ) -> Result<Vec<(Root, ProcessableModifiedFileSet)>, InterruptedException> {
         let pkg_roots: Vec<Root> = inputs.pkg_locator.read().get_path_entries().to_vec();
         let workspace_path = Some(inputs.directories.get_workspace().clone());
         // evaluateSkyKeys(eventHandler, ImmutableList.of(IgnoredSubdirectoriesValue.key()))
@@ -1900,12 +1916,12 @@ impl SkyframeIncrementalState {
                 &path_entry,
                 &ignored_paths,
                 &options,
-            );
+            )?;
             // PORT: with one package path entry Java hands the diff's workspace info to its
             // WorkspaceInfoFromDiffReceiver; Bazel's ignores it.
             diffs.push((path_entry, modified_file_set));
         }
-        diffs
+        Ok(diffs)
     }
 
     /// The invalidations and injections of the files a complete diff names.

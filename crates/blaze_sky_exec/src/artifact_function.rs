@@ -520,8 +520,10 @@ fn create_source_value(
             .as_any()
             .downcast_ref::<FileArtifactValue>()
         else {
-            // Java: the metadata of a FileStatusWithMetadata is always a FileArtifactValue.
-            panic!("ClassCastException: stat metadata is not a FileArtifactValue");
+            // Java's `getMetadata()` returns a `FileArtifactValue`, so it has no cast. The only
+            // production `blaze_vfs::StatMetadata` implementation is blaze_exec's
+            // `FileArtifactValue`; blaze_sky_loading's other two are in its tests.
+            unreachable!("stat metadata is not a FileArtifactValue");
         };
         let metadata = metadata.clone();
         use crate::metadata_consumer_for_metrics::MetadataConsumerForMetrics as _;
@@ -812,9 +814,13 @@ pub(crate) fn get_input_dep_or_throw(
             .get_or_throw_with(k, catch_input_dep_exception)
             .map(|v| v.map(InputDepValue::Action));
     }
+    // Java takes any `SkyKey` here, so it has no cast. Both callers pass keys of action
+    // inputs only: `compute_artifact_nested_set` its set's `get_direct_dep_keys`, and
+    // `ActionExecutionFunction`'s exception handler the keys of `get_input_dep_keys`; each is
+    // `artifact_key` of a leaf or an `ArtifactNestedSetKey`.
     let k = key
         .downcast::<ArtifactNestedSetKey>()
-        .unwrap_or_else(|| panic!("ClassCastException: {key:?} is not the key of an action input"));
+        .unwrap_or_else(|| unreachable!("{key:?} is not the key of an action input"));
     result
         .get_or_throw_with(k, catch_input_dep_exception)
         .map(|v| v.map(|v| InputDepValue::NestedSet(*v)))

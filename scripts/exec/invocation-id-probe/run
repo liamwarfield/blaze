@@ -1,0 +1,161 @@
+#!/bin/bash
+# invocation-id-probe: does the oracle crash when two commands in a row share --invocation_id
+# and nothing changes between them? (exec-6 REMAINING row 70: ExecutionProgressReceiver.evaluated,
+# ExecutionProgressReceiver.java:130, `Preconditions.checkNotNull(newValue)` on a BUILD_DRIVER
+# root that is done before the evaluation.)
+#
+# usage: scripts/exec/invocation-id-probe/run start OUTDIR
+#        scripts/exec/invocation-id-probe/run help
+#
+# `start` refuses if OUTDIR exists or if a root-* user unit is active. Otherwise it creates OUTDIR
+# and runs the cases below as one job:
+#   systemd-run --user --collect --wait -P --same-dir -p MemoryMax=12G -p MemorySwapMax=0
+#               -p RuntimeMaxSec=900
+# with no unit name of its own, so the job stays in the agents' slice. Inside the job (the
+# `cases` subcommand, not for direct use), with the oracle
+# ~/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64, one workspace OUTDIR/ws (an empty MODULE.bazel
+# and one genrule //:g), one output user root OUTDIR/ur, and the startup option
+# --max_idle_secs=60 on every command:
+#   first    build --jobs=4 --invocation_id=00000000-0000-4000-8000-000000000001 //:g
+#   control  build --jobs=4 --invocation_id=00000000-0000-4000-8000-000000000002 //:g
+#   repeat   build --jobs=4 --invocation_id=00000000-0000-4000-8000-000000000002 //:g
+# Each build also gets the shared repository cache, --color=no and --curses=no. No other command
+# runs between `control` and `repeat`. `info` is never used, because a command of its own could
+# reset BUILD_ID between them. The server pid after each case comes from the output base's
+# server/server.pid.txt file.
+#
+# After a case that exits non-zero, the job waits up to 60 s until no process names OUTDIR/ur on
+# its command line. If one is still left, it runs `shutdown` and waits again. At the end it runs
+# `shutdown` and waits the same way. The job ends with exit 0 when the cases ran; each case's own
+# exit code is in OUTDIR/<case>.exit.
+#
+# Raw output, kept and never quoted: OUTDIR/<case>.out, OUTDIR/<case>.err, OUTDIR/logs/log-<n>
+# (copies of the output base's java.log* and server/jvm.out, given neutral names because
+# Bazel's log names hold the host and user names; OUTDIR/logs-index.txt maps them back).
+#
+# OUTDIR/summary.txt holds no output text and no path, only:
+#   - each case's exit code, whether its server pid equals the previous case's, and whether a
+#     server was left after the waits;
+#   - per raw file, the number of lines that match each fixed marker (java.lang.NullPointerException,
+#     ExecutionProgressReceiver.evaluated, ExecutionProgressReceiver.java:130, "crashed").
+# It is written only if it contains neither the home directory nor "/home/". Otherwise summary.err
+# says so and the job exits 1.
+#
+# May fetch registry files into the repository cache (allowed for oracle probes).
+set -u
+self=$(readlink -f "$0")
+oracle=$HOME/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64
+id1=00000000-0000-4000-8000-000000000001
+id2=00000000-0000-4000-8000-000000000002
+
+usage() { sed -n 2,44p "$self"; exit "$1"; }
+
+server_left() { pgrep -f -- "$1/ur" > /dev/null; }
+
+wait_no_server() {
+  # $1 OUTDIR, $2 label. Appends one line to OUTDIR/waits.txt.
+  local i
+  for i in $(seq 60); do
+    server_left "$1" || { echo "$2 none-left-after ${i}s" >> "$1/waits.txt"; return 0; }
+    sleep 1
+  done
+  "$oracle" --output_user_root="$1/ur" --max_idle_secs=60 shutdown > /dev/null 2>&1
+  for i in $(seq 60); do
+    server_left "$1" || { echo "$2 none-left-after-shutdown ${i}s" >> "$1/waits.txt"; return 0; }
+    sleep 1
+  done
+  echo "$2 server-left" >> "$1/waits.txt"
+  return 1
+}
+
+pid_file() {
+  # Prints the output base's server pid, or "none".
+  local f
+  f=$(find "$1/ur" -mindepth 3 -maxdepth 3 -path '*/server/server.pid.txt' 2> /dev/null | head -1)
+  if [ -n "$f" ] && [ -s "$f" ]; then tr -d '\n' < "$f"; else echo none; fi
+}
+
+cases() {
+  local out=$1 ws=$1/ws c id
+  mkdir "$ws" "$out/logs" || exit 2
+  : > "$ws/MODULE.bazel"
+  cat > "$ws/BUILD" <<'BLD'
+genrule(
+    name = "g",
+    outs = ["g.txt"],
+    cmd = "echo g > $@",
+)
+BLD
+  : > "$out/waits.txt"
+  cd "$ws" || exit 2
+  for c in first control repeat; do
+    case $c in first) id=$id1 ;; *) id=$id2 ;; esac
+    "$oracle" --output_user_root="$out/ur" --max_idle_secs=60 build --jobs=4 \
+      --invocation_id="$id" --repository_cache="$HOME/.cache/blaze/repo-cache" \
+      --color=no --curses=no //:g > "$out/$c.out" 2> "$out/$c.err"
+    echo $? > "$out/$c.exit"
+    pid_file "$out" > "$out/$c.pid"
+    if [ "$(cat "$out/$c.exit")" != 0 ]; then wait_no_server "$out" "$c"; fi
+  done
+  "$oracle" --output_user_root="$out/ur" --max_idle_secs=60 shutdown > /dev/null 2>&1
+  wait_no_server "$out" end
+  local f n=0
+  : > "$out/logs-index.txt"
+  for f in $(find "$out/ur" -mindepth 2 -maxdepth 3 \( -name 'java.log*' -o -path '*/server/jvm.out' \) 2> /dev/null | sort); do
+    n=$((n + 1))
+    cp -L "$f" "$out/logs/log-$n"
+    echo "log-$n $(basename "$f")" >> "$out/logs-index.txt"
+  done
+  python3 -I - "$out" <<'PY'
+import os, sys
+out = sys.argv[1]
+markers = ["java.lang.NullPointerException", "ExecutionProgressReceiver.evaluated",
+           "ExecutionProgressReceiver.java:130", "crashed"]
+lines = []
+prev = None
+waits = {}
+for w in open(os.path.join(out, "waits.txt")).read().split("\n"):
+    if w:
+        k, v = w.split(" ", 1)
+        waits[k] = v
+for c in ["first", "control", "repeat"]:
+    code = open(os.path.join(out, c + ".exit")).read().strip()
+    pid = open(os.path.join(out, c + ".pid")).read().strip()
+    same = "n/a" if prev is None else ("yes" if pid == prev and pid != "none" else "no")
+    prev = pid
+    lines.append(f"case {c} exit {code} same-server-as-previous {same} wait {waits.get(c, 'not-needed')}")
+lines.append(f"end wait {waits.get('end', 'missing')}")
+files = [c + s for c in ["first", "control", "repeat"] for s in (".out", ".err")]
+files += ["logs/" + n for n in sorted(os.listdir(os.path.join(out, "logs")))]
+for name in files:
+    text = open(os.path.join(out, name), encoding="utf-8", errors="replace").read().split("\n")
+    counts = " ".join(f"{m}={sum(1 for l in text if m in l)}" for m in markers)
+    lines.append(f"file {name} lines {len(text)} {counts}")
+summary = "\n".join(lines) + "\n"
+home = os.path.expanduser("~")
+if home in summary or "/home/" in summary:
+    open(os.path.join(out, "summary.err"), "w").write("summary held a home path; not written\n")
+    sys.exit(1)
+open(os.path.join(out, "summary.txt"), "w").write(summary)
+PY
+}
+
+case "${1:-}" in
+  help|"") usage 0 ;;
+  start)
+    [ $# -eq 2 ] || usage 2
+    if [ -e "$2" ]; then echo "invocation-id-probe: $2 exists; refusing" >&2; exit 2; fi
+    if [ -n "$(systemctl --user list-units --state=active --no-legend 'root-*' 2> /dev/null)" ]; then
+      echo "invocation-id-probe: a root-* unit is active; refusing" >&2; exit 2
+    fi
+    mkdir "$2" || exit 2
+    out=$(readlink -f "$2")
+    exec systemd-run --user --collect --wait -P --same-dir -p MemoryMax=12G -p MemorySwapMax=0 \
+      -p RuntimeMaxSec=900 "$self" cases "$out"
+    ;;
+  cases)
+    [ $# -eq 2 ] && [ -d "$2" ] && [ ! -e "$2/ws" ] || usage 2
+    cases "$2"
+    ;;
+  *) usage 2 ;;
+esac

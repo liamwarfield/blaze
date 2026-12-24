@@ -39,7 +39,7 @@ impl RdepsFunction {
     /// Compute the transitive closure of the universe, then breadth-first search from the
     /// argument towards the universe while staying within the transitive closure.
     // Java: com/google/devtools/build/lib/query2/engine/RdepsFunction.java:82 RdepsFunction.evalWithBoundedDepth
-    fn eval_with_bounded_depth<T: Clone + 'static>(
+    fn eval_with_bounded_depth<T: Clone + Send + Sync + 'static>(
         env: &dyn QueryEnvironment<T>,
         rdeps_function_expression_for_error_messages: &QueryExpression,
         context: &QueryExpressionContext<T>,
@@ -122,7 +122,7 @@ impl QueryFunctionBase for RdepsFunction {
     }
 }
 
-impl<T: Clone + 'static> QueryFunction<T> for RdepsFunction {
+impl<T: Clone + Send + Sync + 'static> QueryFunction<T> for RdepsFunction {
     // Java: com/google/devtools/build/lib/query2/engine/RdepsFunction.java:56 RdepsFunction.eval
     fn eval(
         &self,

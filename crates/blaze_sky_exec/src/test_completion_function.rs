@@ -150,9 +150,12 @@ fn post_test_result_events_for_built_test_that_could_not_be_run(
         return Ok(false);
     };
     let action = action_lookup_value.get_action(action_key.get_action_index());
+    // Java casts, `(TestRunnerAction)`; it cannot fail. `action_key` generates one of the
+    // target's test status artifacts, and `TestActionBuilder::create_test_action` registers a
+    // `TestRunnerAction` for each status artifact it adds.
     let test_runner_action = as_test_runner_action(action.as_ref()).unwrap_or_else(|| {
-        panic!(
-            "ClassCastException: {} cannot be cast to TestRunnerAction",
+        unreachable!(
+            "the action of a test status artifact is not a TestRunnerAction: {}",
             action.get_mnemonic()
         )
     });

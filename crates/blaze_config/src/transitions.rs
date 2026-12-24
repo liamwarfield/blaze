@@ -17,6 +17,7 @@ use blaze_cmdline::label_constants::COMMAND_LINE_OPTION_PREFIX;
 use blaze_starlark::Location;
 use blaze_starlark::StarlarkSemantics;
 use blaze_starlark::heap_stamp::HeapStamp;
+use blaze_util::hash_codes::{boolean_hash_code, string_hash_code};
 use starlark::any::ProvidesStaticType;
 use starlark::coerce::Coerce;
 use starlark::collections::StarlarkHasher;
@@ -428,18 +429,10 @@ impl<'v, V: ValueLike<'v>> StarlarkDefinedConfigTransitionGen<V> {
     // Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:330 AnalysisTestTransition.<init>
     // Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:399 RegularTransition.<init>
     fn java_hash_code(&self) -> i32 {
-        let inputs = java_list_hash_code(
-            self.data
-                .get_inputs()
-                .iter()
-                .map(|s| java_internal_string_hash_code(s)),
-        );
-        let outputs = java_list_hash_code(
-            self.data
-                .get_outputs()
-                .iter()
-                .map(|s| java_internal_string_hash_code(s)),
-        );
+        let inputs =
+            java_list_hash_code(self.data.get_inputs().iter().map(|s| string_hash_code(s)));
+        let outputs =
+            java_list_hash_code(self.data.get_outputs().iter().map(|s| string_hash_code(s)));
         let third = match self.impl_ {
             // A StarlarkFunction does not override hashCode: its identity hash.
             Some(impl_) => value_identity_hash_code(impl_.to_value()),
@@ -451,8 +444,7 @@ impl<'v, V: ValueLike<'v>> StarlarkDefinedConfigTransitionGen<V> {
                 let mut sum: i32 = 0;
                 for (key, value) in &self.changed_settings {
                     sum = sum.wrapping_add(
-                        java_internal_string_hash_code(key)
-                            ^ starlark_java_hash_code(value.to_value()),
+                        string_hash_code(key) ^ starlark_java_hash_code(value.to_value()),
                     );
                 }
                 sum
@@ -470,22 +462,15 @@ fn java_list_hash_code(element_hash_codes: impl IntoIterator<Item = i32>) -> i32
         .fold(1i32, |h, e| h.wrapping_mul(31).wrapping_add(e))
 }
 
-/// `String.hashCode()` of a string as Bazel holds it: a Starlark string is the file's bytes
-/// read as Latin-1 (StarlarkUtil.java:66 `ParserInput.fromLatin1`), one char per UTF-8 byte.
-// Java (JDK): java/lang/String.java String.hashCode
-fn java_internal_string_hash_code(s: &str) -> i32 {
-    s.bytes()
-        .fold(0i32, |h, b| h.wrapping_mul(31).wrapping_add(i32::from(b)))
-}
-
 /// Java `hashCode()` of the object behind a Starlark value.
 fn starlark_java_hash_code(v: Value) -> i32 {
     if let Some(s) = v.unpack_str() {
-        return java_internal_string_hash_code(s);
+        // An internal string: one char per byte of its file (StarlarkUtil.java:66
+        // `ParserInput.fromLatin1`), each one UTF-16 unit in Java.
+        return string_hash_code(s);
     }
     if let Some(b) = v.unpack_bool() {
-        // Java (JDK): java/lang/Boolean.java Boolean.hashCode
-        return if b { 1231 } else { 1237 };
+        return boolean_hash_code(b);
     }
     if let Some(i) = v.unpack_i32() {
         // StarlarkInt.of gives an Int32 for a value in the int range.
@@ -603,7 +588,7 @@ fn starlark_java_hash_code(v: Value) -> i32 {
 fn struct_impl_java_hash_code(info: &blaze_starlark::structs::StarlarkInfo<'_>) -> i32 {
     let mut hashes = vec![starlark_java_hash_code(info.provider())];
     for (name, value) in info.fields() {
-        hashes.push(java_internal_string_hash_code(name));
+        hashes.push(string_hash_code(name));
         hashes.push(starlark_java_hash_code(value));
     }
     java_list_hash_code(hashes)
@@ -640,7 +625,7 @@ fn range_list_hash_code(range: &starlark::values::range::Range, v: Value) -> i32
 // Java: com/google/devtools/build/lib/cmdline/Label.java:642 Label.hashCode
 // Java: com/google/devtools/build/lib/cmdline/Label.java:651 Label.hashCode(Object, Object)
 pub fn label_java_hash_code(label: &Label) -> i32 {
-    let result = 31i32.wrapping_add(java_internal_string_hash_code(label.get_name()));
+    let result = 31i32.wrapping_add(string_hash_code(label.get_name()));
     31i32
         .wrapping_mul(result)
         .wrapping_add(package_identifier_java_hash_code(
@@ -654,7 +639,7 @@ pub fn label_java_hash_code(label: &Label) -> i32 {
 fn package_identifier_java_hash_code(package_identifier: &blaze_cmdline::PackageIdentifier) -> i32 {
     blaze_util::hash_codes::hash_objects(&[
         repository_name_java_hash_code(package_identifier.get_repository()),
-        java_internal_string_hash_code(package_identifier.get_package_fragment().get_path_string()),
+        string_hash_code(package_identifier.get_package_fragment().get_path_string()),
     ])
 }
 
@@ -662,13 +647,13 @@ fn package_identifier_java_hash_code(package_identifier: &blaze_cmdline::Package
 // Java: com/google/devtools/build/lib/cmdline/RepositoryName.java:167 RepositoryName.<init>
 fn repository_name_java_hash_code(repository_name: &blaze_cmdline::RepositoryName) -> i32 {
     blaze_util::hash_codes::hash_objects(&[
-        java_internal_string_hash_code(repository_name.get_name()),
+        string_hash_code(repository_name.get_name()),
         repository_name
             .get_context_repo_if_not_visible()
             .map_or(0, repository_name_java_hash_code),
         repository_name
             .get_did_you_mean_suffix()
-            .map_or(0, java_internal_string_hash_code),
+            .map_or(0, string_hash_code),
     ])
 }
 
@@ -916,11 +901,11 @@ mod java_to_string_tests {
                 key.to_owned(),
                 heap.alloc("bar"),
             )]));
-            let key_hash = java_internal_string_hash_code(key);
+            let key_hash = string_hash_code(key);
             let expected = blaze_util::hash_codes::hash_objects(&[
                 1,
                 31i32.wrapping_add(key_hash),
-                key_hash ^ java_internal_string_hash_code("bar"),
+                key_hash ^ string_hash_code("bar"),
             ]);
             assert_eq!(
                 java_to_string(v),
@@ -932,11 +917,22 @@ mod java_to_string_tests {
         });
     }
 
+    /// Not a Java test. A Starlark string holds one char per byte of its file (StarlarkUtil.java:66
+    /// reads the file as Latin-1), so "\u{e9}" written in a UTF-8 file is the two chars U+00C3
+    /// U+00A9, and Java's String.hashCode of it is 31 * 0xC3 + 0xA9 = 6214.
+    #[test]
+    fn blaze_only_internal_string_hash_code_folds_its_chars() {
+        starlark::environment::Module::with_temp_heap(|module| {
+            let v = module.heap().alloc("\u{00C3}\u{00A9}");
+            assert_eq!(starlark_java_hash_code(v), 6214);
+        });
+    }
+
     /// Java `String.hashCode` agrees with known values ("bar" is 97299, "" is 0).
     #[test]
     fn internal_string_hash_code_is_java_string_hash_code() {
-        assert_eq!(java_internal_string_hash_code(""), 0);
-        assert_eq!(java_internal_string_hash_code("bar"), 97299);
+        assert_eq!(string_hash_code(""), 0);
+        assert_eq!(string_hash_code("bar"), 97299);
     }
 
     /// Java values: `BigInteger("18446744073709551616").hashCode()` (2^64, words [1, 0, 0]) is

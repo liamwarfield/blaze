@@ -18,7 +18,7 @@ pub struct DigraphQueryEvalResult<T> {
     graph: Arc<Mutex<Digraph<T>>>,
 }
 
-impl<T> DigraphQueryEvalResult<T> {
+impl<T: Send + Sync> DigraphQueryEvalResult<T> {
     // Java: com/google/devtools/build/lib/query2/engine/DigraphQueryEvalResult.java:26 DigraphQueryEvalResult.<init>
     pub fn new(result: QueryEvalResult, graph: Arc<Mutex<Digraph<T>>>) -> Self {
         DigraphQueryEvalResult { result, graph }

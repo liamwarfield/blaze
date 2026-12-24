@@ -1438,9 +1438,12 @@ mod tests {
 mod dynamic_execution_stats_tests {
     use super::*;
 
-    /// Expected values from a JVM (openjdk 25): `ConcurrentHashMap.compute` of the record
-    /// `RaceIdentifier(mnemonic, localName, remoteName)` with the same calls, then
-    /// `keySet()` in iteration order (program `RaceOrder.java` of task ea-4).
+    /// Expected values: the six race statistics, in list order, that the pin's own
+    /// `MetricsCollector.DynamicExecutionStats` printed for the same `update` calls on the
+    /// oracle's embedded JDK 25.0.2 (record
+    /// `~/.cache/blaze/work/sweep-2/probe-race-order/race-order-output.txt` sha256
+    /// ed70f120f9a22797703c67393f34191444086f94fd82eaaa0e476f3395362e7b, made by
+    /// `scripts/java-exception-probe race-order`).
     #[test]
     fn races_are_listed_in_the_concurrent_hash_map_order() {
         let races = [

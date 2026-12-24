@@ -28,10 +28,10 @@ impl AllRdepsFunction {
 
     /// Common non-parallel implementation of depth-bounded allrdeps/deps.
     // Java: com/google/devtools/build/lib/query2/engine/AllRdepsFunction.java:75 AllRdepsFunction.eval
-    pub fn eval_in_universe<T: Clone + 'static>(
+    pub fn eval_in_universe<T: Clone + Send + Sync + 'static>(
         env: &dyn QueryEnvironment<T>,
         expression: &QueryExpression,
-        universe: &dyn Fn(&T) -> bool,
+        universe: &(dyn Fn(&T) -> bool + Sync),
         context: &QueryExpressionContext<T>,
         callback: &dyn Callback<T>,
         depth: Option<i32>,
@@ -94,7 +94,7 @@ impl QueryFunctionBase for AllRdepsFunction {
     }
 }
 
-impl<T: Clone + 'static> QueryFunction<T> for AllRdepsFunction {
+impl<T: Clone + Send + Sync + 'static> QueryFunction<T> for AllRdepsFunction {
     // Java: com/google/devtools/build/lib/query2/engine/AllRdepsFunction.java:55 AllRdepsFunction.eval
     fn eval(
         &self,

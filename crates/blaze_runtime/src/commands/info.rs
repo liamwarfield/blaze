@@ -218,8 +218,10 @@ impl BuildConfigurationSupplier {
                     blaze_sky_top::skyframe_executor::SkyframeExecutorCreationError::InvalidConfiguration(
                         e,
                     ) => return Err(self.invalid_configuration(e)),
-                    // InfoCommand.java:196-200.
-                    blaze_sky_top::skyframe_executor::SkyframeExecutorCreationError::Interrupted => {
+                    // InfoCommand.java:196-200: the InterruptedException of
+                    // setBaselineConfiguration, or of the sync (ensureSyncPackageLoading, :185).
+                    blaze_sky_top::skyframe_executor::SkyframeExecutorCreationError::Interrupted
+                    | blaze_sky_top::skyframe_executor::SkyframeExecutorCreationError::SyncInterrupted => {
                         self.reporter.handle(&Event::error("interrupted"));
                         return Err(AbruptExitException::new(
                             crate::dispatcher::interrupted_detailed_exit_code(

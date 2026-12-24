@@ -37,7 +37,7 @@ impl VisibleFunction {
 
     /// Returns true if `target` is visible to all targets in `to_set`.
     // Java: com/google/devtools/build/lib/query2/engine/VisibleFunction.java:101 VisibleFunction.visibleToAll
-    fn visible_to_all<T: Clone>(
+    fn visible_to_all<T: Clone + Send + Sync>(
         caller: &QueryExpression,
         env: &dyn QueryEnvironment<T>,
         to_set: &dyn ThreadSafeMutableSet<T>,
@@ -53,7 +53,7 @@ impl VisibleFunction {
 
     /// Returns true if the target `from` is visible to the target `to`.
     // Java: com/google/devtools/build/lib/query2/engine/VisibleFunction.java:113 VisibleFunction.visible
-    pub fn visible<T>(
+    pub fn visible<T: Send + Sync>(
         caller: &QueryExpression,
         env: &dyn QueryEnvironment<T>,
         to: &T,
@@ -86,7 +86,7 @@ impl QueryFunctionBase for VisibleFunction {
     }
 }
 
-impl<T: Clone + 'static> QueryFunction<T> for VisibleFunction {
+impl<T: Clone + Send + Sync + 'static> QueryFunction<T> for VisibleFunction {
     // Java: com/google/devtools/build/lib/query2/engine/VisibleFunction.java:77 VisibleFunction.eval
     fn eval(
         &self,
@@ -120,7 +120,7 @@ impl<T: Clone + 'static> QueryFunction<T> for VisibleFunction {
     }
 }
 
-impl<T: Clone + 'static> FilteringQueryFunction<T> for VisibleFunction {
+impl<T: Clone + Send + Sync + 'static> FilteringQueryFunction<T> for VisibleFunction {
     // Java: com/google/devtools/build/lib/query2/engine/VisibleFunction.java:52 VisibleFunction.invert
     fn invert(&self) -> Arc<dyn FilteringQueryFunction<T>> {
         Arc::new(VisibleFunction {

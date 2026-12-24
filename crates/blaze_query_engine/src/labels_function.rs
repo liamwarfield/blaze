@@ -45,7 +45,7 @@ impl QueryFunctionBase for LabelsFunction {
     }
 }
 
-impl<T: Clone + 'static> QueryFunction<T> for LabelsFunction {
+impl<T: Clone + Send + Sync + 'static> QueryFunction<T> for LabelsFunction {
     // Java: com/google/devtools/build/lib/query2/engine/LabelsFunction.java:56 LabelsFunction.eval
     fn eval(
         &self,

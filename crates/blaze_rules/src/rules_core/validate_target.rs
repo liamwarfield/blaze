@@ -54,10 +54,13 @@ impl ConfiguredAspectFactory for ValidateTarget {
         _parameters: &AspectParameters,
         _tools_repository: &RepositoryName,
     ) -> Result<Option<ConfiguredAspect>, CreateConfiguredTargetError> {
-        // OutputGroupInfo.get(ct)
+        // OutputGroupInfo.get(ct): typed in Java, so there is no cast. A provider map files an info
+        // under the key the value reports, and only `OutputGroupInfo`'s `provide`
+        // (blaze_analysis output_group_info.rs) reports `OUTPUT_GROUP_INFO`.
         if let Some(info) = get_info(ct, &OUTPUT_GROUP_INFO.key()) {
-            let output_group_info = downcast_info::<OutputGroupInfo>(&info)
-                .expect("ClassCastException: OutputGroupInfo");
+            let output_group_info = downcast_info::<OutputGroupInfo>(&info).unwrap_or_else(|| {
+                unreachable!("an OutputGroupInfo info is not an OutputGroupInfo: {info:?}")
+            });
             let validations = output_group_info.get_output_group(VALIDATION);
             if !validations.is_empty() {
                 let mut builder = ConfiguredAspect::builder(context);

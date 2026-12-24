@@ -36,10 +36,8 @@ pub fn hash_objects(hashes: &[i32]) -> i32 {
     result
 }
 
-/// `Boolean.hashCode(b)`.
-pub fn boolean_hash_code(b: bool) -> i32 {
-    if b { 1231 } else { 1237 }
-}
+/// `Boolean.hashCode(b)`: the port in blaze_util.
+pub use blaze_util::hash_codes::boolean_hash_code;
 
 /// `RepositoryName.hashCode()`: `hashObjects(name, contextRepoIfNotVisible,
 /// didYouMeanSuffix)`.

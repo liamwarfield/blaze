@@ -1,9 +1,7 @@
 //! Port of `query2/query/output/BuildOutputFormatter.java`.
 
-use std::cell::RefCell;
 use std::collections::HashSet;
-use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use blaze_cmdline::Label;
 use blaze_events::EventHandler;
@@ -331,13 +329,20 @@ impl ReprValue {
 /// Outputs the targets as BUILD rules (Java `BuildOutputFormatter.TargetOutputter`).
 // Java: com/google/devtools/build/lib/query2/query/output/BuildOutputFormatter.java:62 BuildOutputFormatter.TargetOutputter
 pub struct TargetOutputter {
-    /// Java's `Writer writer`: a shared `Rc` because cquery passes its callback's one
+    /// Java's `Writer writer`: a shared `Arc` because cquery passes its callback's one
     /// `printStream` to a new outputter per `processOutput`.
-    pub writer: Rc<TextWriter>,
-    preserve_select: Box<dyn Fn(&Rule, &Attribute) -> bool>,
+    pub writer: Arc<TextWriter>,
+    preserve_select: Box<dyn Fn(&Rule, &Attribute) -> bool + Send + Sync>,
     line_term: &'static str,
     label_printer: LabelPrinter,
-    printed: RefCell<HashSet<Label>>,
+    /// PORT: Java's `printed` (BuildOutputFormatter.java:71) is a plain set. On the query path
+    /// Java calls the outputter under the synchronized wrapper of its callback
+    /// (BuildOutputFormatter.java:235). On cquery's path the outputter is a local of one
+    /// `processOutput` call (cquery/BuildOutputFormatterCallback.java:98), so the set is new for
+    /// each call and only the thread making that call reaches it; what it shares with other calls
+    /// is the callback's one `printStream`. The lock is there because the callback is `Sync` in
+    /// Rust; it is not held while a rule is written.
+    printed: Mutex<HashSet<Label>>,
 }
 
 /// Java `BuildOutputFormatter.AttributeReader`: the possible values of an attribute of a rule.
@@ -352,8 +357,8 @@ impl TargetOutputter {
     /// - `line_term`: character to add to the end of each line
     // Java: com/google/devtools/build/lib/query2/query/output/BuildOutputFormatter.java:69 TargetOutputter.<init>
     pub fn new(
-        writer: Rc<TextWriter>,
-        preserve_select: Box<dyn Fn(&Rule, &Attribute) -> bool>,
+        writer: Arc<TextWriter>,
+        preserve_select: Box<dyn Fn(&Rule, &Attribute) -> bool + Send + Sync>,
         line_term: &'static str,
         label_printer: LabelPrinter,
     ) -> Self {
@@ -362,7 +367,7 @@ impl TargetOutputter {
             preserve_select,
             line_term,
             label_printer,
-            printed: RefCell::new(HashSet::new()),
+            printed: Mutex::new(HashSet::new()),
         }
     }
 
@@ -373,11 +378,14 @@ impl TargetOutputter {
             Some(rule) => rule,
             None => return Ok(()),
         };
-        if self.printed.borrow().contains(rule.get_label()) {
+        if self.printed.lock().unwrap().contains(rule.get_label()) {
             return Ok(());
         }
         self.output_rule(rule, attr_reader)?;
-        self.printed.borrow_mut().insert(rule.get_label().clone());
+        self.printed
+            .lock()
+            .unwrap()
+            .insert(rule.get_label().clone());
         Ok(())
     }
 
@@ -576,7 +584,7 @@ impl StreamedFormatter for BuildOutputFormatter {
     ) -> Box<dyn OutputFormatterCallback<Target>> {
         Box::new(BuildOutputFormatterCallback {
             target_outputter: TargetOutputter::new(
-                Rc::new(TextWriter::new(out)),
+                Arc::new(TextWriter::new(out)),
                 Box::new(|rule: &Rule, attr: &Attribute| {
                     AbstractAttributeMapper::is_configurable_in_with(
                         rule,

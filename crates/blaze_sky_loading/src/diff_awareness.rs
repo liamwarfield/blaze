@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use blaze_events::{Event, EventHandler};
 use blaze_optdefs::command::local_diff_awareness::LocalDiffAwarenessOptions;
 use blaze_util::string_encoding::{internal_to_platform, platform_to_internal};
+use blaze_util::thread_interrupt::InterruptedException;
 use blaze_vfs::{ModifiedFileSet, PathFragment, Root};
 
 use crate::ignored_subdirectories::IgnoredSubdirectories;
@@ -45,6 +46,9 @@ pub struct IncompatibleViewException(pub String);
 pub enum DiffError {
     Broken(BrokenDiffAwarenessException),
     IncompatibleView(IncompatibleViewException),
+    /// The interrupt of the `throws` clause (DiffAwareness.java:80); no implementation on Linux
+    /// returns it.
+    Interrupted(InterruptedException),
 }
 
 /// Information for a workspace computed at the time of collecting diff.
@@ -199,7 +203,8 @@ impl DiffAwarenessManager {
     }
 
     /// Gets the set of changed files since the last call with this path entry, or
-    /// `ModifiedFileSet.EVERYTHING_MODIFIED` if this is the first such call.
+    /// `ModifiedFileSet.EVERYTHING_MODIFIED` if this is the first such call. The diff
+    /// awareness's interrupt is passed on, and its state is kept.
     // Java: com/google/devtools/build/lib/skyframe/DiffAwarenessManager.java:107 DiffAwarenessManager.getDiff
     pub fn get_diff(
         &mut self,
@@ -207,10 +212,10 @@ impl DiffAwarenessManager {
         path_entry: &Root,
         ignored_paths: &IgnoredSubdirectories,
         options: &LocalDiffAwarenessOptions,
-    ) -> ProcessableModifiedFileSet {
+    ) -> Result<ProcessableModifiedFileSet, InterruptedException> {
         let Some(index) = self.maybe_get_diff_awareness_state(path_entry, ignored_paths, options)
         else {
-            return ProcessableModifiedFileSet::broken();
+            return Ok(ProcessableModifiedFileSet::broken());
         };
         let new_view = {
             let _c = blaze_util::profiler::Profiler::instance().profile(
@@ -225,7 +230,7 @@ impl DiffAwarenessManager {
             Ok(v) => v,
             Err(e) => {
                 self.handle_broken_diff_awareness(event_handler, path_entry, ignored_paths, &e);
-                return ProcessableModifiedFileSet::broken();
+                return Ok(ProcessableModifiedFileSet::broken());
             }
         };
         let state = &mut self.current_diff_awareness_states[index];
@@ -253,14 +258,15 @@ impl DiffAwarenessManager {
                 .get_diff(baseline_view.as_ref(), &new_view)
         };
         match diff {
-            Ok(diff) => ProcessableModifiedFileSet {
+            Ok(diff) => Ok(ProcessableModifiedFileSet {
                 modified_file_set: diff,
                 processable: Some((path_entry.clone(), ignored_paths.clone(), new_view)),
-            },
+            }),
             Err(DiffError::Broken(e)) => {
                 self.handle_broken_diff_awareness(event_handler, path_entry, ignored_paths, &e);
-                ProcessableModifiedFileSet::broken()
+                Ok(ProcessableModifiedFileSet::broken())
             }
+            Err(DiffError::Interrupted(e)) => Err(e),
             Err(DiffError::IncompatibleView(e)) => panic!(
                 "IllegalStateException: {} {} {}: {}",
                 path_entry,

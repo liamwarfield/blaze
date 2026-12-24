@@ -237,6 +237,9 @@ enum AnalysisException<'a> {
     /// `ExecGroupCollection.InvalidExecGroupException` (a `SaneAnalysisException`), carried by
     /// its message.
     InvalidExecGroup(&'a str),
+    /// `RegisteredExecutionPlatformsFunction.InvalidExecutionPlatformLabelException` (a
+    /// `SaneAnalysisException`), a kind of the ported `ToolchainException`.
+    InvalidExecutionPlatformLabel(&'a blaze_analysis::toolchains::ToolchainException),
     /// `TopLevelConflictException` (Skymeld's `BuildDriverFunction`).
     TopLevelConflict(&'a crate::top_level_conflict_exception::TopLevelConflictException),
     /// `TargetCompatibilityCheckException` (a `SaneAnalysisException`; Skymeld's
@@ -254,7 +257,8 @@ enum AnalysisException<'a> {
 /// (`AspectFunctionException`) and `ToplevelStarlarkAspectFunction`'s. Of Java's
 /// `SaneAnalysisException`s, `ConfiguredValueCreationException`, `ActionConflictException`,
 /// `BzlLoadFailedException`, `AspectCreationException`,
-/// `TopLevelAspectsDetailsBuildFailedException` and `InvalidExecGroupException` are recognised;
+/// `TopLevelAspectsDetailsBuildFailedException`, `InvalidExecGroupException` and
+/// `InvalidExecutionPlatformLabelException` (a kind of `ToolchainException`) are recognised;
 /// `InvalidPlatformException`, `TargetCompatibilityCheckException` and
 /// `AnalysisFailurePropagationException` are not thrown to a top-level key by the ported
 /// functions (their causes are wrapped in a `ConfiguredValueCreationException`).
@@ -342,6 +346,16 @@ fn classify<'a>(exception: &'a (dyn std::error::Error + 'static)) -> AnalysisExc
         blaze_analysis::constraints::top_level_constraint_semantics::TargetCompatibilityCheckException,
     >() {
         return AnalysisException::TargetCompatibilityCheck(e);
+    }
+    // Of the ToolchainException subclasses only InvalidExecutionPlatformLabelException is a
+    // SaneAnalysisException (RegisteredExecutionPlatformsFunction.java:250-251).
+    {
+        use blaze_analysis::toolchains::{ToolchainException, ToolchainExceptionKind};
+        if let Some(e) = exception.downcast_ref::<ToolchainException>()
+            && e.kind() == ToolchainExceptionKind::InvalidExecutionPlatformLabel
+        {
+            return AnalysisException::InvalidExecutionPlatformLabel(e);
+        }
     }
     AnalysisException::Other
 }
@@ -591,6 +605,7 @@ pub(crate) fn is_sane_analysis_exception(exception: &(dyn std::error::Error + 's
             | AnalysisException::TopLevelAspectsDetailsBuildFailed(_)
             | AnalysisException::InvalidExecGroup(_)
             | AnalysisException::TargetCompatibilityCheck(_)
+            | AnalysisException::InvalidExecutionPlatformLabel(_)
     )
 }
 
@@ -1519,6 +1534,7 @@ fn process_individual_error(
         | AnalysisException::AspectCreation(_)
         | AnalysisException::TopLevelAspectsDetailsBuildFailed(_)
         | AnalysisException::InvalidExecGroup(_)
+        | AnalysisException::InvalidExecutionPlatformLabel(_)
         | AnalysisException::Other => {
             // An error without an exception has a cycle (ErrorInfo.java:119) and took the cycle
             // arm above.
@@ -1843,17 +1859,33 @@ fn log_unexpected_exception(key: &SkyKey, error_info: &ErrorInfo, extra_info: &s
 /// returns null.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:861 SkyframeErrorProcessor.convertToAnalysisException
 fn convert_to_analysis_exception(cause: &SkyError) -> Option<FailureDetail> {
-    detailed_exception_failure_detail_of(&**cause)
+    analysis_exception_failure_detail(&**cause)
 }
 
-/// `DetailedException.getDetailedExitCode(e).getFailureDetail()` for the exception classes this
-/// file recognises (see `classify`), `None` for any other class.
+/// `DetailedException.getDetailedExitCode(e).getFailureDetail()` of an exception of any class
+/// that ports a Java `DetailedException`, `None` for any other class (see
+/// [`detailed_exception_failure_detail_of`]).
 pub(crate) fn detailed_exception_failure_detail(e: &SkyError) -> Option<FailureDetail> {
     detailed_exception_failure_detail_of(&**e)
 }
 
-/// [`detailed_exception_failure_detail`] for an exception of a cause chain.
+/// [`detailed_exception_failure_detail`] for an exception of a cause chain: the classes
+/// [`classify`] recognises, then [`other_detailed_exception_failure_detail`] for any other.
 pub(crate) fn detailed_exception_failure_detail_of(
+    cause: &(dyn std::error::Error + 'static),
+) -> Option<FailureDetail> {
+    match classify(cause) {
+        // TopLevelConflictException is not a DetailedException.
+        AnalysisException::TopLevelConflict(_) => None,
+        AnalysisException::Other => other_detailed_exception_failure_detail(cause),
+        _ => analysis_exception_failure_detail(cause),
+    }
+}
+
+/// The failure detail of an exception [`classify`] recognises: the classes
+/// `convertToAnalysisException` returns (a `SaneAnalysisException`, `NoSuchTargetException`,
+/// `NoSuchPackageException`, `ExternalDepsException`); `None` for any other class.
+fn analysis_exception_failure_detail(
     cause: &(dyn std::error::Error + 'static),
 ) -> Option<FailureDetail> {
     // The cause may be NoSuch{Target,Package}Exception if we run the reduced loading phase and
@@ -1882,9 +1914,112 @@ pub(crate) fn detailed_exception_failure_detail_of(
             failure_details::analysis::Code::ExecGroupMissing,
         )),
         AnalysisException::TargetCompatibilityCheck(e) => Some(e.get_failure_detail().clone()),
+        // Its own getDetailedExitCode (RegisteredExecutionPlatformsFunction.java:276), ported in
+        // toolchain_exception_detailed_exit_code.
+        AnalysisException::InvalidExecutionPlatformLabel(e) => Some(packages_failure_detail(
+            &blaze_sky_analysis::dependency_resolver::toolchain_exception_detailed_exit_code(e),
+        )),
         // TopLevelConflictException is not a DetailedException.
         AnalysisException::TopLevelConflict(_) | AnalysisException::Other => None,
     }
+}
+
+/// `DetailedException.getDetailedExitCode(cause).getFailureDetail()` for a cause [`classify`]
+/// does not recognise: with `classify`, the one place in this crate that answers Java's
+/// `instanceof DetailedException`. `None` for a class that is not a `DetailedException`.
+///
+/// Contract: the Java classes that implement `DetailedException` at the pin, each with its
+/// resolution here. A Rust type that ports another `DetailedException` and can be the error of
+/// a SkyKey must be added to this list and to the code below.
+/// - Asked first, the loading layer's one place, blaze_sky_loading `detailed_exit_code_of`:
+///   `TargetParsingException`, `NoSuchPackageException`, `NoSuchTargetException`,
+///   `BzlLoadFailedException`, `ProcessPackageDirectoryException`, `ExternalDepsException`.
+/// - Loading-layer classes here until that function has them: `PrepareDepsOfPatternException`
+///   (PrepareDepsOfPatternFunction.java:159), `NoSuchPackagePieceException`
+///   (NoSuchPackagePieceException.java:27, with `PackageValidator.InvalidPackagePieceException`
+///   folded into it), `MacroInstanceFunction.NoSuchMacroInstanceException`
+///   (MacroInstanceFunction.java:84).
+/// - Above the loading layer: `ActionExecutionException` (ActionExecutionException.java:35;
+///   `SpawnActionExecutionException` and `AlreadyReportedActionExecutionException` are flags of
+///   it), `InputFileErrorException` and `TopLevelOutputException` (the subclasses of
+///   `BuildFailedException` that are node errors), `ArtifactFunction.SourceArtifactException`
+///   (ArtifactFunction.java:514), `ToolchainException` (ToolchainException.java:34; its ten
+///   subclasses are kinds of it), `InvalidConfigurationException` as
+///   `ConfigurationError::InvalidConfiguration` (InvalidConfigurationException.java:28;
+///   `OutputPathMnemonicComputer.InvalidMnemonicException` is folded into it).
+/// - Recognised by [`classify`]: the `SaneAnalysisException`s (`ActionConflictException`,
+///   `InvalidExecGroupException`, `TargetCompatibilityCheckException`,
+///   `ConfiguredValueCreationException`, `BzlLoadFailedException`,
+///   `TopLevelAspectsDetailsBuildFailedException`, `AspectCreationException`,
+///   `InvalidExecutionPlatformLabelException`), the `NoSuchThingException`s and
+///   `ExternalDepsException`. `InvalidPackageNameException`, `BuildFileContainsErrorsException`,
+///   `BuildFileNotFoundException`, `PackageValidator.InvalidPackageException` and
+///   `RepositoryFetchException` are kinds of `NoSuchPackageException`;
+///   `ErrorDeterminingRepositoryException` is a variant of `NoSuchThingException`.
+/// - Never the error of a SkyKey at the pin: `LostInputsActionExecutionException`
+///   (ActionExecutionFunction.java:347), `ImportantOutputHandler.ImportantOutputException` and
+///   `ActionRewindException` with its subclasses (ActionExecutionFunction.java:502,
+///   CompletionFunction.java:444), `ConstraintSemantics.EnvironmentLookupException`
+///   (Environment.java:47), `AnalysisFailurePropagationException`
+///   (ConfiguredTargetFunction.java:470), `LoadingFailedException` (thrown outside Skyframe),
+///   `BuildFailedException` itself, `MissingInputFileException` (only inside a
+///   `PlatformMappingException`, which is not a `DetailedException`,
+///   PlatformMappingFunction.java:353-354).
+// Java: com/google/devtools/build/lib/skyframe/DetailedException.java:24 DetailedException.getDetailedExitCode
+fn other_detailed_exception_failure_detail(
+    cause: &(dyn std::error::Error + 'static),
+) -> Option<FailureDetail> {
+    if let Some(detailed_exit_code) =
+        blaze_sky_loading::package_manager::detailed_exit_code_of(cause)
+    {
+        return detailed_exit_code.get_failure_detail().cloned();
+    }
+    if let Some(e) =
+        cause.downcast_ref::<blaze_sky_loading::prepare_deps::PrepareDepsOfPatternException>()
+    {
+        return Some(packages_failure_detail(&e.get_detailed_exit_code()));
+    }
+    if let Some(e) =
+        cause.downcast_ref::<blaze_packages::package::package_piece::NoSuchPackagePieceException>()
+    {
+        return Some(packages_failure_detail(&e.get_detailed_exit_code()));
+    }
+    if let Some(e) =
+        cause.downcast_ref::<blaze_sky_loading::package_pieces::NoSuchMacroInstanceException>()
+    {
+        return Some(packages_failure_detail(&e.get_detailed_exit_code()));
+    }
+    if let Some(e) = cause.downcast_ref::<ActionExecutionException>() {
+        return Some(e.get_failure_detail().clone());
+    }
+    if let Some(e) =
+        cause.downcast_ref::<blaze_sky_exec::completion_function::InputFileErrorException>()
+    {
+        return e.detailed_exit_code.get_failure_detail().cloned();
+    }
+    if let Some(e) =
+        cause.downcast_ref::<blaze_sky_exec::completion_function::TopLevelOutputException>()
+    {
+        return e.detailed_exit_code.get_failure_detail().cloned();
+    }
+    if let Some(e) =
+        cause.downcast_ref::<blaze_sky_exec::artifact_function::SourceArtifactException>()
+    {
+        return Some(e.get_failure_detail().clone());
+    }
+    if let Some(e) = cause.downcast_ref::<blaze_analysis::toolchains::ToolchainException>() {
+        return Some(packages_failure_detail(
+            &blaze_sky_analysis::dependency_resolver::toolchain_exception_detailed_exit_code(e),
+        ));
+    }
+    if let Some(blaze_build_config::skyframe::ConfigurationError::InvalidConfiguration(e)) =
+        cause.downcast_ref::<blaze_build_config::skyframe::ConfigurationError>()
+    {
+        return crate::build_tool::invalid_configuration_detailed_exit_code(e)
+            .get_failure_detail()
+            .cloned();
+    }
+    None
 }
 
 /// `CYCLE_CODE`.
@@ -2142,6 +2277,243 @@ mod tests {
                 })
             );
         }
+    }
+
+    /// [`detailed_exception_failure_detail`] of a node error made of `e`.
+    fn failure_detail_of_cause<E: std::error::Error + Send + Sync + 'static>(
+        e: E,
+    ) -> Option<FailureDetail> {
+        let cause: SkyError = Arc::new(e);
+        detailed_exception_failure_detail(&cause)
+    }
+
+    /// Blaze-only test: `ToolchainException` is a `DetailedException`
+    /// (ToolchainException.java:34, :51): its `Toolchain` code with its message.
+    #[test]
+    fn blaze_only_detailed_exception_toolchain_exception() {
+        use blaze_analysis::toolchains::toolchain_exception::{
+            ToolchainException, ToolchainExceptionKind,
+        };
+        assert_eq!(
+            failure_detail_of_cause(ToolchainException::new(
+                ToolchainExceptionKind::NoMatchingPlatform,
+                "no matching platform"
+            )),
+            Some(FailureDetail {
+                message: "no matching platform".to_owned(),
+                category: Some(Category::Toolchain(failure_details::Toolchain {
+                    code: failure_details::toolchain::Code::NoMatchingExecutionPlatform as i32,
+                })),
+            })
+        );
+    }
+
+    /// Blaze-only test: `InvalidExecutionPlatformLabelException` is a
+    /// `SaneAnalysisException` (RegisteredExecutionPlatformsFunction.java:250-251), so
+    /// `convertToAnalysisException` returns it (SkyframeErrorProcessor.java:864) with its own
+    /// code, Analysis.INVALID_EXECUTION_PLATFORM (:276-279); another kind of
+    /// `ToolchainException` is neither.
+    #[test]
+    fn blaze_only_invalid_execution_platform_label_is_a_sane_analysis_exception() {
+        use blaze_analysis::toolchains::toolchain_exception::{
+            ToolchainException, ToolchainExceptionKind,
+        };
+        let label: SkyError = Arc::new(ToolchainException::new(
+            ToolchainExceptionKind::InvalidExecutionPlatformLabel,
+            "invalid registered execution platform '//p': bad",
+        ));
+        assert!(is_sane_analysis_exception(&*label));
+        assert_eq!(
+            convert_to_analysis_exception(&label),
+            Some(FailureDetail {
+                message: "invalid registered execution platform '//p': bad".to_owned(),
+                category: Some(Category::Analysis(failure_details::Analysis {
+                    code: failure_details::analysis::Code::InvalidExecutionPlatform as i32,
+                })),
+            })
+        );
+        let other: SkyError = Arc::new(ToolchainException::new(
+            ToolchainExceptionKind::NoMatchingPlatform,
+            "no matching platform",
+        ));
+        assert!(!is_sane_analysis_exception(&*other));
+        assert_eq!(convert_to_analysis_exception(&other), None);
+    }
+
+    /// Blaze-only test: with keep_going, a `ToolchainException` at a top-level key gives
+    /// its own exit code (SkyframeErrorProcessor.java:946-951), not the "No detailed exception
+    /// found" bug report and NON_ACTION_EXECUTION_FAILURE (:1034-1042).
+    #[test]
+    fn blaze_only_keep_going_exit_code_of_a_toolchain_exception() {
+        use blaze_analysis::toolchains::toolchain_exception::{
+            ToolchainException, ToolchainExceptionKind,
+        };
+        let error_info = ErrorInfo::from_exception(
+            &SkyFunctionException::new(
+                ToolchainException::new(
+                    ToolchainExceptionKind::NoMatchingPlatform,
+                    "no matching platform",
+                ),
+                Transience::Persistent,
+            ),
+            /* is_transitively_transient= */ false,
+        );
+        let error_map = [(SkyKey::new(analysis_error_key()), error_info)];
+        let result = result_of(&error_map);
+        assert_eq!(
+            get_detailed_exit_code_keep_going(&result, &error_map).get_failure_detail(),
+            Some(&FailureDetail {
+                message: "no matching platform".to_owned(),
+                category: Some(Category::Toolchain(failure_details::Toolchain {
+                    code: failure_details::toolchain::Code::NoMatchingExecutionPlatform as i32,
+                })),
+            })
+        );
+    }
+
+    /// Blaze-only test: `InvalidConfigurationException` (as the configuration
+    /// functions' `ConfigurationError`) is a `DetailedException`
+    /// (InvalidConfigurationException.java:68): without a code of its own,
+    /// BuildConfiguration.INVALID_CONFIGURATION with its message.
+    #[test]
+    fn blaze_only_detailed_exception_invalid_configuration() {
+        assert_eq!(
+            failure_detail_of_cause(
+                blaze_build_config::skyframe::ConfigurationError::InvalidConfiguration(
+                    blaze_build_config::fragment::InvalidConfigurationException::new(
+                        "bad configuration"
+                    )
+                )
+            ),
+            Some(FailureDetail {
+                message: "bad configuration".to_owned(),
+                category: Some(Category::BuildConfiguration(
+                    failure_details::BuildConfiguration {
+                        code: failure_details::build_configuration::Code::InvalidConfiguration
+                            as i32,
+                    }
+                )),
+            })
+        );
+    }
+
+    /// Blaze-only test: `NoSuchPackagePieceException` is a `DetailedException`
+    /// (NoSuchPackagePieceException.java:75-89): without a code of its own, PACKAGE_MISSING with
+    /// its message, "no such package piece <id>: <raw message>" (:67), where the id of a BUILD
+    /// file piece is "<PackagePieceIdentifier.ForBuildFile pkg=//pkg>"
+    /// (PackagePieceIdentifier.java:66).
+    #[test]
+    fn blaze_only_detailed_exception_no_such_package_piece() {
+        use blaze_packages::package::package_piece::{
+            NoSuchPackagePieceException, PackagePieceIdentifier, PackagePieceIdentifierForBuildFile,
+        };
+        let e = NoSuchPackagePieceException::new(
+            PackagePieceIdentifier::ForBuildFile(PackagePieceIdentifierForBuildFile::new(
+                blaze_cmdline::PackageIdentifier::create_in_main_repo_str("pkg"),
+            )),
+            "gone",
+            None,
+        );
+        assert_eq!(
+            failure_detail_of_cause(e),
+            Some(FailureDetail {
+                message:
+                    "no such package piece <PackagePieceIdentifier.ForBuildFile pkg=//pkg>: gone"
+                        .to_owned(),
+                category: Some(Category::PackageLoading(failure_details::PackageLoading {
+                    code: failure_details::package_loading::Code::PackageMissing as i32,
+                })),
+            })
+        );
+    }
+
+    /// Blaze-only test: the loading layer's classes come from blaze_sky_loading
+    /// `detailed_exit_code_of`; a `TargetParsingException` gives its TargetPatterns code with
+    /// its message (TargetParsingException.java:65, :76).
+    #[test]
+    fn blaze_only_detailed_exception_target_parsing_exception() {
+        assert_eq!(
+            failure_detail_of_cause(blaze_cmdline::TargetParsingException::new(
+                "no such pattern",
+                blaze_cmdline::TargetPatternsCode::TargetFormatInvalid,
+            )),
+            Some(FailureDetail {
+                message: "no such pattern".to_owned(),
+                category: Some(Category::TargetPatterns(failure_details::TargetPatterns {
+                    code: failure_details::target_patterns::Code::TargetFormatInvalid as i32,
+                })),
+            })
+        );
+    }
+
+    /// Blaze-only test: `ArtifactFunction.SourceArtifactException` is a `DetailedException`
+    /// (ArtifactFunction.java:514): for an artifact without an owner label, "error reading file
+    /// '<exec path>'" (:409), then ": " and the IOException's message, with
+    /// Execution.SOURCE_INPUT_IO_EXCEPTION (:522-528).
+    #[test]
+    fn blaze_only_detailed_exception_source_artifact_exception() {
+        let artifact = blaze_actions::Artifact::new_source_artifact(
+            crate::testing::actions_test_util::dummy_artifact()
+                .get_root()
+                .clone(),
+            blaze_vfs::PathFragment::create("/dummy"),
+            blaze_actions::actions::action_lookup::ArtifactOwner::NullOwner,
+        );
+        assert_eq!(
+            failure_detail_of_cause(
+                blaze_sky_exec::artifact_function::SourceArtifactException::create(
+                    &artifact,
+                    &std::io::Error::other("unreadable"),
+                )
+            ),
+            Some(FailureDetail {
+                message: "error reading file '/dummy': unreadable".to_owned(),
+                category: Some(Category::Execution(failure_details::Execution {
+                    code: failure_details::execution::Code::SourceInputIoException as i32,
+                })),
+            })
+        );
+    }
+
+    /// Blaze-only test: the detailed execution exceptions answer outside the execution
+    /// sites too (traverseExceptionChain, getConfiguration): `ActionExecutionException`
+    /// (ActionExecutionException.java:35), `InputFileErrorException` and
+    /// `TopLevelOutputException` give their own failure detail.
+    #[test]
+    fn blaze_only_detailed_exception_execution_exceptions() {
+        let failure_detail = FailureDetail {
+            message: "action failed".to_owned(),
+            category: Some(Category::Execution(failure_details::Execution {
+                code: failure_details::execution::Code::NonActionExecutionFailure as i32,
+            })),
+        };
+        assert_eq!(
+            failure_detail_of_cause(ActionExecutionException::new(
+                "action failed",
+                None,
+                false,
+                failure_detail.clone(),
+            )),
+            Some(failure_detail.clone())
+        );
+        assert_eq!(
+            failure_detail_of_cause(
+                blaze_sky_exec::completion_function::InputFileErrorException {
+                    message: "input missing".to_owned(),
+                    detailed_exit_code: blaze_util::DetailedExitCode::of(failure_detail.clone()),
+                }
+            ),
+            Some(failure_detail.clone())
+        );
+        assert_eq!(
+            failure_detail_of_cause(
+                blaze_sky_exec::completion_function::TopLevelOutputException {
+                    message: "output missing".to_owned(),
+                    detailed_exit_code: blaze_util::DetailedExitCode::of(failure_detail.clone()),
+                }
+            ),
+            Some(failure_detail)
+        );
     }
 
     /// `EvaluationResult.builder().addError(key, errorInfo).build()` for each entry.

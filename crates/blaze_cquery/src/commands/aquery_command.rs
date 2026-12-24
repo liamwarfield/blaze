@@ -10,6 +10,7 @@ use blaze_options::{OptionsParser, PriorityCategory};
 use blaze_protos::failure_details::{
     ActionQuery, FailureDetail, action_query, failure_detail::Category,
 };
+use blaze_query::commands::query_command::read_query;
 use blaze_query_engine::{
     DetailedExitCode, QueryException, QueryExpression, QueryFunction, QueryParser,
 };
@@ -19,9 +20,7 @@ use crate::aquery::action_graph_query_environment::{
     KeyedConfiguredTargetValue, aquery_functions, functions,
 };
 use crate::buildtool::aquery_processor::AqueryProcessor;
-use crate::commands::{
-    PostAnalysisCommandEnvironment, main_repo_target_parser, process_request, read_query,
-};
+use crate::commands::{PostAnalysisCommandEnvironment, main_repo_target_parser, process_request};
 
 /// Allows the command to provide command-specific option defaults and/or requirements.
 // Java: com/google/devtools/build/lib/runtime/commands/AqueryCommand.java:69 AqueryCommand.editOptions
@@ -111,7 +110,13 @@ pub fn exec(env: &PostAnalysisCommandEnvironment<'_>) -> DetailedExitCode {
         Err(detailed_exit_code) => return detailed_exit_code,
     };
 
-    let query = match read_query(&aquery_options, env, query_current_skyframe_state) {
+    let query = match read_query(
+        &aquery_options.query_file,
+        &env.options.get_residue(),
+        &env.working_directory,
+        &env.product_name,
+        query_current_skyframe_state,
+    ) {
         Ok(q) => q,
         Err(e) => return DetailedExitCode::of(e.get_failure_detail().clone()),
     };

@@ -9,7 +9,6 @@
 //! [`blaze_query_engine::QueryEnvironmentFutures`], which is the port of this class's
 //! immediate-future implementations.
 
-use std::cell::Cell;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -39,7 +38,7 @@ use crate::pkgcache::PreloadTargetPatternsError;
 /// (`Predicates.alwaysTrue()`), which `validateScopeOfTargets` compares by identity.
 pub enum LabelFilter {
     AllLabels,
-    Predicate(Box<dyn Fn(&Label) -> bool>),
+    Predicate(Box<dyn Fn(&Label) -> bool + Send + Sync>),
 }
 
 impl LabelFilter {
@@ -676,14 +675,18 @@ pub fn abstract_eval(
 }
 
 /// Wrapper for evaluating query expression in a non-streaming blaze query environment.
-// Java: com/google/devtools/build/lib/query2/common/AbstractBlazeQueryEnvironment.java:224 AbstractBlazeQueryEnvironment.AbstractBlazeQueryEvaluateExpressionImpl
+// Java: com/google/devtools/build/lib/query2/common/AbstractBlazeQueryEnvironment.java:283 AbstractBlazeQueryEnvironment.AbstractBlazeQueryEvaluateExpressionImpl
 pub struct AbstractBlazeQueryEvaluateExpressionImpl<'a> {
     env: &'a dyn QueryEnvironment<Target>,
     expression: QueryExpression,
     context: QueryExpressionContext<Target>,
     /// Whether the evaluated future was cancelled (`queryTaskFuture.isCancelled()`), or `None`
     /// before `eval`.
-    query_task_future_cancelled: Cell<Option<bool>>,
+    ///
+    /// PORT: Java's `queryTaskFuture` (AbstractBlazeQueryEnvironment.java:286) is a plain field,
+    /// written and read on the one thread that evaluates the query; the lock is there because
+    /// `EvaluateExpression` is `Sync` in Rust. No call is made while it is held.
+    query_task_future_cancelled: Mutex<Option<bool>>,
 }
 
 impl<'a> AbstractBlazeQueryEvaluateExpressionImpl<'a> {
@@ -696,33 +699,35 @@ impl<'a> AbstractBlazeQueryEvaluateExpressionImpl<'a> {
             env,
             expression: expr.clone(),
             context: context.clone(),
-            query_task_future_cancelled: Cell::new(None),
+            query_task_future_cancelled: Mutex::new(None),
         }
     }
 }
 
 impl EvaluateExpression<Target> for AbstractBlazeQueryEvaluateExpressionImpl<'_> {
-    // Java: com/google/devtools/build/lib/query2/common/AbstractBlazeQueryEnvironment.java:236 AbstractBlazeQueryEvaluateExpressionImpl.eval
+    // Java: com/google/devtools/build/lib/query2/common/AbstractBlazeQueryEnvironment.java:295 AbstractBlazeQueryEvaluateExpressionImpl.eval
     fn eval(&self, callback: &dyn Callback<Target>) -> QueryTaskFuture<()> {
         let query_task_future = self.env.eval(&self.expression, &self.context, callback);
-        self.query_task_future_cancelled
-            .set(Some(query_task_future.is_cancelled()));
+        *self.query_task_future_cancelled.lock().unwrap() = Some(query_task_future.is_cancelled());
         query_task_future
     }
 
-    // Java: com/google/devtools/build/lib/query2/common/AbstractBlazeQueryEnvironment.java:244 AbstractBlazeQueryEvaluateExpressionImpl.gracefullyCancel
+    // Java: com/google/devtools/build/lib/query2/common/AbstractBlazeQueryEnvironment.java:303 AbstractBlazeQueryEvaluateExpressionImpl.gracefullyCancel
     fn gracefully_cancel(&self) -> bool {
         // For non-SkyQueryEnvironment-descended environments, there is no need to cancel the
         // future task, so this should be a no-op implementation.
         false
     }
 
-    // Java: com/google/devtools/build/lib/query2/common/AbstractBlazeQueryEnvironment.java:251 AbstractBlazeQueryEvaluateExpressionImpl.isUngracefullyCancelled
+    // Java: com/google/devtools/build/lib/query2/common/AbstractBlazeQueryEnvironment.java:310 AbstractBlazeQueryEvaluateExpressionImpl.isUngracefullyCancelled
     fn is_ungracefully_cancelled(&self) -> bool {
         // Since `#gracefullyCancel` is a no-op for `AbstractBlazeQueryEvaluateExpressionImpl`
         // instance, any situation causing the `queryTaskFuture` to be cancelled should be
         // regarded as an ungraceful behavior.
-        self.query_task_future_cancelled.get().unwrap_or(false)
+        self.query_task_future_cancelled
+            .lock()
+            .unwrap()
+            .unwrap_or(false)
     }
 }
 

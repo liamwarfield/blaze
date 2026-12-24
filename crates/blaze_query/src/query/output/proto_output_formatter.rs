@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use blaze_cmdline::Label;
 use blaze_events::{Event, EventHandler};
@@ -258,7 +258,7 @@ impl StreamedFormatter for ProtoOutputFormatter {
             converter: self.target_proto_converter(),
             out,
             label_printer: label_printer.clone(),
-            buffer: RefCell::new(Vec::new()),
+            buffer: Mutex::new(Vec::new()),
             io_exception: IoExceptionSlot::new(),
         })
     }
@@ -277,7 +277,12 @@ struct ProtoCallback {
     out: OutputStream,
     label_printer: LabelPrinter,
     /// The `CodedOutputStream` buffer of `proto`.
-    buffer: RefCell<Vec<u8>>,
+    ///
+    /// PORT: Java's `codedOut` (ProtoOutputFormatter.java:619) is not thread-safe; Java calls
+    /// this callback under the synchronized wrapper made in `createStreamCallback`
+    /// (ProtoOutputFormatter.java:179). The lock is there because the callback is `Sync` in Rust.
+    /// It is held only to append a target's bytes, and `close` takes the bytes out before writing.
+    buffer: Mutex<Vec<u8>>,
     io_exception: IoExceptionSlot,
 }
 
@@ -300,7 +305,7 @@ impl OutputFormatterCallback<Target> for ProtoCallback {
                     blaze_protos::java::write_message_field(
                         1,
                         &target_pb,
-                        &mut self.buffer.borrow_mut(),
+                        &mut self.buffer.lock().unwrap(),
                     );
                 }
                 // Java: com/google/devtools/build/lib/query2/query/output/StreamedProtoOutputFormatter.java:38 StreamedProtoOutputFormatter.processOutput
@@ -330,7 +335,7 @@ impl OutputFormatterCallback<Target> for ProtoCallback {
     // Java: com/google/devtools/build/lib/query2/query/output/ProtoOutputFormatter.java:641 StreamedQueryResultFormatter.close
     fn close(&self, _fail_fast: bool) -> Result<(), OutputFormatterError> {
         if self.kind == ProtoKind::Proto {
-            let bytes = std::mem::take(&mut *self.buffer.borrow_mut());
+            let bytes = std::mem::take(&mut *self.buffer.lock().unwrap());
             write_all(&self.out, &bytes)?;
             self.out.lock().flush()?;
         }

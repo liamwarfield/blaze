@@ -57,7 +57,7 @@ fn eval_with_parallel_visitor_callback<V>(
     env: &SkyQueryEnvironment,
     expression: &QueryExpression,
     context: &QueryExpressionContext<Target>,
-    make_visitor: &dyn Fn() -> V,
+    make_visitor: &(dyn Fn() -> V + Sync),
 ) -> QueryTaskFuture<()>
 where
     V: ParallelVisitor<Input = SkyKey, Error = QueryError>,
@@ -108,7 +108,7 @@ pub fn get_all_rdeps_bounded_parallel(
 pub fn get_rdeps_in_universe_unbounded_parallel(
     env: &SkyQueryEnvironment,
     expression: &QueryExpression,
-    unfiltered_universe: &dyn Fn(&SkyKey) -> bool,
+    unfiltered_universe: &(dyn Fn(&SkyKey) -> bool + Sync),
     context: &QueryExpressionContext<Target>,
     callback: &dyn Callback<Target>,
 ) -> QueryTaskFuture<()> {
@@ -161,7 +161,7 @@ pub fn get_rdeps_in_universe_bounded_parallel(
     env: &SkyQueryEnvironment,
     expression: &QueryExpression,
     depth: i32,
-    universe: &dyn Fn(&SkyKey) -> bool,
+    universe: &(dyn Fn(&SkyKey) -> bool + Sync),
     context: &QueryExpressionContext<Target>,
     callback: &dyn Callback<Target>,
 ) -> QueryTaskFuture<()> {

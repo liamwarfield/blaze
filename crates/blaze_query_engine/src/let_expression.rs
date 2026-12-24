@@ -84,7 +84,7 @@ impl LetExpression {
 
     /// `this` is the `QueryExpression` wrapping this node.
     // Java: com/google/devtools/build/lib/query2/engine/LetExpression.java:70 LetExpression.eval
-    pub fn eval<T: Clone + 'static>(
+    pub fn eval<T: Clone + Send + Sync + 'static>(
         &self,
         this: &QueryExpression,
         env: &dyn QueryEnvironment<T>,

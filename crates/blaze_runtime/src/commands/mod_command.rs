@@ -106,10 +106,11 @@ fn mod_exec_internal(
         env.get_package_locator(),
         env.get_ui_event_handler(),
     );
-    let skyframe_executor = match create_skyframe_executor_for_own_sync(env) {
-        Ok(e) => e,
-        Err(result) => return result,
-    };
+    let skyframe_executor =
+        match create_skyframe_executor_for_own_sync(env, &crate::commands::query::MOD_SYNC_CATCH) {
+            Ok(e) => e,
+            Err(result) => return result,
+        };
     let _after_command = AfterCommand::new(env, &skyframe_executor);
 
     // ImmutableSet.Builder<SkyKey>: duplicates collapse, first occurrence wins.

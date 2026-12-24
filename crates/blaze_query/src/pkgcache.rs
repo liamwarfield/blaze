@@ -110,7 +110,7 @@ pub trait PackageProvider: TargetProvider {
 
 /// A preloader for target patterns.
 // Java: com/google/devtools/build/lib/pkgcache/TargetPatternPreloader.java:27 TargetPatternPreloader
-pub trait TargetPatternPreloader {
+pub trait TargetPatternPreloader: Send + Sync {
     /// Attempts to parse and load the given collection of patterns; the returned map contains
     /// the results for each pattern successfully parsed. As a side effect, calling this method
     /// populates the Skyframe graph, so subsequent calls are faster.
@@ -129,7 +129,7 @@ pub trait TargetPatternPreloader {
 
 /// Java `CachingPackageLocator`.
 // Java: com/google/devtools/build/lib/packages/CachingPackageLocator.java:25 CachingPackageLocator
-pub trait CachingPackageLocator {
+pub trait CachingPackageLocator: Send + Sync {
     /// Returns the path of the BUILD file of the given package, or `None` if the package does
     /// not exist.
     fn get_build_file_for_package(&self, package_name: &PackageIdentifier) -> Option<Path>;
@@ -141,7 +141,7 @@ pub trait CachingPackageLocator {
 /// The transitive-target preloading of `QueryTransitivePackagePreloader.preloadTransitiveTargets`
 /// (TRANSITIVE_TARGET evaluation of `labels_to_visit`, then Java's error handling).
 // Java: com/google/devtools/build/lib/query2/common/QueryTransitivePackagePreloader.java:43 QueryTransitivePackagePreloader
-pub trait QueryTransitivePackagePreloader {
+pub trait QueryTransitivePackagePreloader: Send + Sync {
     /// Unconditionally evaluates the transitive closure of the given labels; on errors throws a
     /// `QueryException` attributed to `caller_for_error` when it is set.
     // Java: com/google/devtools/build/lib/query2/common/QueryTransitivePackagePreloader.java:137 QueryTransitivePackagePreloader.preloadTransitiveTargets

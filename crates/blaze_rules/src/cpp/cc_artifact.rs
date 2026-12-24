@@ -104,11 +104,17 @@ pub struct CcInputMetadataProvider<'a>(pub &'a dyn blaze_actions::InputMetadataP
 impl cc::InputMetadataProvider for CcInputMetadataProvider<'_> {
     // Java: com/google/devtools/build/lib/actions/InputMetadataProvider.java:56 InputMetadataProvider.getTreeMetadata
     fn get_tree_metadata(&self, artifact: &cc::ArtifactRef) -> Option<Vec<cc::ArtifactRef>> {
+        // Java has no cast here: the argument is an `ActionInput` (InputMetadataProvider.java:60)
+        // and its one caller passes an `Artifact` (CcToolchainVariables.java:873-876). Every
+        // production `cc::ArtifactRef` holds a `CcArtifact`: `to_cc_artifact` (this file) and
+        // cpp_compile_action.rs's `CcArtifact::new` build them, and `cc::ArtifactRef::new` has no
+        // production caller. The only other implementation of `cc::Artifact` is in
+        // blaze_cc_features' tests.
         let artifact = artifact
             .0
             .as_any()
             .and_then(|a| a.downcast_ref::<CcArtifact>())
-            .unwrap_or_else(|| panic!("ClassCastException: {:?} is not an Artifact", artifact.0))
+            .unwrap_or_else(|| unreachable!("a cc artifact is not a CcArtifact: {:?}", artifact.0))
             .artifact();
         // TreeArtifactValue.getChildren()
         let children = self.0.get_tree_children(artifact)?;

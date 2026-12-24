@@ -611,12 +611,18 @@ pub fn handle_tree_artifacts(
     };
     for tree_artifact_value in values {
         for tree_file_artifact in tree_artifact_value.get_children() {
+            // Java has no cast here: `getChildren()` is typed `TreeFileArtifact`. Every Blaze tree
+            // value with children comes from `TreeArtifactValue::build`, whose production callers
+            // all pass `artifact_input` of a blaze_actions artifact: action_adapters.rs
+            // `build_tree_artifact_value` and `construct_proxy_tree_metadata`, artifact_function.rs
+            // `create_tree_artifact_value_from_action_key`, action_execution_value.rs
+            // `transform_shared_tree` and skyframe_action_executor.rs
+            // `construct_tree_artifact_value_from_filesystem`. `TreeArtifactValue::new_builder` has
+            // no production caller.
             let tree_file_artifact =
                 blaze_exec::actions::action_adapters::as_blaze_artifact(&tree_file_artifact)
                     .unwrap_or_else(|| {
-                        panic!(
-                            "ClassCastException: {tree_file_artifact:?} is not a TreeFileArtifact"
-                        )
+                        unreachable!("a tree child is not an Artifact: {tree_file_artifact:?}")
                     })
                     .clone();
             path_to_legal_artifact.insert(

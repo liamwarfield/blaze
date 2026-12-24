@@ -118,18 +118,25 @@ fn interrupted_detailed_exit_code(message: &str) -> DetailedExitCode {
     )
 }
 
-/// Reads the query expression from the residue or `--query_file`.
+/// Reads the query for query, cquery and aquery using the `--query_file` option or from the
+/// residue of the command line.
+///
+/// `query_file` is `queryOptions.queryFile`, the only field Java reads from the options (query's
+/// options and cquery's and aquery's are different types here); `residue` is
+/// `options.getResidue()`, `working_directory` is `env.getWorkingDirectory()` and `product_name`
+/// is `env.getRuntime().getProductName()`.
 // PORT: skipped, a module of free functions has no instance: QueryOptionHelper.<init>
 // Java: com/google/devtools/build/lib/runtime/commands/QueryOptionHelper.java:35 QueryOptionHelper.readQuery
 pub fn read_query(
-    query_options: &QueryOptions,
+    query_file: &str,
     residue: &[String],
     working_directory: &Path,
+    product_name: &str,
     allow_empty_query: bool,
 ) -> Result<String, QueryException> {
     let mut query = String::new();
     if !residue.is_empty() {
-        if !query_options.query_file.is_empty() {
+        if !query_file.is_empty() {
             return Err(QueryException::new(
                 None,
                 "Command-line query and --query_file cannot both be specified",
@@ -137,10 +144,9 @@ pub fn read_query(
             ));
         }
         query = residue.join(" ");
-    } else if !query_options.query_file.is_empty() {
+    } else if !query_file.is_empty() {
         // Works for absolute or relative query file.
-        let residue_path =
-            working_directory.get_relative(&PathFragment::create(&query_options.query_file));
+        let residue_path = working_directory.get_relative(&PathFragment::create(query_file));
         // PORT: skipped, Google-internal: InputFileEvent ("query_file", size) has no subscriber
         // in Bazel.
         // FileSystemUtils.readContent(residuePath): the whole file through the VFS.
@@ -159,17 +165,18 @@ pub fn read_query(
                 ));
             }
         }
-    } else if !allow_empty_query {
+    } else {
         // When querying for the state of Skyframe, it's possible to omit the query expression.
-        return Err(QueryException::new(
-            None,
-            // env.getRuntime().getProductName()
-            format!(
-                "missing query expression. Type '{}' for syntax and help",
-                "bazel help query"
-            ),
-            query::Code::CommandLineExpressionMissing,
-        ));
+        if !allow_empty_query {
+            return Err(QueryException::new(
+                None,
+                format!(
+                    "missing query expression. Type '{} help query' for syntax and help",
+                    product_name
+                ),
+                query::Code::CommandLineExpressionMissing,
+            ));
+        }
     }
     Ok(query)
 }
@@ -191,9 +198,13 @@ pub fn exec_internal(
     );
 
     let query = match read_query(
-        query_options,
+        &query_options.query_file,
         residue,
         &env.working_directory,
+        // PORT: env.getRuntime().getProductName() (the --product_name startup option,
+        // BlazeRuntime.java:1341) is not carried by QueryCommandEnvironment yet; "bazel" is the
+        // text this path printed before, and the cquery and aquery paths pass the runtime's name.
+        "bazel",
         /* allow_empty_query= */ false,
     ) {
         Ok(query) => query,

@@ -15,7 +15,7 @@ use crate::package::RuleVisibility;
 use crate::target::TargetData;
 
 /// A fake target for a loaded .bzl file (Java `FakeLoadTarget`).
-// Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:28 FakeLoadTarget
+// Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:32 FakeLoadTarget
 #[derive(Debug, Clone)]
 pub struct FakeLoadTarget {
     label: Label,
@@ -65,54 +65,54 @@ impl FakeLoadTarget {
         &self.label
     }
 
-    // Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:58 FakeLoadTarget.getPackageMetadata
+    // Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:64 FakeLoadTarget.getPackageMetadata
     pub fn get_package_metadata(&self) -> &Arc<PackageMetadata> {
         &self.package_metadata
     }
 
-    // Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:63 FakeLoadTarget.getPackageDeclarations
+    // Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:69 FakeLoadTarget.getPackageDeclarations
     pub fn get_package_declarations(&self) -> &Arc<PackageDeclarations> {
         &self.package_declarations
     }
 
-    // Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:84 FakeLoadTarget.getRawVisibility
+    // Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:94 FakeLoadTarget.getRawVisibility
     pub fn get_raw_visibility(&self) -> Option<RuleVisibility> {
         Some(RuleVisibility::Public)
     }
 
-    // Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:89 FakeLoadTarget.isConfigurable
+    // Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:99 FakeLoadTarget.isConfigurable
     pub fn is_configurable(&self) -> bool {
         true
     }
 
     /// Java `FakeLoadTarget.targetKind()`: `"source file"`.
-    // Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:112 FakeLoadTarget.targetKind
+    // Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:122 FakeLoadTarget.targetKind
     pub fn target_kind() -> &'static str {
         "source file"
     }
 }
 
 impl PartialEq for FakeLoadTarget {
-    // Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:104 FakeLoadTarget.equals
+    // Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:114 FakeLoadTarget.equals
     fn eq(&self, other: &FakeLoadTarget) -> bool {
-        self.label == other.label && Arc::ptr_eq(&self.package_metadata, &other.package_metadata)
+        self.label == other.label && self.pkg.ptr_eq(&other.pkg)
     }
 }
 
 impl fmt::Display for FakeLoadTarget {
-    // Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:94 FakeLoadTarget.toString
+    // Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:104 FakeLoadTarget.toString
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.label)
     }
 }
 
 impl TargetData for FakeLoadTarget {
-    // Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:68 FakeLoadTarget.getTargetKind
+    // Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:74 FakeLoadTarget.getTargetKind
     fn get_target_kind(&self) -> String {
         FakeLoadTarget::target_kind().to_owned()
     }
 
-    // Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:79 FakeLoadTarget.getLocation
+    // Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:89 FakeLoadTarget.getLocation
     fn get_location(&self) -> Location {
         self.package_metadata.get_build_file_location()
     }

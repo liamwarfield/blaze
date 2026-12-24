@@ -42,7 +42,6 @@
 //! `rdeps()`/`allpaths()` order over several targets changes from run to run (recorded twice in
 //! `scripts/w4/scenarios/query-order`); those two places keep insertion order here.
 
-use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -81,7 +80,6 @@ use blaze_query_engine::callback::{
 };
 use blaze_query_engine::java_concurrent_hash_map::{
     JavaConcurrentHashMap, JavaHashCode, java_hash_map_table_size_for,
-    java_internal_string_hash_code,
 };
 use blaze_query_engine::query_util::{self, MinDepthUniquifierImpl, UniquifierImpl};
 use blaze_query_engine::{
@@ -150,7 +148,7 @@ pub fn default_thread_count() -> i32 {
 ///
 /// PORT: the abstract methods of `PostAnalysisQueryEnvironment<T>` that depend on `T` and the
 /// `CqueryNode` defaults the shared code reads.
-pub trait PostAnalysisNode: Clone + 'static {
+pub trait PostAnalysisNode: Clone + Send + Sync + 'static {
     /// Java `getConfiguredTargetKey(T)` (`CqueryNode.getLookupKey()` for cquery).
     // Java: com/google/devtools/build/lib/query2/PostAnalysisQueryEnvironment.java:679 PostAnalysisQueryEnvironment.getConfiguredTargetKey
     fn get_lookup_key(&self) -> ActionLookupKeyRef;
@@ -263,18 +261,11 @@ pub fn get_aspect_value(graph: &dyn WalkableGraph, key: &SkyKey) -> Option<Arc<A
 // Java hash codes and hash collection orders (PORT: java-hash-order, see the module
 // documentation).
 
-/// `HashCodes.hashObjects(o1, o2, o3)` over the hash codes of its arguments (0 for null).
-// Java: com/google/devtools/build/lib/util/HashCodes.java:52 HashCodes.hashObjects
-fn hash_objects3(h1: i32, h2: i32, h3: i32) -> i32 {
-    // h3 + MULTIPLIER * (h2 + (MULTIPLIER * (h1 + MULTIPLIER)))
-    h3.wrapping_add(31i32.wrapping_mul(h2.wrapping_add(31i32.wrapping_mul(h1.wrapping_add(31)))))
-}
-
 /// `BuildConfigurationKey.hashCode()`: `options.hashCode()`, which is
 /// `31 + checksum().hashCode()`.
 // Java: com/google/devtools/build/lib/analysis/config/BuildOptions.java:284 BuildOptions.hashCode
 fn build_configuration_key_java_hash_code(checksum: &str) -> i32 {
-    31i32.wrapping_add(java_internal_string_hash_code(checksum))
+    31i32.wrapping_add(blaze_util::hash_codes::string_hash_code(checksum))
 }
 
 /// Java `ConfiguredTargetKey.hashCode()` of the key with these fields
@@ -288,11 +279,11 @@ pub fn configured_target_key_java_hash_code(
     should_apply_rule_transition: bool,
 ) -> i32 {
     // int hashCode = hashObjects(label, configurationKey, executionPlatformLabel);
-    let mut hash_code = hash_objects3(
+    let mut hash_code = blaze_util::hash_codes::hash_objects(&[
         label.java_hash_code(),
         configuration_checksum.map_or(0, build_configuration_key_java_hash_code),
         execution_platform_label.map_or(0, |l| l.java_hash_code()),
-    );
+    ]);
     if !should_apply_rule_transition {
         hash_code = !hash_code;
     }
@@ -326,13 +317,6 @@ pub fn action_lookup_key_java_hash_code(key: &ActionLookupKeyRef) -> i32 {
     )
 }
 
-/// `HashCodes.hashObjects(o1, o2)` over the hash codes of its arguments (0 for null).
-// Java: com/google/devtools/build/lib/util/HashCodes.java:46 HashCodes.hashObjects
-fn hash_objects2(h1: i32, h2: i32) -> i32 {
-    // h2 + (MULTIPLIER * (h1 + MULTIPLIER))
-    h2.wrapping_add(31i32.wrapping_mul(h1.wrapping_add(31)))
-}
-
 /// `List.hashCode()` (`ImmutableList`, `Lists.hashCodeImpl`) over the elements'
 /// hash codes.
 // Java (JDK): java/util/List.java List.hashCode
@@ -352,11 +336,6 @@ pub use blaze_sky_top::java_result_map_order::{
     java_class_identity_hash_code, native_aspect_class_identity_hash_code,
     starlark_aspect_class_java_hash_code, top_level_aspects_key_java_hash_code,
 };
-
-/// `java.lang.Boolean.hashCode(boolean)`.
-fn java_boolean_hash_code(b: bool) -> i32 {
-    if b { 1231 } else { 1237 }
-}
 
 /// Java `hashCode()` of a `ToolchainContextKey` (an `@AutoValue` class: `h = 1`, then for each
 /// property in declaration order `h *= 1000003; h ^= property.hashCode()`).
@@ -388,7 +367,7 @@ fn java_hash_code_of_toolchain_context_key(key: &ToolchainContextKey) -> i32 {
         .force_execution_platform()
         .map_or(0, |l| l.java_hash_code());
     h = h.wrapping_mul(1000003);
-    h ^= java_boolean_hash_code(key.debug_target());
+    h ^= blaze_util::hash_codes::boolean_hash_code(key.debug_target());
     h
 }
 
@@ -402,10 +381,14 @@ fn toolchain_type_requirement_java_hash_code(requirement: &ToolchainTypeRequirem
         .wrapping_add(requirement.toolchain_type.java_hash_code());
     record = record
         .wrapping_mul(31)
-        .wrapping_add(java_boolean_hash_code(requirement.mandatory));
+        .wrapping_add(blaze_util::hash_codes::boolean_hash_code(
+            requirement.mandatory,
+        ));
     record
         .wrapping_mul(31)
-        .wrapping_add(java_boolean_hash_code(requirement.ignore_if_invalid))
+        .wrapping_add(blaze_util::hash_codes::boolean_hash_code(
+            requirement.ignore_if_invalid,
+        ))
 }
 
 /// `Objects.hash(configurationKey, debug)` (`Arrays.hashCode`: `31 * result + hash(element)`
@@ -419,7 +402,7 @@ fn configuration_key_and_debug_java_hash_code(
 ) -> i32 {
     java_list_hash_code([
         build_configuration_key_java_hash_code(configuration_key.get_options_checksum()),
-        java_boolean_hash_code(debug),
+        blaze_util::hash_codes::boolean_hash_code(debug),
     ])
 }
 
@@ -427,11 +410,11 @@ fn configuration_key_and_debug_java_hash_code(
 /// is a Starlark string (`toolchain_type(no_match_error = ...)`), an internal string.
 // Java: com/google/devtools/build/lib/analysis/platform/ToolchainTypeInfo.java:76 ToolchainTypeInfo.hashCode
 fn toolchain_type_info_java_hash_code(info: &ToolchainTypeInfo) -> i32 {
-    hash_objects2(
+    blaze_util::hash_codes::hash_objects(&[
         info.type_label().java_hash_code(),
         info.none_found_error()
-            .map_or(0, java_internal_string_hash_code),
-    )
+            .map_or(0, blaze_util::hash_codes::string_hash_code),
+    ])
 }
 
 /// `SingleToolchainResolutionKey.hashCode()` (an `@AutoValue` class; properties
@@ -449,7 +432,7 @@ fn single_toolchain_resolution_key_java_hash_code(key: &SingleToolchainResolutio
                 .iter()
                 .map(java_hash_code_of_configured_target_key),
         ),
-        java_boolean_hash_code(key.debug_target()),
+        blaze_util::hash_codes::boolean_hash_code(key.debug_target()),
     ];
     let mut h: i32 = 1;
     for p in properties {
@@ -2084,13 +2067,13 @@ impl<T> EmptinessSensingCallback<'_, T> {
     }
 }
 
-impl<T> Callback<T> for EmptinessSensingCallback<'_, T> {
+impl<T: Send + Sync> Callback<T> for EmptinessSensingCallback<'_, T> {
     fn process(&self, partial_result: &[T]) -> Result<(), QueryError> {
         output_formatter_callback_process(self, partial_result)
     }
 }
 
-impl<T> OutputFormatterCallback<T> for EmptinessSensingCallback<'_, T> {
+impl<T: Send + Sync> OutputFormatterCallback<T> for EmptinessSensingCallback<'_, T> {
     fn start(&self) -> Result<(), IoException> {
         self.callback.start()
     }
@@ -2125,15 +2108,17 @@ struct EvaluateExpressionImpl<'a, T> {
     env: &'a dyn QueryEnvironment<T>,
     expression: QueryExpression,
     context: QueryExpressionContext<T>,
-    query_task_future_cancelled: Cell<Option<bool>>,
+    /// PORT: Java's `queryTaskFuture` (AbstractBlazeQueryEnvironment.java:286) is a plain field,
+    /// written and read on the one thread that evaluates the query; the lock is there because
+    /// `EvaluateExpression` is `Sync` in Rust. No call is made while it is held.
+    query_task_future_cancelled: Mutex<Option<bool>>,
 }
 
-impl<T: Clone + 'static> EvaluateExpression<T> for EvaluateExpressionImpl<'_, T> {
-    // Java: com/google/devtools/build/lib/query2/common/AbstractBlazeQueryEnvironment.java:256 AbstractBlazeQueryEvaluateExpressionImpl.eval
+impl<T: Clone + Send + Sync + 'static> EvaluateExpression<T> for EvaluateExpressionImpl<'_, T> {
+    // Java: com/google/devtools/build/lib/query2/common/AbstractBlazeQueryEnvironment.java:295 AbstractBlazeQueryEvaluateExpressionImpl.eval
     fn eval(&self, callback: &dyn Callback<T>) -> QueryTaskFuture<()> {
         let query_task_future = self.env.eval(&self.expression, &self.context, callback);
-        self.query_task_future_cancelled
-            .set(Some(query_task_future.is_cancelled()));
+        *self.query_task_future_cancelled.lock().unwrap() = Some(query_task_future.is_cancelled());
         query_task_future
     }
 
@@ -2144,7 +2129,10 @@ impl<T: Clone + 'static> EvaluateExpression<T> for EvaluateExpressionImpl<'_, T>
 
     // Java: com/google/devtools/build/lib/query2/common/AbstractBlazeQueryEnvironment.java:310 AbstractBlazeQueryEvaluateExpressionImpl.isUngracefullyCancelled
     fn is_ungracefully_cancelled(&self) -> bool {
-        self.query_task_future_cancelled.get().unwrap_or(false)
+        self.query_task_future_cancelled
+            .lock()
+            .unwrap()
+            .unwrap_or(false)
     }
 }
 
@@ -2324,7 +2312,7 @@ where
             env: self,
             expression: expr.clone(),
             context: context.clone(),
-            query_task_future_cancelled: Cell::new(None),
+            query_task_future_cancelled: Mutex::new(None),
         })
     }
 

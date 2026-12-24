@@ -40,7 +40,7 @@ impl QueryFunctionBase for ExecutablesFunction {
     }
 }
 
-impl<T: Clone + 'static> QueryFunction<T> for ExecutablesFunction {
+impl<T: Clone + Send + Sync + 'static> QueryFunction<T> for ExecutablesFunction {
     // Java: com/google/devtools/build/lib/query2/engine/ExecutablesFunction.java:52 ExecutablesFunction.eval
     fn eval(
         &self,

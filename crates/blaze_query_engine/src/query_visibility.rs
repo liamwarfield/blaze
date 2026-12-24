@@ -20,7 +20,7 @@ pub trait QueryVisibility<T>: fmt::Display {
 // Java: com/google/devtools/build/lib/query2/engine/QueryVisibility.java:36 QueryVisibility.EVERYTHING
 pub struct Everything;
 
-impl<T> QueryVisibility<T> for Everything {
+impl<T: Send + Sync> QueryVisibility<T> for Everything {
     fn contains(&self, _target: &T) -> bool {
         true
     }
@@ -43,7 +43,7 @@ pub fn everything() -> Everything {
 /// Targets are always visible to other targets in the same package. Additionally, targets under
 /// java/ are always visible to the corresponding package in javatests/.
 // Java: com/google/devtools/build/lib/query2/engine/QueryVisibility.java:54 QueryVisibility.samePackage
-pub fn same_package<'a, T>(
+pub fn same_package<'a, T: Send + Sync>(
     from: &T,
     accessor: &'a dyn TargetAccessor<T>,
 ) -> SamePackageVisibility<'a, T> {
@@ -59,7 +59,7 @@ pub struct SamePackageVisibility<'a, T> {
 const JAVA_PREFIX: &str = "java/";
 const JAVATESTS_PREFIX: &str = "javatests/";
 
-impl<'a, T> SamePackageVisibility<'a, T> {
+impl<'a, T: Send + Sync> SamePackageVisibility<'a, T> {
     // Java: com/google/devtools/build/lib/query2/engine/QueryVisibility.java:66 SamePackageVisibility.<init>
     pub fn new(target: &T, accessor: &'a dyn TargetAccessor<T>) -> Self {
         SamePackageVisibility {
@@ -69,7 +69,7 @@ impl<'a, T> SamePackageVisibility<'a, T> {
     }
 }
 
-impl<T> QueryVisibility<T> for SamePackageVisibility<'_, T> {
+impl<T: Send + Sync> QueryVisibility<T> for SamePackageVisibility<'_, T> {
     // Java: com/google/devtools/build/lib/query2/engine/QueryVisibility.java:72 SamePackageVisibility.contains
     fn contains(&self, target: &T) -> bool {
         let other = self.accessor.get_package(target);
@@ -88,7 +88,7 @@ impl<T> QueryVisibility<T> for SamePackageVisibility<'_, T> {
     }
 }
 
-impl<T> fmt::Display for SamePackageVisibility<'_, T> {
+impl<T: Send + Sync> fmt::Display for SamePackageVisibility<'_, T> {
     // Java: com/google/devtools/build/lib/query2/engine/QueryVisibility.java:88 SamePackageVisibility.toString
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "QueryVisibility(samePackage=<PACKAGE>)")

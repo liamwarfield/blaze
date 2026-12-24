@@ -28,7 +28,7 @@ impl AllPathsFunction {
     /// is not deterministic. This keeps the order of `Sets.intersection` (the smaller set's
     /// iteration order).
     // Java: com/google/devtools/build/lib/query2/engine/AllPathsFunction.java:119 AllPathsFunction.intersection
-    fn intersection<T: Clone>(
+    fn intersection<T: Clone + Send + Sync>(
         x: &dyn ThreadSafeMutableSet<T>,
         y: &dyn ThreadSafeMutableSet<T>,
     ) -> Vec<T> {
@@ -57,7 +57,7 @@ impl QueryFunctionBase for AllPathsFunction {
     }
 }
 
-impl<T: Clone + 'static> QueryFunction<T> for AllPathsFunction {
+impl<T: Clone + Send + Sync + 'static> QueryFunction<T> for AllPathsFunction {
     // Java: com/google/devtools/build/lib/query2/engine/AllPathsFunction.java:55 AllPathsFunction.eval
     fn eval(
         &self,

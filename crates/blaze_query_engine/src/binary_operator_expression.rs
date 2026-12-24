@@ -46,7 +46,7 @@ impl BinaryOperatorExpression {
     }
 
     // Java: com/google/devtools/build/lib/query2/engine/BinaryOperatorExpression.java:59 BinaryOperatorExpression.eval
-    pub fn eval<T: Clone + 'static>(
+    pub fn eval<T: Clone + Send + Sync + 'static>(
         &self,
         env: &dyn QueryEnvironment<T>,
         context: &QueryExpressionContext<T>,
@@ -69,7 +69,7 @@ impl BinaryOperatorExpression {
     ///
     /// N.B. `operands.len()` may be `1`.
     // Java: com/google/devtools/build/lib/query2/engine/BinaryOperatorExpression.java:75 BinaryOperatorExpression.evalPlus
-    fn eval_plus<T: Clone + 'static>(
+    fn eval_plus<T: Clone + Send + Sync + 'static>(
         operands: &[QueryExpression],
         env: &dyn QueryEnvironment<T>,
         context: &QueryExpressionContext<T>,
@@ -86,7 +86,7 @@ impl BinaryOperatorExpression {
     /// "e1 - (e2 + ... + eK)" and evaluating the subexpressions on the right-hand-side
     /// separately.
     // Java: com/google/devtools/build/lib/query2/engine/BinaryOperatorExpression.java:91 BinaryOperatorExpression.evalMinus
-    fn eval_minus<T: Clone + 'static>(
+    fn eval_minus<T: Clone + Send + Sync + 'static>(
         operands: &[QueryExpression],
         env: &dyn QueryEnvironment<T>,
         context: &QueryExpressionContext<T>,
@@ -111,7 +111,7 @@ impl BinaryOperatorExpression {
     }
 
     // Java: com/google/devtools/build/lib/query2/engine/BinaryOperatorExpression.java:125 BinaryOperatorExpression.evalIntersect
-    fn eval_intersect<T: Clone + 'static>(
+    fn eval_intersect<T: Clone + Send + Sync + 'static>(
         &self,
         env: &dyn QueryEnvironment<T>,
         context: &QueryExpressionContext<T>,

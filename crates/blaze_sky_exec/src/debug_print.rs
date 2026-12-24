@@ -189,8 +189,17 @@ fn tree_artifact_value_to_string(v: &TreeArtifactValue) -> String {
 fn action_input_to_string(input: &blaze_exec::actions::action_input::ActionInputRef) -> String {
     match blaze_exec::actions::action_adapters::as_blaze_artifact(input) {
         Some(artifact) => artifact.to_string(),
-        None => panic!(
-            "ClassCastException: the tree child {} is not an Artifact",
+        // Java prints keys typed `TreeFileArtifact` and an `ArchivedTreeArtifact`
+        // (TreeArtifactValue.java:205, :179-180), so it has no cast here. Every Blaze tree value
+        // with children comes from `TreeArtifactValue::build`, whose production callers pass
+        // `artifact_input` of a blaze_actions artifact (action_adapters.rs, artifact_function.rs,
+        // action_execution_value.rs `transform_shared_tree`, skyframe_action_executor.rs
+        // `construct_tree_artifact_value_from_filesystem`). The archived artifacts are
+        // `artifact_input` too: `create_archived_tree_artifact` (action_adapters.rs), that
+        // executor function, and `transform_shared_tree`. `set_archived_representation`,
+        // `new_builder` and `put_child` have no production caller.
+        None => unreachable!(
+            "a tree child or archived artifact is not an Artifact: {}",
             input.0.get_exec_path_string()
         ),
     }

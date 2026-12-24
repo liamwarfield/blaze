@@ -217,7 +217,9 @@ impl DynamicSpawnStrategy {
                     panic!("java.lang.IllegalArgumentException: timeout value is negative");
                 }
                 if branch::interruptible_sleep(Duration::from_millis(delay as u64)).is_err() {
-                    branch.record_interrupted_message(branch::SLEEP_INTERRUPTED_MESSAGE);
+                    branch.record_interrupted_message(
+                        blaze_util::thread_interrupt::SLEEP_INTERRUPTED_MESSAGE,
+                    );
                     return Err(ExecException::Interrupted);
                 }
             }

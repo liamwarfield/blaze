@@ -430,17 +430,19 @@ impl ActionExecutionException {
 
     /// `LostInputsActionExecutionException.toExecException()`: converts to the "lost inputs"
     /// subtype of the other exception type ([`ExecException`]) used during action execution.
-    /// Panics (`ClassCastException`) when this is not a `LostInputsActionExecutionException`.
+    /// Only an exception with lost inputs has it: Java declares the method on the subclass.
     ///
     /// PORT: the `checkState`s on the decorations (primary action, output path, out/err, input
     /// discovery) have no counterpart: this port does not decorate the exception (see
     /// `SkyframeActionExecutor.enrichLostInputsException` in `blaze_sky_exec`).
     // Java: com/google/devtools/build/lib/actions/LostInputsActionExecutionException.java:133 LostInputsActionExecutionException.toExecException
     pub fn to_exec_exception(&self) -> ExecException {
+        // Java's receiver is a `LostInputsActionExecutionException`, and its one caller,
+        // `AbstractSpawnStrategy`'s `checkForLostInputs`, catches that type, so Java has no cast.
+        // Blaze has no caller: `SpawnExecutionContextImpl::check_for_lost_inputs` returns the
+        // context's `ExecException` as it is.
         let lost_inputs = self.lost_inputs.as_ref().unwrap_or_else(|| {
-            panic!(
-                "ClassCastException: ActionExecutionException cannot be cast to LostInputsActionExecutionException"
-            )
+            unreachable!("to_exec_exception of an exception without lost inputs")
         });
         super::LostInputsExecException::create((**lost_inputs).clone())
     }

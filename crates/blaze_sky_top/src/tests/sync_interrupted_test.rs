@@ -1,10 +1,11 @@
 //! Blaze-only tests of the sync's `handleDiffs` (SkyframeExecutor.java:3774) when it stops early:
-//! the interrupt of its `applyInvalidation` (the creation error `SyncInterrupted`), the
-//! uninterruptible evaluation of the ignored subdirectories, and a Skyfocus refusal in the graph
-//! scan. Java has no test of these paths; each expectation comes from the Java lines its test
-//! cites.
+//! an interrupt pending when it starts and one that arrives while it runs, each taken by its next
+//! interruptible point (the creation error `SyncInterrupted`), the uninterruptible evaluation of
+//! the ignored subdirectories, and a Skyfocus refusal in the graph scan. Java has no test of these
+//! paths; each expectation comes from the Java lines its test cites.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use blaze_sky_loading::actions::FileStateValue;
 use blaze_sky_loading::diff_awareness::{
@@ -41,14 +42,16 @@ fn existing_value(t: &mut BuildViewTestCase, key: &SkyKey) -> SkyValue {
         .unwrap_or_else(|| panic!("no value for {key:?}"))
 }
 
-/// The interrupt of `applyInvalidation`'s evaluation (SkyframeExecutor.java:4098-4107) leaves
-/// `handleDiffs` (:3776): the creation fails with `SyncInterrupted`, and the evaluator is kept with
-/// what it had left to apply. An interrupted `performInvalidation` does not reach `injectValues`
-/// (AbstractInMemoryMemoizingEvaluator.java:150-151), so the values to inject stay for the next
-/// evaluation, although the diff that named the file was already marked processed
-/// (SkyframeExecutor.java:3933-3937).
+/// An interrupt pending when the sync starts outlasts the uninterruptible evaluation of the
+/// ignored subdirectories (SkyframeExecutor.java:3789-3790, :2260-2279) and is taken by the next
+/// interruptible point of `handleDiffs`, whose `InterruptedException` leaves it (:3776); the
+/// creation fails with `SyncInterrupted`. With diff information for a path entry, as here, that
+/// point is the pool wait of `handleDiffsWithCompleteDiffInformation` (:3827, :3935, :1660;
+/// FileSystemValueCheckerInferringAncestors.java:206-210), before any invalidation is recorded.
+/// With no path entry that has diff information, it is `applyInvalidation`'s evaluation (:3975,
+/// :4098-4107). Either way the graph is kept, and the change the diff named is not lost.
 #[test]
-fn blaze_only_interrupted_apply_invalidation_fails_creation_and_keeps_graph() {
+fn blaze_only_interrupt_pending_before_the_sync_fails_creation_and_keeps_graph() {
     let mut t = BuildViewTestCase::new();
     t.scratch.file("a/BUILD", &[]);
     t.scratch.file("b/f.txt", &["old"]);
@@ -59,8 +62,8 @@ fn blaze_only_interrupted_apply_invalidation_fails_creation_and_keeps_graph() {
     let a_before = existing_value(&mut t, &a);
     let b_before = existing_value(&mut t, &b);
 
-    // The harness's diff awareness names the file in the next sync's complete diff, which gives
-    // applyInvalidation something to apply.
+    // The harness's diff awareness names the file in the next sync's complete diff, so the sync
+    // has a change to handle.
     t.scratch.overwrite_file("b/f.txt", &["new content"]);
     let root = Root::from_path(t.root_directory.clone());
     t.invalidate_files_under_path_for_testing(
@@ -101,6 +104,11 @@ fn blaze_only_interrupted_apply_invalidation_fails_creation_and_keeps_graph() {
 /// which runs the evaluation under `callUninterruptibly` (:2260-2279): a pending interrupt neither
 /// fails the sync nor discards the graph, and the thread is interrupted again once the evaluation
 /// returned.
+///
+/// The sync's `Ok` comes from the cited lines only for that evaluation. Java's sync goes on to the
+/// graph scan with the interrupt pending (`fsvc.getDirtyKeys`, :4027-4030), and the scan throws
+/// `InterruptedException` when its shutdown is interrupted (FilesystemValueChecker.java:726-727).
+/// Blaze's scan has no such interrupt point yet; when it is ported, this test changes.
 #[test]
 fn blaze_only_ignored_subdirectories_evaluation_does_not_take_the_interrupt() {
     let mut t = BuildViewTestCase::new();
@@ -248,5 +256,136 @@ fn blaze_only_skyfocus_refusal_in_graph_scan_leaves_entries_unprocessed() {
         *asked.lock(),
         vec![(None, 1), (Some(1), 2), (Some(1), 3)],
         "(baseline view, new view) of each diff"
+    );
+}
+
+/// A diff awareness with diff information for one file: the first diff is EVERYTHING_MODIFIED, a
+/// diff from the first view names `changed`, and a later one names nothing. While `interrupt` is
+/// set, the diff that names `changed` also interrupts the calling thread, as a cancel of the
+/// command that arrives while the diff is taken.
+struct InterruptingDiffAwareness {
+    next_view: u32,
+    changed: PathFragment,
+    interrupt: Arc<AtomicBool>,
+}
+
+impl DiffAwareness for InterruptingDiffAwareness {
+    fn get_current_view(
+        &mut self,
+        _options: &blaze_optdefs::command::local_diff_awareness::LocalDiffAwarenessOptions,
+    ) -> Result<Arc<dyn View>, BrokenDiffAwarenessException> {
+        self.next_view += 1;
+        Ok(Arc::new(CountingView(self.next_view)))
+    }
+
+    fn get_diff(
+        &mut self,
+        old_view: Option<&Arc<dyn View>>,
+        _new_view: &Arc<dyn View>,
+    ) -> Result<ModifiedFileSet, DiffError> {
+        let old = old_view.map(|view| {
+            view.as_any()
+                .downcast_ref::<CountingView>()
+                .expect("a view of this diff awareness")
+                .0
+        });
+        match old {
+            None => Ok(ModifiedFileSet::EVERYTHING_MODIFIED),
+            Some(1) => {
+                if self.interrupt.swap(false, Ordering::SeqCst) {
+                    blaze_shell::thread_interrupt::interrupt_current();
+                }
+                Ok(ModifiedFileSet::builder()
+                    .modify(self.changed.clone())
+                    .build())
+            }
+            Some(_) => Ok(ModifiedFileSet::nothing_modified()),
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        "interrupting"
+    }
+
+    fn close(&mut self) {}
+}
+
+/// The factory of [`InterruptingDiffAwareness`], for the workspace root only.
+struct InterruptingDiffAwarenessFactory {
+    workspace: Root,
+    changed: PathFragment,
+    interrupt: Arc<AtomicBool>,
+}
+
+impl DiffAwarenessFactory for InterruptingDiffAwarenessFactory {
+    fn maybe_create(
+        &self,
+        path_entry: &Root,
+        _ignored_paths: &IgnoredSubdirectories,
+        _options: &blaze_optdefs::command::local_diff_awareness::LocalDiffAwarenessOptions,
+    ) -> Option<Box<dyn DiffAwareness>> {
+        if *path_entry != self.workspace {
+            return None;
+        }
+        Some(Box::new(InterruptingDiffAwareness {
+            next_view: 0,
+            changed: self.changed.clone(),
+            interrupt: self.interrupt.clone(),
+        }))
+    }
+}
+
+/// An interrupt of the command thread that arrives while `handleDiffs` runs, after the ignored
+/// subdirectories were evaluated (here while the diff is taken, SkyframeExecutor.java:3808-3810),
+/// is taken by the next interruptible point of `handleDiffs`, whose `InterruptedException` leaves
+/// it (:3776); the creation fails with `SyncInterrupted`. With diff information for a path entry,
+/// as here, that point is the pool wait of `handleDiffsWithCompleteDiffInformation` (:3827, :3935,
+/// :1660; FileSystemValueCheckerInferringAncestors.java:206-210), before any invalidation is
+/// recorded. With no path entry that has diff information, it is `applyInvalidation`'s evaluation
+/// (:3975, :4098-4107). Either way the graph is kept, and the change the diff named is not lost.
+#[test]
+fn blaze_only_interrupt_during_handle_diffs_fails_the_sync_and_loses_no_change() {
+    let mut t = BuildViewTestCase::new();
+    let interrupt = Arc::new(AtomicBool::new(false));
+    t.initialize_skyframe_executor(vec![Arc::new(InterruptingDiffAwarenessFactory {
+        workspace: Root::from_path(t.root_directory.clone()),
+        changed: PathFragment::create("b/f.txt"),
+        interrupt: interrupt.clone(),
+    })]);
+    t.scratch.file("a/BUILD", &[]);
+    t.scratch.file("b/f.txt", &["old"]);
+    t.sync_skyframe_executor();
+    let a = file_key(&t, "a/BUILD");
+    let b = file_key(&t, "b/f.txt");
+    t.evaluate(&[a.clone(), b.clone()], /* keep_going= */ false);
+    let a_before = existing_value(&mut t, &a);
+    let b_before = existing_value(&mut t, &b);
+
+    t.scratch.overwrite_file("b/f.txt", &["new content"]);
+    interrupt.store(true, Ordering::SeqCst);
+    let error = t
+        .try_sync_skyframe_executor()
+        .expect_err("the interrupt failed the sync");
+    assert!(
+        !interrupt.load(Ordering::SeqCst),
+        "the diff awareness was not asked for the diff that interrupts"
+    );
+    assert!(
+        matches!(error, SkyframeExecutorCreationError::SyncInterrupted),
+        "{error:?}"
+    );
+    // The failed evaluation took the interrupt, as Java's InterruptedException clears the
+    // thread's interrupt status.
+    assert!(!blaze_shell::thread_interrupt::interrupted());
+
+    t.sync_skyframe_executor();
+    t.evaluate(&[a.clone(), b.clone()], false);
+    assert!(
+        Arc::ptr_eq(&a_before, &existing_value(&mut t, &a)),
+        "the graph was not kept"
+    );
+    assert!(
+        !Arc::ptr_eq(&b_before, &existing_value(&mut t, &b)),
+        "the change to b/f.txt was lost"
     );
 }

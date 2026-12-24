@@ -76,9 +76,12 @@ pub fn get_java_resource_path(
         return semantics.get_default_java_resource_path(&resource_path);
     }
 
+    // Java has no cast here: `has_typed` above checked the type, and a string attribute's values
+    // are `AttrValue::String` (`Type::String`'s conversion and default, blaze_packages
+    // types/type_.rs).
     let prefix = match attributes.get("resource_strip_prefix", Type::String) {
         Some(AttrValue::String(s)) => PathFragment::create(&s),
-        other => panic!("ClassCastException: resource_strip_prefix is {other:?}"),
+        other => unreachable!("resource_strip_prefix is not a string: {other:?}"),
     };
 
     if !resource_path.starts_with(&prefix) {

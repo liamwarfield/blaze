@@ -76,7 +76,10 @@ pub struct TransitionsOutputFormatterCallback<'a> {
     label_printer: LabelPrinter,
     /// Whether a CQUERY_TRANSITION_RESOLVER node was evaluated (see
     /// [`Self::delete_resolver_nodes`]).
-    resolved_any: std::cell::Cell<bool>,
+    ///
+    /// PORT: Java has no such field; it stands for "this callback evaluated a resolver node that
+    /// must be deleted afterwards". Atomic because the callback is `Sync` in Rust.
+    resolved_any: std::sync::atomic::AtomicBool,
 }
 
 impl<'a> TransitionsOutputFormatterCallback<'a> {
@@ -90,7 +93,7 @@ impl<'a> TransitionsOutputFormatterCallback<'a> {
             base,
             skyframe_executor,
             label_printer,
-            resolved_any: std::cell::Cell::new(false),
+            resolved_any: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -201,7 +204,8 @@ impl<'a> TransitionsOutputFormatterCallback<'a> {
         let stats_before = evaluator.evaluation_stats_snapshot();
         evaluator.start_recording_computed_keys();
         // Set before evaluating, so that an interrupted evaluation's nodes are deleted too.
-        self.resolved_any.set(true);
+        self.resolved_any
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         let evaluated = self.skyframe_executor.evaluate(
             &[SkyKey::new(key.clone())],
             /* keep_going= */ false,
@@ -532,7 +536,7 @@ impl OutputFormatterCallback<CqueryNode> for TransitionsOutputFormatterCallback<
     }
 
     fn close(&self, fail_fast: bool) -> Result<(), OutputFormatterError> {
-        if self.resolved_any.get() {
+        if self.resolved_any.load(std::sync::atomic::Ordering::SeqCst) {
             self.delete_resolver_nodes()?;
         }
         self.base

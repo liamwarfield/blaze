@@ -26,7 +26,7 @@ pub type AspectDependencies = Vec<(Aspect, AttributeLabels)>;
 
 /// Utility class that determines additional dependencies of a target from its aspects.
 // Java: com/google/devtools/build/lib/query2/query/aspectresolvers/AspectResolver.java:32 AspectResolver
-pub trait AspectResolver {
+pub trait AspectResolver: Send + Sync {
     /// Compute additional dependencies of target from aspects. This method may load the direct
     /// deps of target to determine their types. Returns map of attributes to corresponding label
     /// values.

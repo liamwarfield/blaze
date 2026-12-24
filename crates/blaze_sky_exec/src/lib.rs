@@ -247,14 +247,14 @@ pub fn register_execution_functions(
                     )
                 }),
                 // `((ConfiguredTargetKey) skyKey.argument())`: a TestCompletionKey's argument()
-                // is the key itself, so the cast fails. Java never gets here: the function posts
-                // only events that are not stored, and reports no warning.
+                // is the key itself, so the cast would fail. Neither side gets here: the tag is
+                // computed only by `EnvListener::get_tag_from_key`, for a stored event
+                // (`report_events_and_get_events_to_store`) or a warning (`handle`), and
+                // `compute_test_completion` posts only `TestAttempt` and `TestResult`, which are
+                // not stored, and reports no warning.
                 // Java: com/google/devtools/build/lib/skyframe/TestCompletionFunction.java:100 TestCompletionFunction.extractTag
                 tag: |k: &blaze_skyframe::SkyKey| -> Option<String> {
-                    panic!(
-                        "ClassCastException: class TestCompletionKey cannot be cast to class \
-                         ConfiguredTargetKey ({k:?})"
-                    )
+                    unreachable!("the tag of a test completion key: {k:?}")
                 },
             },
         )

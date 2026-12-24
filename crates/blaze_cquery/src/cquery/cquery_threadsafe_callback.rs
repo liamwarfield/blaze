@@ -1,10 +1,8 @@
 //! Port of `query2/cquery/CqueryThreadsafeCallback.java`: the state shared by cquery's output
 //! formatter callbacks.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use blaze_build_config::build_configuration_key::BuildConfigurationKey;
 use blaze_build_config::build_configuration_value::BuildConfigurationValue;
@@ -31,13 +29,25 @@ pub struct CqueryThreadsafeCallback<'a> {
     pub out: Option<OutputStream>,
     /// Java `printStream`: one `BufferedWriter(OutputStreamWriter(out))` (default charset,
     /// ISO-8859-1 on Bazel's server) over `out`, shared by everything the callback prints.
-    pub print_stream: Option<Rc<TextWriter>>,
+    pub print_stream: Option<Arc<TextWriter>>,
     // Skyframe calls incur a performance cost, even on cache hits. Consider this before exposing
     // direct executor access to child classes.
     skyframe_executor: &'a SkyframeExecutor,
-    config_cache: RefCell<HashMap<BuildConfigurationKey, Option<Arc<BuildConfigurationValue>>>>,
+    /// PORT: Java's `configCache` is a `ConcurrentHashMap` filled through `computeIfAbsent`
+    /// (CqueryThreadsafeCallback.java:54-55, :110). The port of that class (blaze_query_engine's
+    /// `JavaConcurrentHashMap`) models its iteration order on one thread and needs `&mut` and
+    /// `JavaHashCode` keys; this cache is never iterated, so a locked `HashMap` stands in. By its
+    /// stated contract (java/util/concurrent/ConcurrentHashMap.java:1707, JDK 25.0.2)
+    /// `computeIfAbsent` is atomic as a whole, calls its function only when the key is absent,
+    /// and stores no null result. Here the lock is held from the lookup through the Skyframe call
+    /// to the insert, so the Skyframe call runs only for a key the map does not hold and no two
+    /// such calls overlap, and an absent configuration is not stored.
+    config_cache: Mutex<HashMap<BuildConfigurationKey, Arc<BuildConfigurationValue>>>,
     pub accessor: &'a ConfiguredTargetQueryEnvironment,
-    result: RefCell<Vec<String>>,
+    /// PORT: Java's `result` (CqueryThreadsafeCallback.java:58) is a plain `ArrayList` of the one
+    /// thread cquery evaluates on; the lock is there because the callback is `Sync` in Rust.
+    /// `close` copies the results out before printing them.
+    result: Mutex<Vec<String>>,
     uniquify_results: bool,
     pub io_exception: IoExceptionSlot,
 }
@@ -55,16 +65,16 @@ impl<'a> CqueryThreadsafeCallback<'a> {
         // This code intentionally uses the platform default encoding.
         let print_stream = out
             .as_ref()
-            .map(|out| Rc::new(TextWriter::new(out.clone())));
+            .map(|out| Arc::new(TextWriter::new(out.clone())));
         CqueryThreadsafeCallback {
             event_handler,
             options,
             out,
             print_stream,
             skyframe_executor,
-            config_cache: RefCell::new(HashMap::new()),
+            config_cache: Mutex::new(HashMap::new()),
             accessor,
-            result: RefCell::new(Vec::new()),
+            result: Mutex::new(Vec::new()),
             uniquify_results,
             io_exception: IoExceptionSlot::new(),
         }
@@ -72,19 +82,19 @@ impl<'a> CqueryThreadsafeCallback<'a> {
 
     // Java: com/google/devtools/build/lib/query2/cquery/CqueryThreadsafeCallback.java:81 CqueryThreadsafeCallback.addResult
     pub fn add_result(&self, string: String) {
-        self.result.borrow_mut().push(string);
+        self.result.lock().unwrap().push(string);
     }
 
     // Java: com/google/devtools/build/lib/query2/cquery/CqueryThreadsafeCallback.java:86 CqueryThreadsafeCallback.getResult
     pub fn get_result(&self) -> Vec<String> {
-        self.result.borrow().clone()
+        self.result.lock().unwrap().clone()
     }
 
     // Java: com/google/devtools/build/lib/query2/cquery/CqueryThreadsafeCallback.java:91 CqueryThreadsafeCallback.close
     pub fn close(&self, fail_fast: bool) -> std::io::Result<()> {
         if !fail_fast {
             if let Some(print_stream) = &self.print_stream {
-                let result = self.result.borrow();
+                let result = self.result.lock().unwrap().clone();
                 let results_to_print: Vec<&String> = if self.uniquify_results {
                     let set: IndexSet<&String> = result.iter().collect();
                     set.into_iter().collect()
@@ -112,15 +122,16 @@ impl<'a> CqueryThreadsafeCallback<'a> {
         // 10 times on a warm Blaze instance show 7% less total query time when using this cache
         // vs. calling Skyframe directly (and relying on Skyframe's cache).
         let config_key = config_key?;
-        if let Some(c) = self.config_cache.borrow().get(config_key) {
-            return c.clone();
+        let mut config_cache = self.config_cache.lock().unwrap();
+        if let Some(c) = config_cache.get(config_key) {
+            return Some(c.clone());
         }
         let value = self
             .skyframe_executor
             .get_configuration_for_key(self.event_handler.clone(), config_key);
-        self.config_cache
-            .borrow_mut()
-            .insert(config_key.clone(), value.clone());
+        if let Some(value) = &value {
+            config_cache.insert(config_key.clone(), value.clone());
+        }
         value
     }
 }

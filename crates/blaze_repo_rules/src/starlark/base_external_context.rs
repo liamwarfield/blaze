@@ -1033,7 +1033,7 @@ fn delete_tree_with_retries(download_directory: &Path) -> Result<(), JavaThrowab
         })();
         match r {
             Ok(()) => {
-                // StarlarkBaseExternalContext.java:1222-1225: after more than one attempt, the
+                // StarlarkBaseExternalContext.java:1222-1227: after more than one attempt, the
                 // attempts and the whole milliseconds since the first (Duration.toMillis truncates,
                 // as as_millis does).
                 if attempts > 1 {

@@ -18,10 +18,12 @@ pub fn user_name_property() -> String {
 /// passwd entry of `getuid()` as an internal string, or "?".
 ///
 /// The passwd name is what the oracle's embedded JDK 25.0.2 gives `user.name` without a flag
-/// (server-5's JDK record, plain run: `~/.cache/blaze/work/server-5/jdk-props/plain.out` sha256
-/// 5f9b4c974daa767824c15a1ea4014934650c371331bf0e32c8d642ef7cc60a8c). For a user id without a
-/// passwd entry the same JDK gives "?", with or without HOME, USER and LOGNAME set (user id 54321
-/// in a user namespace: `~/.cache/blaze/work/sweep-2/probe-user-name/user-name-output.txt` sha256
+/// (the JDK record's plain run, its `user.name` compared with the passwd name without printing
+/// either: `~/.cache/blaze/work/server-5/jdk-props/user-name-claim.txt` sha256
+/// d492f8be1338027be107d0970709957d3917eb1edf83bcb98e41258d1903426e, result `EQUAL`). For a user
+/// id without a passwd entry the same JDK gives "?", with or without HOME, USER and LOGNAME set
+/// (user id 54321 in a user namespace:
+/// `~/.cache/blaze/work/sweep-2/probe-user-name/user-name-output.txt` sha256
 /// a51696d203998e0c64e93f0f981f728565ac394f110042ea26cf1a8e56e7e14c, lines `env=clean` and
 /// `env=made-up`).
 fn passwd_user_name() -> String {

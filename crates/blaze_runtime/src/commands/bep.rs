@@ -2566,6 +2566,18 @@ impl BepCommandSupport {
         ))));
     }
 
+    /// `BuildTool.stopRequest` from the BEP's side after a crash (BuildTool.java:1190): no
+    /// `BuildCompleteEvent` is posted, so no subscriber adds its tool logs, and the
+    /// `BuildToolLogs` event holds what the collection has.
+    ///
+    /// Call with the result's stop time set.
+    pub fn post_build_tool_logs_after_crash(&self, build_result: &mut BuildResult) {
+        let collection = build_result.get_build_tool_log_collection().freeze();
+        self.post(Arc::new(blaze_bep::bep_module::BuildEventPost(Arc::new(
+            collection.to_event(),
+        ))));
+    }
+
     /// `BuildEventServiceModule.closeBepTransports`: the transports that may not be slow, and
     /// the slow ones in `WAIT_FOR_UPLOAD_COMPLETE` mode, are waited for
     /// (`waitForBuildEventTransportsToClose`); the UI is told of each transport that finished

@@ -63,7 +63,7 @@ impl QueryFunctionBase for KindFunction {
     }
 }
 
-impl<T: Clone + 'static> RegexFilterExpression<T> for KindFunction {
+impl<T: Clone + Send + Sync + 'static> RegexFilterExpression<T> for KindFunction {
     fn invert_flag(&self) -> bool {
         self.invert
     }
@@ -84,7 +84,7 @@ impl<T: Clone + 'static> RegexFilterExpression<T> for KindFunction {
     }
 }
 
-impl<T: Clone + 'static> QueryFunction<T> for KindFunction {
+impl<T: Clone + Send + Sync + 'static> QueryFunction<T> for KindFunction {
     fn eval(
         &self,
         env: &dyn QueryEnvironment<T>,
@@ -101,7 +101,7 @@ impl<T: Clone + 'static> QueryFunction<T> for KindFunction {
     }
 }
 
-impl<T: Clone + 'static> FilteringQueryFunction<T> for KindFunction {
+impl<T: Clone + Send + Sync + 'static> FilteringQueryFunction<T> for KindFunction {
     // Java: com/google/devtools/build/lib/query2/engine/KindFunction.java:52 KindFunction.invert
     fn invert(&self) -> Arc<dyn FilteringQueryFunction<T>> {
         Arc::new(KindFunction {

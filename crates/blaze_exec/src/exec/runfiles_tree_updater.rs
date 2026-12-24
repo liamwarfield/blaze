@@ -1,17 +1,14 @@
 //! Port of `lib/exec/RunfilesTreeUpdater.java`.
 
-use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
 
-use blaze_actions::actions::artifact::Artifact;
 use blaze_actions::analysis::actions::symlink_tree_action::RunfileSymlinksMode;
 use blaze_actions::analysis::runfiles_support::RunfilesSupport;
 use blaze_vfs::{Path, PathFragment};
 use parking_lot::{Condvar, Mutex};
 
-use crate::actions::action_adapters::as_blaze_artifact;
 use crate::actions::{ExecException, RunfilesTree};
 use crate::exec::exec_command_environment::ExecCommandEnvironment;
 use crate::exec::symlink_tree_helper::SymlinkTreeHelper;
@@ -213,35 +210,13 @@ impl RunfilesTreeUpdater {
 
         match tree.get_symlinks_mode() {
             RunfileSymlinksMode::CREATE => {
-                helper.create_runfiles_symlinks(&to_artifact_mapping(tree))?;
+                helper.create_runfiles_symlinks(&tree.get_mapping().into_iter().collect())?;
                 helper.link_manifest()?;
             }
             RunfileSymlinksMode::SKIP => helper.create_minimal_runfiles_directory()?,
         }
         Ok(())
     }
-}
-
-/// `tree.getMapping()` as the `SortedMap<PathFragment, Artifact>` `SymlinkTreeHelper` takes.
-///
-/// PORT: the execution layer's mapping holds `ActionInputRef`s; every runfiles tree of a build
-/// holds `blaze_actions` artifacts.
-fn to_artifact_mapping(tree: &dyn RunfilesTree) -> BTreeMap<PathFragment, Option<Artifact>> {
-    tree.get_mapping()
-        .into_iter()
-        .map(|(path, input)| {
-            let artifact = input.map(|input| match as_blaze_artifact(&input) {
-                Some(artifact) => artifact.clone(),
-                // Invariant: Java's mapping is typed `SortedMap<PathFragment, Artifact>`
-                // (com/google/devtools/build/lib/actions/RunfilesTree.java:33 RunfilesTree.getMapping),
-                // and every Artifact of a build is a `blaze_actions` one.
-                None => {
-                    panic!("ClassCastException: runfiles entry {path} ({input}) is not an Artifact")
-                }
-            });
-            (path, artifact)
-        })
-        .collect()
 }
 
 /// `DigestUtils.getDigestWithManualFallback(path, xattrProvider)`, through the digest cache as

@@ -1515,6 +1515,24 @@ fn send_request(
     send_on(BufReader::new(connection), request)
 }
 
+/// Flushes `out`, again each time the flush fails with an interrupted system call (an error of
+/// kind `Interrupted` that carries an OS error code); any other error is returned at once.
+///
+/// PORT: Blaze-only. The JDK's socket write goes round again while its status is the one the
+/// JDK names `INTERRUPTED` (`sun.nio.ch.NioSocketImpl.implWrite` with
+/// `sun.nio.ch.IOStatus.okayToRetry`, JDK 25.0.2, as javap of the oracle's embedded JDK shows);
+/// this function does the same for an interrupted system call. The call sites that flush a TLS
+/// stream whose socket has a send timeout retry through here: `send_on` here, and blaze_remote's
+/// `write_all_flush` (HTTP cache client) and `send_http_request` (credentials).
+pub fn flush_retrying_interrupted_system_calls(out: &mut (impl Write + ?Sized)) -> io::Result<()> {
+    loop {
+        match out.flush() {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted && e.raw_os_error().is_some() => {}
+            result => return result,
+        }
+    }
+}
+
 /// Sends `request` on the connection of `reader` and reads the final response head.
 fn send_on(
     mut reader: BufReader<Connection>,
@@ -1524,9 +1542,11 @@ fn send_on(
     // `NetworkClient.encoding`, the default charset (ISO-8859-1): header values are internal
     // strings and leave as their bytes.
     let connection = reader.get_mut();
+    // The socket has a send timeout (`connect_tcp`); this call site retries a flush that fails
+    // with an interrupted system call.
     connection
         .write_all(&latin1_encode_lossy(request))
-        .and_then(|()| connection.flush())
+        .and_then(|()| flush_retrying_interrupted_system_calls(connection))
         .map_err(|e| map_io_error(&e, false))?;
 
     let head = loop {
@@ -1602,6 +1622,51 @@ impl HttpTransport for SocketTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A writer whose `flush` fails with the errors of `failures`, in order, then succeeds.
+    struct FailingFlush {
+        failures: Vec<io::Error>,
+        flushes: usize,
+    }
+
+    impl Write for FailingFlush {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.flushes += 1;
+            if self.failures.is_empty() {
+                Ok(())
+            } else {
+                Err(self.failures.remove(0))
+            }
+        }
+    }
+
+    /// Blaze-only. The JDK's socket write goes round again while its status is the one the JDK
+    /// names `INTERRUPTED` (`sun.nio.ch.NioSocketImpl.implWrite` with
+    /// `sun.nio.ch.IOStatus.okayToRetry`, JDK 25.0.2); the function does the same for an
+    /// interrupted system call. An error of kind `Interrupted` without an OS error code (a
+    /// port-made interruption) is not retried.
+    #[test]
+    fn blaze_only_flush_is_retried_after_a_raw_eintr() {
+        let mut out = FailingFlush {
+            failures: vec![io::Error::from_raw_os_error(libc::EINTR)],
+            flushes: 0,
+        };
+        flush_retrying_interrupted_system_calls(&mut out).unwrap();
+        assert_eq!(out.flushes, 2);
+
+        let mut out = FailingFlush {
+            failures: vec![io::Error::new(io::ErrorKind::Interrupted, "interrupted")],
+            flushes: 0,
+        };
+        let e = flush_retrying_interrupted_system_calls(&mut out).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(e.raw_os_error(), None);
+        assert_eq!(out.flushes, 1);
+    }
 
     /// Byte-strings review 2026-11-20 S1-4. Expected values from the oracle's JDK (Zulu 25.0.2,
     /// `-Dfile.encoding=ISO-8859-1`): an `HttpURLConnection` through an HTTP proxy, after a 407,

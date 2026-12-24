@@ -2380,3 +2380,82 @@ fn waiter_of_a_superseded_claim_waits_for_its_signal() {
     assert_eq!(k_calls, 2);
     assert_eq!(values, ["w:k1", "x:k2", "p:k2"]);
 }
+
+/// A node reset after a rewound dep registers, at its next run's null return, the deps of its last
+/// build first and then the others in request order, a dep registered before the reset among the
+/// others. Java cuts the requested deps against `oldDeps` alone, the deps of the last build
+/// (`getAllRemainingDirtyDirectDeps`, AbstractParallelEvaluator.java:436, :731-741): "dep",
+/// registered before the reset of a clean build, stays in the loop over the new deps in request
+/// order, after "other", and is registered as a dep the node already has
+/// (`checkIfDoneForDirtyReverseDep`, `depAlreadyExists` from `resetDeps`, :761-771, :768). Blaze's
+/// blocking request of both, neither done, is that registration. One thread. Not
+/// oracle-checked.
+#[test]
+fn blaze_only_a_dep_registered_before_a_reset_keeps_its_request_place_among_the_new_deps() {
+    let builders = Arc::new(Builders::default());
+    let receiver = Arc::new(RecordingReceiver::default());
+    let rewindable_function = Arc::new(RewindableFunction::default());
+    let top = r("top");
+    let dep = r("dep");
+    let other = r("other");
+    {
+        let f = rewindable_function.clone();
+        builders.set("dep", move |_| f.compute());
+    }
+    builders.set_constant("other", "otherVal");
+    {
+        let (top, dep, other) = (top.clone(), dep.clone(), other.clone());
+        let runs = Arc::new(AtomicUsize::new(0));
+        builders.set("top", move |env| {
+            if runs.fetch_add(1, Ordering::SeqCst) == 0 {
+                // "dep" alone; its stale value resets "top" and rewinds "dep".
+                let Some(dep_value) = env.get_value_dyn(&dep)? else {
+                    return Ok(None);
+                };
+                assert_eq!(string_of(&dep_value), STALE_VALUE);
+                let mut rewind_graph = Reset::new_rewind_graph_for(top.clone());
+                rewind_graph.put_edge(top.clone(), dep.clone());
+                return Ok(Some(Arc::new(Reset::of(rewind_graph)) as SkyValue));
+            }
+            // After the reset: one request of both, neither done.
+            let values = env.get_values(&[other.clone(), dep.clone()])?;
+            let (Some(other_value), Some(dep_value)) = (&values[0], &values[1]) else {
+                return Ok(None);
+            };
+            Ok(Some(Arc::new(format!(
+                "{}+{}",
+                string_of(other_value),
+                string_of(dep_value)
+            )) as SkyValue))
+        });
+    }
+    let ev = evaluator(builders, receiver);
+    let registrations = Arc::new(Mutex::new(Vec::<String>::new()));
+    ev.graph.listeners_for_testing.inject(Arc::new({
+        let (top, registrations) = (top.clone(), registrations.clone());
+        move |key: &SkyKey, event_type: EventType, order: Order, context: &ListenerContext| {
+            if order == Order::Before
+                && matches!(
+                    event_type,
+                    EventType::AddReverseDep | EventType::CheckIfDone
+                )
+                && matches!(context, ListenerContext::Key(k) if *k == top)
+            {
+                registrations.lock().push(format!("{key:?} {event_type:?}"));
+            }
+        }
+    }));
+
+    let result = eval(&ev, true, 1, std::slice::from_ref(&top));
+
+    assert_eq!(
+        *registrations.lock(),
+        vec![
+            "dep AddReverseDep".to_string(),
+            "other AddReverseDep".to_string(),
+            "dep CheckIfDone".to_string(),
+        ]
+    );
+    assert_eq!(result_of(&result, &top), "otherVal+fresh");
+    assert_eq!(rewindable_function.calls.load(Ordering::SeqCst), 2);
+}

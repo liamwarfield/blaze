@@ -2,10 +2,10 @@
 //! target graph it visits (a `Digraph<Target>`), used for ordered (`--order_output=full|deps`)
 //! and graph-shaped (`graph`, `minrank`, `maxrank`) output.
 
-use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use blaze_cmdline::{Label, PackageIdentifier, TargetPatternParser};
@@ -79,7 +79,10 @@ pub type TargetDigraph = Digraph<TargetNode>;
 // Java: com/google/devtools/build/lib/query2/query/BlazeQueryEnvironment.java:77 BlazeQueryEnvironment
 pub struct BlazeQueryEnvironment {
     base: AbstractBlazeQueryEnvironmentBase,
-    resolved_target_patterns: RefCell<HashMap<String, Vec<Target>>>,
+    /// PORT: Java's `resolvedTargetPatterns` (BlazeQueryEnvironment.java:79) is a plain
+    /// `HashMap` that only the thread evaluating the query touches; the lock is there because
+    /// `QueryEnvironment` is `Sync` in Rust. No call is made while it is held.
+    resolved_target_patterns: Mutex<HashMap<String, Vec<Target>>>,
     target_pattern_preloader: Arc<dyn TargetPatternPreloader>,
     target_parser: TargetPatternParser,
     query_transitive_package_preloader: Option<Arc<dyn QueryTransitivePackagePreloader>>,
@@ -93,7 +96,9 @@ pub struct BlazeQueryEnvironment {
     error_observer: Arc<ErrorPrintingTargetEdgeErrorObserver>,
     label_visitor: LabelVisitor,
     loading_phase_threads: i32,
-    done_query: Cell<bool>,
+    /// PORT: Java's `doneQuery` (BlazeQueryEnvironment.java:92) is a plain `boolean` of the
+    /// evaluating thread; atomic because `QueryEnvironment` is `Sync` in Rust.
+    done_query: AtomicBool,
 }
 
 impl BlazeQueryEnvironment {
@@ -137,7 +142,7 @@ impl BlazeQueryEnvironment {
             LabelVisitor::new(target_provider.clone(), base.dependency_filter.clone());
         BlazeQueryEnvironment {
             base,
-            resolved_target_patterns: RefCell::new(HashMap::new()),
+            resolved_target_patterns: Mutex::new(HashMap::new()),
             target_pattern_preloader,
             target_parser,
             query_transitive_package_preloader,
@@ -147,7 +152,7 @@ impl BlazeQueryEnvironment {
             error_observer,
             label_visitor,
             loading_phase_threads,
-            done_query: Cell::new(false),
+            done_query: AtomicBool::new(false),
         }
     }
 
@@ -164,7 +169,8 @@ impl BlazeQueryEnvironment {
         // below becomes quadratic in runtime.
         let resolved = self
             .resolved_target_patterns
-            .borrow()
+            .lock()
+            .unwrap()
             .get(pattern)
             .cloned()
             .unwrap_or_else(|| panic!("NullPointerException: pattern {pattern} not preloaded"));
@@ -697,11 +703,11 @@ impl AbstractBlazeQueryEnvironment for BlazeQueryEnvironment {
         callback: &dyn ThreadSafeOutputFormatterCallback<Target>,
     ) -> Result<QueryEvalResult, EvaluateQueryError> {
         blaze_util::check_state!(
-            !self.done_query.get(),
+            !self.done_query.load(Ordering::SeqCst),
             "Can only use environment for one query: {}",
             expr
         );
-        self.done_query.set(true);
+        self.done_query.store(true, Ordering::SeqCst);
         abstract_env::evaluate_query_internal(self, expr, callback)
     }
 
@@ -734,11 +740,12 @@ impl AbstractBlazeQueryEnvironment for BlazeQueryEnvironment {
         patterns: &[String],
     ) -> Result<(), PreloadError> {
         blaze_util::check_state!(
-            self.resolved_target_patterns.borrow().is_empty(),
+            self.resolved_target_patterns.lock().unwrap().is_empty(),
             "Already resolved patterns: {:?} {:?}",
             patterns,
             self.resolved_target_patterns
-                .borrow()
+                .lock()
+                .unwrap()
                 .keys()
                 .collect::<Vec<_>>()
         );
@@ -750,7 +757,10 @@ impl AbstractBlazeQueryEnvironment for BlazeQueryEnvironment {
             patterns,
             self.base.keep_going,
         )?;
-        self.resolved_target_patterns.borrow_mut().extend(resolved);
+        self.resolved_target_patterns
+            .lock()
+            .unwrap()
+            .extend(resolved);
         Ok(())
     }
 }

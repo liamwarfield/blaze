@@ -111,13 +111,17 @@ impl BlazeCommand for CanonicalizeCommand {
         // set up the command environment for starlark options parsing
         // PORT: env.syncPackageLoading(options) is the creation of the command's Skyframe
         // executor (crate::commands::query::create_skyframe_executor_for_own_sync), which reports
-        // its own errors (the sync's as "Unknown error: " followed by the message).
+        // its own errors (the sync's AbruptExitException as "Unknown error: " followed by the
+        // message, its InterruptedException as handleInterruptedException does).
         // Java: com/google/devtools/build/lib/runtime/commands/CanonicalizeCommand.java:173 CanonicalizeCommand.exec
         crate::commands::query::prepare_package_loading(
             env.get_package_locator(),
             env.get_ui_event_handler(),
         );
-        let skyframe_executor = match create_skyframe_executor_for_own_sync(env) {
+        let skyframe_executor = match create_skyframe_executor_for_own_sync(
+            env,
+            &crate::commands::query::CANONICALIZE_SYNC_CATCH,
+        ) {
             Ok(e) => e,
             Err(result) => return result,
         };

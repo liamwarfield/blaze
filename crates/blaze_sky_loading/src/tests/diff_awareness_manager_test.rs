@@ -21,6 +21,7 @@ use crate::diff_awareness::{
 };
 use crate::ignored_subdirectories::IgnoredSubdirectories;
 use crate::test_util::Scratch;
+use blaze_util::thread_interrupt::InterruptedException;
 
 fn options() -> LocalDiffAwarenessOptions {
     blaze_options::Options::<LocalDiffAwarenessOptions>::get_defaults()
@@ -236,6 +237,7 @@ fn test_everything_modified_if_no_diff_awareness() {
                 &IgnoredSubdirectories::empty(),
                 &options()
             )
+            .unwrap()
             .get_modified_file_set(),
         ModifiedFileSet::EVERYTHING_MODIFIED,
         "Expected EVERYTHING_MODIFIED since there are no factories"
@@ -254,7 +256,9 @@ fn test_reset_and_set_path_entries_call_close() {
     factory.inject(&f.root, diff_awareness1);
     let mut manager = DiffAwarenessManager::new(vec![Arc::new(SharedFactory(factory.clone()))]);
     let empty = IgnoredSubdirectories::empty();
-    let _ = manager.get_diff(f.events.as_ref(), &f.root, &empty, &options());
+    let _ = manager
+        .get_diff(f.events.as_ref(), &f.root, &empty, &options())
+        .unwrap();
     assert!(
         !*closed1.lock(),
         "diffAwareness1 shouldn't have been closed yet"
@@ -265,7 +269,9 @@ fn test_reset_and_set_path_entries_call_close() {
         "diffAwareness1 should have been closed by reset"
     );
     factory.inject(&f.root, diff_awareness2);
-    let _ = manager.get_diff(f.events.as_ref(), &f.root, &empty, &options());
+    let _ = manager
+        .get_diff(f.events.as_ref(), &f.root, &empty, &options())
+        .unwrap();
     assert!(
         !*closed2.lock(),
         "diffAwareness2 shouldn't have been closed yet"
@@ -286,25 +292,35 @@ fn test_handles_unprocessed_diffs() {
     factory.inject(&f.root, diff_awareness);
     let mut manager = DiffAwarenessManager::new(vec![Arc::new(SharedFactory(factory))]);
     let empty = IgnoredSubdirectories::empty();
-    let first_processable_diff = manager.get_diff(f.events.as_ref(), &f.root, &empty, &options());
+    let first_processable_diff = manager
+        .get_diff(f.events.as_ref(), &f.root, &empty, &options())
+        .unwrap();
     assert_eq!(
         *first_processable_diff.get_modified_file_set(),
         ModifiedFileSet::EVERYTHING_MODIFIED,
         "Expected EVERYTHING_MODIFIED on first call to getDiff"
     );
     manager.mark_processed(&first_processable_diff);
-    let processable_diff1 = manager.get_diff(f.events.as_ref(), &f.root, &empty, &options());
+    let processable_diff1 = manager
+        .get_diff(f.events.as_ref(), &f.root, &empty, &options())
+        .unwrap();
     assert_eq!(*processable_diff1.get_modified_file_set(), diff1);
-    let processable_diff2 = manager.get_diff(f.events.as_ref(), &f.root, &empty, &options());
+    let processable_diff2 = manager
+        .get_diff(f.events.as_ref(), &f.root, &empty, &options())
+        .unwrap();
     assert_eq!(
         *processable_diff2.get_modified_file_set(),
         modified_file_set(&["file1", "file2"])
     );
     manager.mark_processed(&processable_diff2);
-    let processable_diff3 = manager.get_diff(f.events.as_ref(), &f.root, &empty, &options());
+    let processable_diff3 = manager
+        .get_diff(f.events.as_ref(), &f.root, &empty, &options())
+        .unwrap();
     assert_eq!(*processable_diff3.get_modified_file_set(), diff3);
     f.assert_no_warnings_or_errors();
-    let processable_diff4 = manager.get_diff(f.events.as_ref(), &f.root, &empty, &options());
+    let processable_diff4 = manager
+        .get_diff(f.events.as_ref(), &f.root, &empty, &options())
+        .unwrap();
     assert_eq!(
         *processable_diff4.get_modified_file_set(),
         ModifiedFileSet::EVERYTHING_MODIFIED
@@ -334,7 +350,9 @@ fn test_handles_broken_diffs() {
     ]);
     let empty = IgnoredSubdirectories::empty();
 
-    let processable_diff = manager.get_diff(f.events.as_ref(), &f.root, &empty, &options());
+    let processable_diff = manager
+        .get_diff(f.events.as_ref(), &f.root, &empty, &options())
+        .unwrap();
     f.assert_no_warnings_or_errors();
     assert_eq!(
         *processable_diff.get_modified_file_set(),
@@ -343,7 +361,9 @@ fn test_handles_broken_diffs() {
     );
     manager.mark_processed(&processable_diff);
 
-    let processable_diff = manager.get_diff(f.events.as_ref(), &f.root, &empty, &options());
+    let processable_diff = manager
+        .get_diff(f.events.as_ref(), &f.root, &empty, &options())
+        .unwrap();
     assert_eq!(f.count_containing("error in getCurrentView"), 1);
     assert_eq!(
         *processable_diff.get_modified_file_set(),
@@ -353,7 +373,9 @@ fn test_handles_broken_diffs() {
     manager.mark_processed(&processable_diff);
     factory1.remove(&f.root);
 
-    let processable_diff = manager.get_diff(f.events.as_ref(), &f.root, &empty, &options());
+    let processable_diff = manager
+        .get_diff(f.events.as_ref(), &f.root, &empty, &options())
+        .unwrap();
     assert_eq!(
         *processable_diff.get_modified_file_set(),
         ModifiedFileSet::EVERYTHING_MODIFIED,
@@ -361,11 +383,15 @@ fn test_handles_broken_diffs() {
     );
     manager.mark_processed(&processable_diff);
 
-    let processable_diff = manager.get_diff(f.events.as_ref(), &f.root, &empty, &options());
+    let processable_diff = manager
+        .get_diff(f.events.as_ref(), &f.root, &empty, &options())
+        .unwrap();
     assert_eq!(*processable_diff.get_modified_file_set(), diff2);
     manager.mark_processed(&processable_diff);
 
-    let processable_diff = manager.get_diff(f.events.as_ref(), &f.root, &empty, &options());
+    let processable_diff = manager
+        .get_diff(f.events.as_ref(), &f.root, &empty, &options())
+        .unwrap();
     assert_eq!(f.count_containing("error in getDiff"), 1);
     assert_eq!(
         *processable_diff.get_modified_file_set(),
@@ -375,7 +401,9 @@ fn test_handles_broken_diffs() {
     manager.mark_processed(&processable_diff);
     factory2.remove(&f.root);
 
-    let processable_diff = manager.get_diff(f.events.as_ref(), &f.root, &empty, &options());
+    let processable_diff = manager
+        .get_diff(f.events.as_ref(), &f.root, &empty, &options())
+        .unwrap();
     assert_eq!(
         *processable_diff.get_modified_file_set(),
         ModifiedFileSet::EVERYTHING_MODIFIED,
@@ -383,7 +411,9 @@ fn test_handles_broken_diffs() {
     );
     manager.mark_processed(&processable_diff);
 
-    let processable_diff = manager.get_diff(f.events.as_ref(), &f.root, &empty, &options());
+    let processable_diff = manager
+        .get_diff(f.events.as_ref(), &f.root, &empty, &options())
+        .unwrap();
     assert_eq!(*processable_diff.get_modified_file_set(), diff3);
     manager.mark_processed(&processable_diff);
 }
@@ -431,43 +461,51 @@ fn test_independent_awareness_per_ignored_paths() {
     ]));
     let mut manager = DiffAwarenessManager::new(vec![Arc::new(factory)]);
 
-    let processed_diff1 = manager.get_diff(
-        f.events.as_ref(),
-        &f.root,
-        &ignored("path/ignored-path-1"),
-        &options(),
-    );
+    let processed_diff1 = manager
+        .get_diff(
+            f.events.as_ref(),
+            &f.root,
+            &ignored("path/ignored-path-1"),
+            &options(),
+        )
+        .unwrap();
     manager.mark_processed(&processed_diff1);
     assert_eq!(
         *processed_diff1.get_modified_file_set(),
         ModifiedFileSet::EVERYTHING_MODIFIED
     );
-    let processed_diff1 = manager.get_diff(
-        f.events.as_ref(),
-        &f.root,
-        &ignored("path/ignored-path-1"),
-        &options(),
-    );
+    let processed_diff1 = manager
+        .get_diff(
+            f.events.as_ref(),
+            &f.root,
+            &ignored("path/ignored-path-1"),
+            &options(),
+        )
+        .unwrap();
     manager.mark_processed(&processed_diff1);
     assert_eq!(*processed_diff1.get_modified_file_set(), diff1);
 
-    let processed_diff2 = manager.get_diff(
-        f.events.as_ref(),
-        &f.root,
-        &ignored("path/ignored-path-2"),
-        &options(),
-    );
+    let processed_diff2 = manager
+        .get_diff(
+            f.events.as_ref(),
+            &f.root,
+            &ignored("path/ignored-path-2"),
+            &options(),
+        )
+        .unwrap();
     manager.mark_processed(&processed_diff2);
     assert_eq!(
         *processed_diff2.get_modified_file_set(),
         ModifiedFileSet::EVERYTHING_MODIFIED
     );
-    let processed_diff2 = manager.get_diff(
-        f.events.as_ref(),
-        &f.root,
-        &ignored("path/ignored-path-2"),
-        &options(),
-    );
+    let processed_diff2 = manager
+        .get_diff(
+            f.events.as_ref(),
+            &f.root,
+            &ignored("path/ignored-path-2"),
+            &options(),
+        )
+        .unwrap();
     manager.mark_processed(&processed_diff2);
     assert_eq!(*processed_diff2.get_modified_file_set(), diff2);
 }
@@ -571,12 +609,14 @@ fn get_diff_clean_build_propagates_workspace_info() {
         vec![Arc::new(InfoView(Some(workspace_info.clone())))],
         Ok(ModifiedFileSet::nothing_modified()),
     );
-    let diff = manager.get_diff(
-        f.events.as_ref(),
-        &f.root,
-        &IgnoredSubdirectories::empty(),
-        &options(),
-    );
+    let diff = manager
+        .get_diff(
+            f.events.as_ref(),
+            &f.root,
+            &IgnoredSubdirectories::empty(),
+            &options(),
+        )
+        .unwrap();
     assert!(same(diff.get_workspace_info(), &workspace_info));
 }
 
@@ -594,8 +634,12 @@ fn get_diff_incremental_build_propagates_latest_workspace_info() {
         Ok(modified_file_set(&["file"])),
     );
     let empty = IgnoredSubdirectories::empty();
-    let _ = manager.get_diff(f.events.as_ref(), &f.root, &empty, &options());
-    let diff = manager.get_diff(f.events.as_ref(), &f.root, &empty, &options());
+    let _ = manager
+        .get_diff(f.events.as_ref(), &f.root, &empty, &options())
+        .unwrap();
+    let diff = manager
+        .get_diff(f.events.as_ref(), &f.root, &empty, &options())
+        .unwrap();
     assert!(same(diff.get_workspace_info(), &workspace_info2));
 }
 
@@ -613,8 +657,12 @@ fn get_diff_incremental_build_no_change_propagates_new_workspace_info() {
         Ok(ModifiedFileSet::nothing_modified()),
     );
     let empty = IgnoredSubdirectories::empty();
-    let _ = manager.get_diff(f.events.as_ref(), &f.root, &empty, &options());
-    let diff = manager.get_diff(f.events.as_ref(), &f.root, &empty, &options());
+    let _ = manager
+        .get_diff(f.events.as_ref(), &f.root, &empty, &options())
+        .unwrap();
+    let diff = manager
+        .get_diff(f.events.as_ref(), &f.root, &empty, &options())
+        .unwrap();
     assert!(same(diff.get_workspace_info(), &workspace_info2));
 }
 
@@ -630,8 +678,12 @@ fn get_diff_incremental_build_with_no_workspace_info_returns_diff_with_null_work
         Ok(modified_file_set(&["file"])),
     );
     let empty = IgnoredSubdirectories::empty();
-    let _ = manager.get_diff(f.events.as_ref(), &f.root, &empty, &options());
-    let diff = manager.get_diff(f.events.as_ref(), &f.root, &empty, &options());
+    let _ = manager
+        .get_diff(f.events.as_ref(), &f.root, &empty, &options())
+        .unwrap();
+    let diff = manager
+        .get_diff(f.events.as_ref(), &f.root, &empty, &options())
+        .unwrap();
     assert!(diff.get_workspace_info().is_none());
 }
 
@@ -649,9 +701,13 @@ fn get_diff_broken_diff_awareness_returns_diff_with_null_workspace_info() {
         ))),
     );
     let empty = IgnoredSubdirectories::empty();
-    let diff1 = manager.get_diff(f.events.as_ref(), &f.root, &empty, &options());
+    let diff1 = manager
+        .get_diff(f.events.as_ref(), &f.root, &empty, &options())
+        .unwrap();
     manager.mark_processed(&diff1);
-    let diff = manager.get_diff(f.events.as_ref(), &f.root, &empty, &options());
+    let diff = manager
+        .get_diff(f.events.as_ref(), &f.root, &empty, &options())
+        .unwrap();
     assert!(diff.get_workspace_info().is_none());
 }
 
@@ -666,10 +722,14 @@ fn get_diff_incompatible_diff_fails() {
         ))),
     );
     let empty = IgnoredSubdirectories::empty();
-    let diff1 = manager.get_diff(f.events.as_ref(), &f.root, &empty, &options());
+    let diff1 = manager
+        .get_diff(f.events.as_ref(), &f.root, &empty, &options())
+        .unwrap();
     manager.mark_processed(&diff1);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        manager.get_diff(f.events.as_ref(), &f.root, &empty, &options())
+        manager
+            .get_diff(f.events.as_ref(), &f.root, &empty, &options())
+            .unwrap()
     }));
     let message = result.err().expect("IllegalStateException");
     let message = message
@@ -677,4 +737,92 @@ fn get_diff_incompatible_diff_fails() {
         .cloned()
         .unwrap_or_default();
     assert!(message.starts_with("IllegalStateException"), "{message}");
+}
+
+/// A diff awareness whose `get_diff` returns the interrupt while `interrupt` is set, and an
+/// empty diff between two views otherwise.
+struct InterruptingDiffAwareness {
+    closed: Arc<Mutex<bool>>,
+    interrupt: Arc<Mutex<bool>>,
+}
+
+impl DiffAwareness for InterruptingDiffAwareness {
+    fn get_current_view(
+        &mut self,
+        _options: &LocalDiffAwarenessOptions,
+    ) -> Result<Arc<dyn View>, BrokenDiffAwarenessException> {
+        Ok(Arc::new(ViewStub { sequence_num: 0 }))
+    }
+
+    fn get_diff(
+        &mut self,
+        old_view: Option<&Arc<dyn View>>,
+        _new_view: &Arc<dyn View>,
+    ) -> Result<ModifiedFileSet, DiffError> {
+        if *self.interrupt.lock() {
+            return Err(DiffError::Interrupted(InterruptedException));
+        }
+        Ok(match old_view {
+            None => ModifiedFileSet::EVERYTHING_MODIFIED,
+            Some(_) => ModifiedFileSet::nothing_modified(),
+        })
+    }
+
+    fn name(&self) -> &'static str {
+        "interrupting"
+    }
+
+    fn close(&mut self) {
+        *self.closed.lock() = true;
+    }
+}
+
+/// Not a Java test. `DiffAwarenessManager.getDiff` lets the diff awareness's
+/// InterruptedException out without catching it (DiffAwarenessManager.java:107-108, :126-134):
+/// the state of the path entry is not dropped (only BrokenDiffAwarenessException leads to
+/// handleBrokenDiffAwareness, :139-145), nothing is closed and nothing is reported, so the next
+/// call asks the same diff awareness against the same baseline.
+#[test]
+fn blaze_only_interrupted_get_diff_is_passed_on_and_keeps_the_state() {
+    let f = Fixture::new("pathEntry");
+    let closed = Arc::new(Mutex::new(false));
+    let interrupt = Arc::new(Mutex::new(false));
+    let factory = Arc::new(DiffAwarenessFactoryStub::default());
+    factory.inject(
+        &f.root,
+        Box::new(InterruptingDiffAwareness {
+            closed: closed.clone(),
+            interrupt: interrupt.clone(),
+        }),
+    );
+    let mut manager = DiffAwarenessManager::new(vec![Arc::new(SharedFactory(factory))]);
+    let empty = IgnoredSubdirectories::empty();
+    let first = manager
+        .get_diff(f.events.as_ref(), &f.root, &empty, &options())
+        .unwrap();
+    assert_eq!(
+        *first.get_modified_file_set(),
+        ModifiedFileSet::EVERYTHING_MODIFIED
+    );
+    manager.mark_processed(&first);
+
+    *interrupt.lock() = true;
+    let interrupted = manager.get_diff(f.events.as_ref(), &f.root, &empty, &options());
+    assert!(matches!(interrupted, Err(InterruptedException)));
+    assert!(
+        !*closed.lock(),
+        "an interrupt must not close the diff awareness"
+    );
+    f.assert_no_warnings_or_errors();
+
+    *interrupt.lock() = false;
+    let after = manager
+        .get_diff(f.events.as_ref(), &f.root, &empty, &options())
+        .unwrap();
+    assert_eq!(
+        *after.get_modified_file_set(),
+        ModifiedFileSet::nothing_modified(),
+        "the same diff awareness and baseline answer after the interrupt"
+    );
+    f.assert_no_warnings_or_errors();
 }

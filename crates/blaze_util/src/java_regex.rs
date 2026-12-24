@@ -118,18 +118,29 @@ impl fmt::Display for PatternSyntaxException {
 impl std::error::Error for PatternSyntaxException {}
 
 /// Why a match boundary inside a surrogate pair, and so a result with a lone surrogate, cannot
-/// come from a call site of Bazel 9.3.2 (root's ruling A of 2026-12-12: unreachable by Java's own
-/// code). Evidence: sweep-2's probes with the oracle's JDK 25.0.2,
-/// `~/.cache/blaze/work/sweep-2/surrogate-probe/{SplitProbe,AlignedProbe,SurrogateProbe}.java`.
+/// come from a call site of Bazel 9.3.2 (`docs/decisions.md`, entry of 2026-12-12 21:24, ruling
+/// (A): unreachable by Java's own code). Evidence: probes run on the oracle's embedded JDK
+/// 25.0.2, record `~/.cache/blaze/work/sweep-2/probe-surrogate-2/surrogate-output.txt` sha256
+/// 00008ff7ab00c2846f22a807912b5265f8c40995b9fcaa749cf549ff7f2c2b78 (the output of
+/// `SplitProbe.java`, `AlignedProbe.java` and `SurrogateProbe.java`, each named in it with its
+/// sha256).
 ///
 /// - In Java a boundary falls between the two units of a supplementary char only where the
-///   matcher starts a match at the low surrogate's index (`Start` scans char by char) or steps
-///   past an empty match into it: on `"a\u{1F600}b"`, `\B` finds `[2,2)` and `split("")` gives
-///   the two halves. A match that starts on a code point boundary stays on code point
-///   boundaries: char classes and `.` consume whole code points, and a lone-surrogate literal or
-///   class (`\uD83D`, `[\uDE00]`, `(?<=\uD83D)`) does not match half of a pair; after
-///   `matches()` succeeds, `replaceFirst` and the groups of `find()` are aligned (`(\B|.)*` gives
-///   group 1 `[3,4)`).
+///   matcher starts a match at the low surrogate's index or steps past an empty match into it:
+///   `Start` moves its start index on by one char (`java/util/regex/Pattern.java:3786, JDK
+///   25.0.2`, in `Start.match` at :3780), and `find()` after an empty match moves on by one char
+///   (`java/util/regex/Matcher.java:773, JDK 25.0.2`, in `Matcher.find` at :770). On
+///   `"a\u{1F600}b"`, `\B` finds `[2,2)` and `split("")` gives the two halves.
+/// - A lone surrogate in a pattern does not match half of a pair. The parser counts it with the
+///   supplementary chars (`java/util/regex/Pattern.java:2224, JDK 25.0.2`, `isSupplementary`;
+///   :2952 in `single`), so its node reads a whole code point (:4106 to :4107 in
+///   `CharProperty.match`) and the pattern starts with `StartS`, which does not start a match at
+///   a low surrogate that follows a high one (:3830 to :3833 in `StartS.match`; chosen at :1963
+///   and :1968). `.` reads a whole code point too (a `CharProperty`, :2357 to :2365). A class
+///   built only from BMP chars that are not surrogates reads one char (:4131 to :4134 in
+///   `BmpCharProperty.match`), so it never matches a surrogate. In the record, `\uDE00`,
+///   `[\uD83D]` and `(?<=\uD83D)` find nothing; after `matches()` succeeds, `replaceFirst` and
+///   the groups of `find()` are aligned (`(\B|.)*` gives group 1 `[3,4)`).
 /// - So the input must hold a supplementary char. Every input of a call site is an internal
 ///   string (one char per byte, U+0000 to U+00FF) except one: Starlark strings
 ///   (`--internal_starlark_utf_8_byte_strings`, default true,
@@ -413,9 +424,10 @@ impl fmt::Display for Pattern {
 
 #[cfg(test)]
 mod tests {
-    // The oracle JDK 25.0.2 on "a\u{1F600}b" (sweep-2 surrogate-probe, AlignedProbe.java and
-    // SplitProbe.java): after `matches()`, `replaceFirst` and `find()`'s groups stay on code
-    // point boundaries, as at `UrlRewriter.java:270`/`:274`.
+    // The oracle JDK 25.0.2 on "a\u{1F600}b" (the surrogate record named on
+    // `split_surrogate_pair`'s doc, rows of AlignedProbe.java and SplitProbe.java): after
+    // `matches()`, `replaceFirst` and `find()`'s groups stay on code point boundaries, as at
+    // `UrlRewriter.java:270`/`:274`.
     #[test]
     fn replace_first_after_matches_stays_on_code_point_boundaries() {
         let input = "a\u{1F600}b";
@@ -442,8 +454,9 @@ mod tests {
         }
     }
 
-    // Java: `\B` finds [2,2) in "a\u{1F600}b", between the two surrogates (SplitProbe.java); no
-    // call site of Bazel's gives such an input, and the port refuses it.
+    // Java: `\B` finds [2,2) in "a\u{1F600}b", between the two surrogates (the SplitProbe.java
+    // rows of the record named on `split_surrogate_pair`'s doc); no call site of Bazel's gives
+    // such an input, and the port refuses it.
     #[test]
     #[should_panic(expected = "no call site of Bazel 9.3.2 gives a supplementary char")]
     fn a_match_inside_a_surrogate_pair_is_unreachable() {
@@ -451,9 +464,10 @@ mod tests {
     }
 
     // Character.isJavaIdentifierStart/Part as the oracle's embedded JDK 25.0.2 answers them
-    // (sweep-2 jid-probe, 2026-12-12): '$' and '_' start and continue an identifier, a digit only
-    // continues one, U+0100 does both, U+00B7 (MIDDLE DOT, Po) and U+00A0 (NO-BREAK SPACE) do
-    // neither, and U+110000 is not a code point (u32::MAX is Java's -1).
+    // (record `~/.cache/blaze/work/sweep-2/probe-jid/jid-output.txt` sha256
+    // e85355c7bf28c81eba5d032835068a1c37820e97cc852bcf9010500e8c92f4d6, one row per code point
+    // in hex): '$' and '_' start and continue an identifier, '7' only continues one, U+0100
+    // does both, and U+00B7, U+00A0, U+110000 and -1 (row `ffffffff`; u32::MAX here) do neither.
     #[test]
     fn java_identifier_start_and_part_are_reachable_and_follow_the_jdk() {
         for (cp, start, part) in [

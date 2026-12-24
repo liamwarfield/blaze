@@ -23,7 +23,7 @@
 //! The map holds only what the `-D` flags and [`put_if_absent`] put there. A property the JVM
 //! sets itself (`user.name`, `user.home`, `java.io.tmpdir`, `os.name`, `os.arch` and the others)
 //! is in the map only when a flag gave it a value; the JVM lets a flag replace each of those five
-//! (server-5's JDK record on the oracle's embedded JDK,
+//! (the JDK record on the oracle's embedded JDK,
 //! `~/.cache/blaze/work/server-5/jdk-props/summary.txt` sha256
 //! ecb67479c559a46ca433a73986749f70fe42f02ebfc245a1f3d93037a9b5d43a). Without the flag [`get`]
 //! gives `None` where `System.getProperty` gives the system's value, so a reader of such a

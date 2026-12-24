@@ -10,14 +10,13 @@ use blaze_options::{OptionScalar, OptionsParser, PriorityCategory};
 use blaze_protos::failure_details::{
     ConfigurableQuery, FailureDetail, configurable_query, failure_detail::Category,
 };
+use blaze_query::commands::query_command::read_query;
 use blaze_query_engine::{DetailedExitCode, QueryExpression, QueryFunction, QueryParser};
 use blaze_sky_top::build_tool::BuildRequest;
 use parking_lot::RwLock;
 
 use crate::buildtool::cquery_processor::CqueryProcessor;
-use crate::commands::{
-    PostAnalysisCommandEnvironment, main_repo_target_parser, process_request, read_query,
-};
+use crate::commands::{PostAnalysisCommandEnvironment, main_repo_target_parser, process_request};
 use crate::cquery::config_function::ConfigFunctionSlot;
 use crate::cquery::configured_target_query_environment::{CqueryNode, functions};
 
@@ -106,7 +105,13 @@ pub fn exec(env: &PostAnalysisCommandEnvironment<'_>) -> DetailedExitCode {
         .options
         .get_options::<CqueryOptions>()
         .expect("CqueryOptions");
-    let query = match read_query(&cquery_options, env, /* allow_empty_query= */ false) {
+    let query = match read_query(
+        &cquery_options.query_file,
+        &env.options.get_residue(),
+        &env.working_directory,
+        &env.product_name,
+        /* allow_empty_query= */ false,
+    ) {
         Ok(q) => q,
         Err(e) => return DetailedExitCode::of(e.get_failure_detail().clone()),
     };

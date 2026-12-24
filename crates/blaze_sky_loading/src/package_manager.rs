@@ -756,7 +756,7 @@ pub(crate) fn wrap_exception(
         "Target parsing failed due to unexpected exception: {}",
         exception
     );
-    match detailed_exit_code_of(exception) {
+    match detailed_exit_code_of(&**exception) {
         Some(detailed_exit_code) => {
             TargetParsingException::with_detailed_exit_code(message, detailed_exit_code)
         }
@@ -786,8 +786,8 @@ fn detailed_io_exception_of(
 /// implementing classes are execution, analysis and configuration exceptions, which no loading
 /// key throws.
 // Java: com/google/devtools/build/lib/skyframe/DetailedException.java:24 DetailedException.getDetailedExitCode
-pub(crate) fn detailed_exit_code_of(
-    exception: &blaze_skyframe::SkyError,
+pub fn detailed_exit_code_of(
+    exception: &(dyn std::error::Error + 'static),
 ) -> Option<blaze_util::DetailedExitCode> {
     if let Some(e) = exception.downcast_ref::<TargetParsingException>() {
         return Some(e.get_detailed_exit_code());

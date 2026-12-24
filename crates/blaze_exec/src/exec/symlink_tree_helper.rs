@@ -3,11 +3,11 @@
 use std::collections::BTreeMap;
 use std::io;
 
-use blaze_actions::actions::artifact::Artifact;
 use blaze_protos::failure_details::execution::Code;
 use blaze_util::profiler::{Profiler, ProfilerTask};
 use blaze_vfs::{DirentType, Path, PathFragment, Symlinks};
 
+use crate::actions::ActionInputRef;
 use crate::actions::ExecException;
 use crate::actions::FilesetOutputSymlink;
 use crate::analysis::actions::environmental_exec_exception;
@@ -79,12 +79,21 @@ impl SymlinkTreeHelper {
     // Java: com/google/devtools/build/lib/exec/SymlinkTreeHelper.java:88 SymlinkTreeHelper.createRunfilesSymlinks
     pub fn create_runfiles_symlinks(
         &self,
-        symlinks: &BTreeMap<PathFragment, Option<Artifact>>,
+        symlinks: &BTreeMap<PathFragment, Option<ActionInputRef>>,
     ) -> Result<(), ExecException> {
         self.create_symlinks(
             symlinks.iter().map(|(k, v)| (k.clone(), v.clone())),
-            &|artifact: &Artifact| {
-                if artifact.is_symlink() {
+            &|input: &ActionInputRef| {
+                // Java's map holds `Artifact`s, so it needs no cast. Both callers pass
+                // artifacts: `SymlinkTreeStrategy` maps its runfiles map through
+                // `artifact_input`, and `RunfilesTreeUpdater` passes a tree's `get_mapping`,
+                // whose production implementations are `RunfilesTreeAdapter` (`artifact_input`
+                // of each blaze_actions artifact) and the replay binaries' trees (their own
+                // `Artifact` types).
+                let artifact = input.0.as_artifact().unwrap_or_else(|| {
+                    unreachable!("a runfiles entry is not an Artifact: {input}")
+                });
+                if input.0.is_symlink() {
                     // Unresolved symlinks are created textually.
                     artifact.get_path().read_symbolic_link()
                 } else {

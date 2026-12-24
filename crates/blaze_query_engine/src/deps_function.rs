@@ -43,7 +43,7 @@ impl QueryFunctionBase for DepsFunction {
     }
 }
 
-impl<T: Clone + 'static> QueryFunction<T> for DepsFunction {
+impl<T: Clone + Send + Sync + 'static> QueryFunction<T> for DepsFunction {
     /// Breadth-first search from the arguments.
     // Java: com/google/devtools/build/lib/query2/engine/DepsFunction.java:58 DepsFunction.eval
     fn eval(

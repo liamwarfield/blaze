@@ -65,14 +65,14 @@ pub trait RegexFilterExpression<T>: QueryFunctionBase {
 }
 
 // Java: com/google/devtools/build/lib/query2/engine/RegexFilterExpression.java:79 RegexFilterExpression.getExpressionToFilterIndex
-pub fn regex_filter_expression_get_expression_to_filter_index<T>(
+pub fn regex_filter_expression_get_expression_to_filter_index<T: Send + Sync>(
     this: &(impl RegexFilterExpression<T> + ?Sized),
 ) -> i32 {
     this.get_mandatory_arguments() - 1
 }
 
 // Java: com/google/devtools/build/lib/query2/engine/RegexFilterExpression.java:41 RegexFilterExpression.eval
-pub fn regex_filter_expression_eval<T: Clone + 'static>(
+pub fn regex_filter_expression_eval<T: Clone + Send + Sync + 'static>(
     this: &(impl RegexFilterExpression<T> + ?Sized),
     env: &dyn QueryEnvironment<T>,
     context: &QueryExpressionContext<T>,
@@ -126,9 +126,9 @@ pub fn regex_filter_expression_eval<T: Clone + 'static>(
 /// passing the filtered batch is equivalent.
 // Java: com/google/devtools/build/lib/query2/engine/RegexFilterExpression.java:109 RegexFilterExpression.FilteredCallback
 // PORT: skipped (rust-idiom): the parent gets the filtered batch instead of a lazily filtered iterable (the note above): RegexFilterExpression.FilteredCallback.InProgressIterable.iterator
-fn filtered_callback<'a, T: Clone>(
+fn filtered_callback<'a, T: Clone + Send + Sync>(
     parent_callback: &'a dyn Callback<T>,
-    retain_if_true: &'a dyn Fn(&T) -> bool,
+    retain_if_true: &'a (dyn Fn(&T) -> bool + Sync),
 ) -> impl Fn(&[T]) -> Result<(), crate::query_exception::QueryError> + 'a {
     // Java: com/google/devtools/build/lib/query2/engine/RegexFilterExpression.java:119 RegexFilterExpression.FilteredCallback.process
     callback_fn(move |partial_result: &[T]| {

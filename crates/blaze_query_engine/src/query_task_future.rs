@@ -194,7 +194,7 @@ fn rethrow<R>(f: QueryTaskFuture<()>) -> QueryTaskFuture<R> {
 
 /// Runs a `QueryTaskCallable` inside a Guava combined future: its exception fails the future,
 /// except `CancellationException`, which cancels it.
-fn run_callable<R>(callable: impl FnOnce() -> Result<R, QueryError>) -> QueryTaskFuture<R> {
+fn run_callable<R>(callable: impl FnOnce() -> Result<R, QueryError> + Send) -> QueryTaskFuture<R> {
     match callable() {
         Ok(v) => QueryTaskFuture::success(v),
         Err(e) => QueryTaskFuture::failed(e),
@@ -229,7 +229,10 @@ pub trait QueryEnvironmentFutures<T> {
     /// Returns a `QueryTaskFuture` representing the given computation `callable` being performed
     /// asynchronously.
     // Java: com/google/devtools/build/lib/query2/common/AbstractBlazeQueryEnvironment.java:270 AbstractBlazeQueryEnvironment.execute
-    fn execute<R>(&self, callable: impl FnOnce() -> Result<R, QueryError>) -> QueryTaskFuture<R> {
+    fn execute<R>(
+        &self,
+        callable: impl FnOnce() -> Result<R, QueryError> + Send,
+    ) -> QueryTaskFuture<R> {
         QueryTaskFuture::from_caught(callable())
     }
 
@@ -238,7 +241,7 @@ pub trait QueryEnvironmentFutures<T> {
     // Java: com/google/devtools/build/lib/query2/common/AbstractBlazeQueryEnvironment.java:281 AbstractBlazeQueryEnvironment.executeAsync
     fn execute_async<R>(
         &self,
-        callable: impl FnOnce() -> QueryTaskFuture<R>,
+        callable: impl FnOnce() -> QueryTaskFuture<R> + Send,
     ) -> QueryTaskFuture<R> {
         callable()
     }
@@ -250,7 +253,7 @@ pub trait QueryEnvironmentFutures<T> {
     fn when_succeeds_call<R>(
         &self,
         future: &dyn AnyQueryTaskFuture,
-        callable: impl FnOnce() -> Result<R, QueryError>,
+        callable: impl FnOnce() -> Result<R, QueryError> + Send,
     ) -> QueryTaskFuture<R> {
         self.when_all_succeed_call(&[future], callable)
     }
@@ -270,7 +273,7 @@ pub trait QueryEnvironmentFutures<T> {
     fn when_all_succeed_call<R>(
         &self,
         futures: &[&dyn AnyQueryTaskFuture],
-        callable: impl FnOnce() -> Result<R, QueryError>,
+        callable: impl FnOnce() -> Result<R, QueryError> + Send,
     ) -> QueryTaskFuture<R> {
         if let Some(unsuccessful) = first_unsuccessful(futures) {
             return rethrow(unsuccessful);
@@ -285,7 +288,7 @@ pub trait QueryEnvironmentFutures<T> {
     fn when_succeeds_or_is_cancelled_call<R>(
         &self,
         future: &dyn AnyQueryTaskFuture,
-        callable: impl FnOnce() -> Result<R, QueryError>,
+        callable: impl FnOnce() -> Result<R, QueryError> + Send,
     ) -> QueryTaskFuture<R> {
         match future.outcome() {
             // If the input future is cancelled, we are supposed to swallow the
@@ -304,7 +307,7 @@ pub trait QueryEnvironmentFutures<T> {
     fn transform_async<T1, T2>(
         &self,
         future: QueryTaskFuture<T1>,
-        function: impl FnOnce(T1) -> QueryTaskFuture<T2>,
+        function: impl FnOnce(T1) -> QueryTaskFuture<T2> + Send,
     ) -> QueryTaskFuture<T2> {
         // Due to how our subclasses use single-threaded query engines, in practice futureImpl
         // will always already be done. Therefore this is a fast-path to make it harder to stack
@@ -319,4 +322,4 @@ pub trait QueryEnvironmentFutures<T> {
     }
 }
 
-impl<T, E: QueryEnvironment<T> + ?Sized> QueryEnvironmentFutures<T> for E {}
+impl<T: Send + Sync, E: QueryEnvironment<T> + ?Sized> QueryEnvironmentFutures<T> for E {}

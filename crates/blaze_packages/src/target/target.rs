@@ -46,6 +46,9 @@ impl PartialEq for Target {
         match (self, other) {
             (Target::Rule(a), Target::Rule(b)) => Arc::ptr_eq(a, b),
             (Target::InputFile(a), Target::InputFile(b)) => Arc::ptr_eq(a, b),
+            // PORT: the value test stands for Java's identity: Rule::get_output_files builds
+            // new OutputFile objects on each call, where Java keeps one per rule and label
+            // (Rule.java:522, :629-633, :240); see OutputFile's PartialEq.
             (Target::OutputFile(a), Target::OutputFile(b)) => Arc::ptr_eq(a, b) || **a == **b,
             (Target::PackageGroup(a), Target::PackageGroup(b)) => Arc::ptr_eq(a, b),
             (Target::EnvironmentGroup(a), Target::EnvironmentGroup(b)) => Arc::ptr_eq(a, b),
@@ -308,7 +311,7 @@ impl Target {
                 .expect("NullPointerException: package license"),
             Target::PackageGroup(t) => t.get_license(),
             Target::EnvironmentGroup(t) => t.get_license(),
-            // Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:74 FakeLoadTarget.getLicense
+            // Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:84 FakeLoadTarget.getLicense
             Target::FakeLoadTarget(_) => panic!("UnsupportedOperationException"),
         }
     }

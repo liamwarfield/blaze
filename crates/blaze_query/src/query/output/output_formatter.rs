@@ -1,7 +1,6 @@
 //! Ports of `OutputFormatter.java`, `StreamedFormatter.java`, `AbstractUnorderedFormatter.java`
 //! and `TextOutputFormatterCallback.java`.
 
-use std::cell::RefCell;
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -211,8 +210,14 @@ pub fn get_ordered_targets(result: &TargetDigraph, options: &QueryOptions) -> Ve
 // Java (JDK): java/io/BufferedWriter.java BufferedWriter
 pub struct TextWriter {
     /// `cb[0..nextChar]` of the `BufferedWriter`.
-    cb: RefCell<Vec<u16>>,
-    encoder: RefCell<StreamEncoder>,
+    ///
+    /// PORT: `cb`'s lock covers both layers: each call holds it from start to end, and `encoder`
+    /// is only taken while `cb` is held, so the order is always `cb` then `encoder`. On the Java
+    /// side only `Writer`'s stated contract is relied on: a writer's methods take the monitor of
+    /// its `lock` field (java/io/Writer.java:154, JDK 25.0.2). Rust needs the locks because the
+    /// callbacks sharing this writer are `Sync`.
+    cb: Mutex<Vec<u16>>,
+    encoder: Mutex<StreamEncoder>,
 }
 
 /// `BufferedWriter.DEFAULT_MAX_BUFFER_SIZE` (also its initial size on a platform thread).
@@ -222,8 +227,8 @@ impl TextWriter {
     // Java: com/google/devtools/build/lib/query2/query/output/TextOutputFormatterCallback.java:30 TextOutputFormatterCallback.<init>
     pub fn new(out: OutputStream) -> Self {
         TextWriter {
-            cb: RefCell::new(Vec::with_capacity(BUFFERED_WRITER_MAX_CHARS)),
-            encoder: RefCell::new(StreamEncoder::new(out)),
+            cb: Mutex::new(Vec::with_capacity(BUFFERED_WRITER_MAX_CHARS)),
+            encoder: Mutex::new(StreamEncoder::new(out)),
         }
     }
 
@@ -231,7 +236,7 @@ impl TextWriter {
     // Java (JDK): java/io/BufferedWriter.java BufferedWriter.write(String, int, int)
     pub fn append(&self, s: &str) -> std::io::Result<&Self> {
         let units: Vec<u16> = s.encode_utf16().collect();
-        let mut cb = self.cb.borrow_mut();
+        let mut cb = self.cb.lock();
         // growIfNeeded(len): the buffer is already at its maximum size.
         let (mut b, t) = (0, units.len());
         while b < t {
@@ -250,7 +255,7 @@ impl TextWriter {
         if cb.is_empty() {
             return Ok(());
         }
-        self.encoder.borrow_mut().write(cb)?;
+        self.encoder.lock().write(cb)?;
         cb.clear();
         Ok(())
     }
@@ -259,9 +264,9 @@ impl TextWriter {
     // Java: com/google/devtools/build/lib/query2/query/output/TextOutputFormatterCallback.java:36 TextOutputFormatterCallback.close
     // Java (JDK): java/io/BufferedWriter.java BufferedWriter.flush
     pub fn flush(&self) -> std::io::Result<()> {
-        let mut cb = self.cb.borrow_mut();
+        let mut cb = self.cb.lock();
         self.flush_buffer(&mut cb)?;
-        self.encoder.borrow_mut().flush()
+        self.encoder.lock().flush()
     }
 
     /// `flushBuffer()` of the `BufferedWriter` and then of its `OutputStreamWriter`: the chars
@@ -270,9 +275,9 @@ impl TextWriter {
     // Java (JDK 25.0.1): java.base java/io/OutputStreamWriter.java:178 OutputStreamWriter.flushBuffer
     // Java (JDK 25.0.1): java.base sun/nio/cs/StreamEncoder.java:98 StreamEncoder.flushBuffer
     pub fn flush_buffers(&self) -> std::io::Result<()> {
-        let mut cb = self.cb.borrow_mut();
+        let mut cb = self.cb.lock();
         self.flush_buffer(&mut cb)?;
-        self.encoder.borrow_mut().impl_flush_buffer()
+        self.encoder.lock().impl_flush_buffer()
     }
 }
 
@@ -670,9 +675,9 @@ mod tests {
         let e = writer.append("bb").err().expect("the write fails");
         assert_eq!(e.raw_os_error(), Some(32));
         assert_eq!(*attempts.lock(), 1);
-        assert_eq!(writer.cb.borrow().len(), BUFFERED_WRITER_MAX_CHARS);
+        assert_eq!(writer.cb.lock().len(), BUFFERED_WRITER_MAX_CHARS);
         assert_eq!(
-            writer.encoder.borrow().bb.len(),
+            writer.encoder.lock().bb.len(),
             STREAM_ENCODER_MAX_BYTE_BUFFER_CAPACITY
         );
         assert!(writer.append("c").is_err());
@@ -709,8 +714,8 @@ mod tests {
         assert_eq!(*attempts.lock(), 1);
         print_stream.print("b");
         assert_eq!(*attempts.lock(), 2);
-        assert!(print_stream.text_out.cb.borrow().is_empty());
-        assert!(print_stream.text_out.encoder.borrow().bb.is_empty());
+        assert!(print_stream.text_out.cb.lock().is_empty());
+        assert!(print_stream.text_out.encoder.lock().bb.is_empty());
         assert!(print_stream.check_error());
     }
 

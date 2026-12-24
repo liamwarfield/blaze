@@ -28,6 +28,13 @@ impl fmt::Display for InterruptedException {
 
 impl std::error::Error for InterruptedException {}
 
+/// The message of the `InterruptedException` that `Thread.sleep` throws. On the oracle's
+/// embedded JDK 25.0.2 it is the same whether the interrupt came before or during the sleep
+/// (record `~/.cache/blaze/work/sweep-2/probe-sleep/sleep-output.txt` sha256
+/// e0dc0c74355b0d313a231733b6e77c06b6e2cbc2db44f09a30104e79745b030f, rows `before-sleep` and
+/// `during-sleep`).
+pub const SLEEP_INTERRUPTED_MESSAGE: &str = "sleep interrupted";
+
 struct InterruptState {
     /// Shared with [`current_flag`]'s readers (the Starlark interpreter's poll).
     flag: Arc<AtomicBool>,

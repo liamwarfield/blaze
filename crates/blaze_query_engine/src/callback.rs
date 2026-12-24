@@ -13,7 +13,7 @@ use crate::query_exception::{InterruptedException, QueryError};
 /// (`Iterables.filter`) are materialised before the call, which is equivalent because the
 /// filters are pure. Closures `Fn(&[T]) -> Result<(), QueryError>` are callbacks.
 // Java: com/google/devtools/build/lib/query2/engine/Callback.java:24 Callback
-pub trait Callback<T> {
+pub trait Callback<T>: Sync {
     /// According to the `BatchCallback` interface, repeated elements may be passed in here.
     /// However, `QueryExpression`s calling the callback do not need to maintain this property, as
     /// the `QueryEnvironment` should filter out duplicates.
@@ -21,9 +21,9 @@ pub trait Callback<T> {
     fn process(&self, partial_result: &[T]) -> Result<(), QueryError>;
 }
 
-impl<T, F> Callback<T> for F
+impl<T: Send + Sync, F> Callback<T> for F
 where
-    F: Fn(&[T]) -> Result<(), QueryError>,
+    F: Fn(&[T]) -> Result<(), QueryError> + Sync,
 {
     fn process(&self, partial_result: &[T]) -> Result<(), QueryError> {
         self(partial_result)
@@ -31,7 +31,7 @@ where
 }
 
 /// Gives a closure the callback signature (so its argument and error types are inferred).
-pub fn callback_fn<T, F>(f: F) -> F
+pub fn callback_fn<T: Send + Sync, F>(f: F) -> F
 where
     F: Fn(&[T]) -> Result<(), QueryError>,
 {
@@ -121,7 +121,7 @@ pub trait OutputFormatterCallback<T>: Callback<T> {
 /// this class should check on InterruptedException the field to disambiguate between real
 /// interruptions or IO Exceptions.
 // Java: com/google/devtools/build/lib/query2/engine/OutputFormatterCallback.java:55 OutputFormatterCallback.process
-pub fn output_formatter_callback_process<T, C>(
+pub fn output_formatter_callback_process<T: Send + Sync, C>(
     this: &C,
     partial_result: &[T],
 ) -> Result<(), QueryError>
@@ -146,7 +146,7 @@ where
 /// The intended usage of this method is to use `StreamedFormatter` formatters in non streaming
 /// contexts.
 // Java: com/google/devtools/build/lib/query2/engine/OutputFormatterCallback.java:79 OutputFormatterCallback.processAllTargets
-pub fn process_all_targets<T>(
+pub fn process_all_targets<T: Send + Sync>(
     callback: &dyn OutputFormatterCallback<T>,
     targets: &[T],
 ) -> Result<(), OutputFormatterError> {
@@ -188,7 +188,7 @@ pub struct SynchronizedDelegatingOutputFormatterCallback<T> {
     io_exception: IoExceptionSlot,
 }
 
-impl<T> SynchronizedDelegatingOutputFormatterCallback<T> {
+impl<T: Send + Sync> SynchronizedDelegatingOutputFormatterCallback<T> {
     // Java: com/google/devtools/build/lib/query2/engine/SynchronizedDelegatingOutputFormatterCallback.java:25 SynchronizedDelegatingOutputFormatterCallback.<init>
     pub fn new(delegate: Box<dyn OutputFormatterCallback<T>>) -> Self {
         SynchronizedDelegatingOutputFormatterCallback {
@@ -199,7 +199,7 @@ impl<T> SynchronizedDelegatingOutputFormatterCallback<T> {
     }
 }
 
-impl<T> Callback<T> for SynchronizedDelegatingOutputFormatterCallback<T> {
+impl<T: Send + Sync> Callback<T> for SynchronizedDelegatingOutputFormatterCallback<T> {
     // Java: com/google/devtools/build/lib/query2/engine/SynchronizedDelegatingOutputFormatterCallback.java:40 SynchronizedDelegatingOutputFormatterCallback.process
     fn process(&self, partial_result: &[T]) -> Result<(), QueryError> {
         let _guard = self.lock.lock().unwrap();
@@ -207,7 +207,9 @@ impl<T> Callback<T> for SynchronizedDelegatingOutputFormatterCallback<T> {
     }
 }
 
-impl<T> OutputFormatterCallback<T> for SynchronizedDelegatingOutputFormatterCallback<T> {
+impl<T: Send + Sync> OutputFormatterCallback<T>
+    for SynchronizedDelegatingOutputFormatterCallback<T>
+{
     // Java: com/google/devtools/build/lib/query2/engine/SynchronizedDelegatingOutputFormatterCallback.java:30 SynchronizedDelegatingOutputFormatterCallback.start
     fn start(&self) -> Result<(), IoException> {
         let _guard = self.lock.lock().unwrap();
@@ -236,4 +238,7 @@ impl<T> OutputFormatterCallback<T> for SynchronizedDelegatingOutputFormatterCall
     }
 }
 
-impl<T> ThreadSafeOutputFormatterCallback<T> for SynchronizedDelegatingOutputFormatterCallback<T> {}
+impl<T: Send + Sync> ThreadSafeOutputFormatterCallback<T>
+    for SynchronizedDelegatingOutputFormatterCallback<T>
+{
+}

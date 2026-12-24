@@ -6,7 +6,7 @@ use crate::query_exception::QueryException;
 ///
 /// This is similar to `Uniquifier`.
 // Java: com/google/devtools/build/lib/query2/engine/MinDepthUniquifier.java:27 MinDepthUniquifier
-pub trait MinDepthUniquifier<T> {
+pub trait MinDepthUniquifier<T>: Sync {
     /// Returns whether `new_element` hasn't been seen before at depth less than or equal to
     /// `depth` by `unique_at_depth_less_than_or_equal_to` or
     /// `unique_at_depth_less_than_or_equal_to_all`.

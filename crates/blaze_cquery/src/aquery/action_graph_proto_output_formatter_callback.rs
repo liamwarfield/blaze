@@ -1,7 +1,6 @@
 //! Ports of `query2/aquery/ActionGraphProtoOutputFormatterCallback.java` and
 //! `query2/aquery/AqueryThreadsafeCallback.java`.
 
-use std::cell::Cell;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -81,7 +80,10 @@ pub struct ActionGraphProtoOutputFormatterCallback<'a> {
     /// filter.
     action_filters: Arc<AqueryActionFilter>,
     aquery_output_handler: Option<AqueryOutputHandlerRef>,
-    processed: Cell<bool>,
+    /// PORT: Java has no such field; it stands for "processOutput has run", the check that
+    /// building the dump here (not in the constructor, as Java does) happens once. Atomic because
+    /// the callback is `Sync` in Rust.
+    processed: AtomicBool,
     io_exception: IoExceptionSlot,
 }
 
@@ -102,7 +104,7 @@ impl<'a> ActionGraphProtoOutputFormatterCallback<'a> {
             output_type,
             action_filters: Arc::new(action_filters.clone()),
             aquery_output_handler: out.map(|out| construct_aquery_output_handler(output_type, out)),
-            processed: Cell::new(false),
+            processed: AtomicBool::new(false),
             io_exception: IoExceptionSlot::new(),
         }
     }
@@ -1100,7 +1102,7 @@ impl OutputFormatterCallback<KeyedConfiguredTargetValue>
         // handler made there. PostAnalysisQueryProcessor calls processOutput exactly once, so the
         // dump's id caches span the whole output as in Java.
         blaze_util::check_state!(
-            !self.processed.replace(true),
+            !self.processed.swap(true, Ordering::SeqCst),
             "processOutput called more than once"
         );
         let Some(handler) = &self.aquery_output_handler else {

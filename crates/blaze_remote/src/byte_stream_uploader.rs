@@ -196,14 +196,18 @@ impl ByteStreamUploader {
         let _permit = match &self.opened_file_permits {
             Some(opened_file_permits) => match opened_file_permits.acquire().await {
                 Ok(permit) => Some(permit),
-                Err(e) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Interrupted,
-                        format!(
-                            "Unexpected interrupt while acquiring open file permit. Original error message: {e}"
-                        ),
-                    ));
-                }
+                // Java's catch here (ByteStreamUploader.java:167-171) is for an interrupt of the
+                // thread blocked in `acquire()`, which fails this one upload. In the port no
+                // thread blocks here: an interrupt reaches the thread that waits for the upload,
+                // in `block_on_interruptibly` (through `get_from_future` or
+                // `wait_for_bulk_transfer`), and that wait drops this future, permit wait and
+                // all.
+                // tokio's acquire fails only after the semaphore has been closed (the documented
+                // contract of `tokio::sync::AcquireError`, tokio 1.54.1). Nothing closes this
+                // one: `opened_file_permits` is private, its only other reader is
+                // `get_opened_file_permits`, which only tests call (for `available_permits` and
+                // `is_none`), and a bare-name grep finds no `close` on it in any crate.
+                Err(e) => unreachable!("the open file semaphore is never closed: {e}"),
             },
             None => None,
         };

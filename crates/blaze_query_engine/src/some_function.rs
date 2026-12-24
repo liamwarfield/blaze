@@ -47,7 +47,7 @@ impl QueryFunctionBase for SomeFunction {
     }
 }
 
-impl<T: Clone + 'static> QueryFunction<T> for SomeFunction {
+impl<T: Clone + Send + Sync + 'static> QueryFunction<T> for SomeFunction {
     // Java: com/google/devtools/build/lib/query2/engine/SomeFunction.java:57 SomeFunction.eval
     fn eval(
         &self,

@@ -1,8 +1,7 @@
 //! Port of `query2/aquery/ActionGraphSummaryOutputFormatterCallback.java` (`--output=summary`).
 
-use std::cell::RefCell;
 use std::io::Write;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use blaze_actions::actions::action::Action;
 use blaze_actions::skyframe::actiongraph::v2::action_graph_dump::matches_aquery_filters;
@@ -27,7 +26,7 @@ use crate::post_analysis_query_environment::NamedThreadSafeOutputFormatterCallba
 
 /// A `java.util.HashMap<String, Integer>` filled with `merge(key, 1, Integer::sum)`: the keys in
 /// the order they were first put, with their counts.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct CountMap {
     entries: Vec<(String, i32)>,
 }
@@ -67,10 +66,13 @@ pub struct ActionGraphSummaryOutputFormatterCallback<'a> {
     accessor: &'a ActionGraphQueryEnvironment,
     // ActionGraphSummaryOutputFormatterCallback
     action_filters: &'a AqueryActionFilter,
-    mnemonic_to_count: RefCell<CountMap>,
-    configuration_to_count: RefCell<CountMap>,
-    exec_platform_to_count: RefCell<CountMap>,
-    aspect_to_count: RefCell<CountMap>,
+    /// PORT: Java's four maps (ActionGraphSummaryOutputFormatterCallback.java:38-41) are plain
+    /// `HashMap`s of the one thread aquery evaluates on; the locks are there because the callback
+    /// is `Sync` in Rust. `close` copies each map out before printing it.
+    mnemonic_to_count: Mutex<CountMap>,
+    configuration_to_count: Mutex<CountMap>,
+    exec_platform_to_count: Mutex<CountMap>,
+    aspect_to_count: Mutex<CountMap>,
     io_exception: IoExceptionSlot,
 }
 
@@ -89,10 +91,10 @@ impl<'a> ActionGraphSummaryOutputFormatterCallback<'a> {
             print_stream: out,
             accessor,
             action_filters,
-            mnemonic_to_count: RefCell::new(CountMap::default()),
-            configuration_to_count: RefCell::new(CountMap::default()),
-            exec_platform_to_count: RefCell::new(CountMap::default()),
-            aspect_to_count: RefCell::new(CountMap::default()),
+            mnemonic_to_count: Mutex::new(CountMap::default()),
+            configuration_to_count: Mutex::new(CountMap::default()),
+            exec_platform_to_count: Mutex::new(CountMap::default()),
+            aspect_to_count: Mutex::new(CountMap::default()),
             io_exception: IoExceptionSlot::new(),
         }
     }
@@ -108,7 +110,8 @@ impl<'a> ActionGraphSummaryOutputFormatterCallback<'a> {
         }
 
         self.mnemonic_to_count
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .merge(action.get_mnemonic().to_string());
         // PORT: Rust actions always have an owner (Java: `if (actionOwner != null)`).
         let action_owner = action.get_owner();
@@ -123,12 +126,14 @@ impl<'a> ActionGraphSummaryOutputFormatterCallback<'a> {
                 )
             });
         self.configuration_to_count
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .merge(configuration.configuration.mnemonic.clone());
 
         if let Some(execution_platform) = action_owner.get_execution_platform() {
             self.exec_platform_to_count
-                .borrow_mut()
+                .lock()
+                .unwrap()
                 .merge(execution_platform.label().to_string());
         }
 
@@ -137,7 +142,8 @@ impl<'a> ActionGraphSummaryOutputFormatterCallback<'a> {
         // e.g. [A -> B] would imply that aspect A is applied on top of aspect B.
         for aspect_descriptor in action_owner.get_aspect_descriptors().iter().rev() {
             self.aspect_to_count
-                .borrow_mut()
+                .lock()
+                .unwrap()
                 .merge(aspect_descriptor.aspect_class_name.clone());
         }
     }
@@ -241,7 +247,8 @@ impl OutputFormatterCallback<KeyedConfiguredTargetValue>
 
         let total_actions: i32 = self
             .mnemonic_to_count
-            .borrow()
+            .lock()
+            .unwrap()
             .entries
             .iter()
             .map(|(_, v)| *v)
@@ -257,18 +264,18 @@ impl OutputFormatterCallback<KeyedConfiguredTargetValue>
             )?;
         }
 
-        self.print_summary(print_stream, &self.mnemonic_to_count.borrow(), "Mnemonics:")?;
+        let mnemonic_to_count = self.mnemonic_to_count.lock().unwrap().clone();
+        self.print_summary(print_stream, &mnemonic_to_count, "Mnemonics:")?;
+        let configuration_to_count = self.configuration_to_count.lock().unwrap().clone();
+        self.print_summary(print_stream, &configuration_to_count, "Configurations:")?;
+        let exec_platform_to_count = self.exec_platform_to_count.lock().unwrap().clone();
         self.print_summary(
             print_stream,
-            &self.configuration_to_count.borrow(),
-            "Configurations:",
-        )?;
-        self.print_summary(
-            print_stream,
-            &self.exec_platform_to_count.borrow(),
+            &exec_platform_to_count,
             "Execution Platforms:",
         )?;
-        self.print_summary(print_stream, &self.aspect_to_count.borrow(), "Aspects:")?;
+        let aspect_to_count = self.aspect_to_count.lock().unwrap().clone();
+        self.print_summary(print_stream, &aspect_to_count, "Aspects:")?;
         print_stream.flush()?;
         Ok(())
     }

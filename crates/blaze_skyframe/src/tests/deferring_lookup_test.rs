@@ -1930,15 +1930,19 @@ fn blaze_only_a_parent_blocked_in_its_deferred_request_at_the_stop_is_the_first_
     });
 }
 
-/// F-4 (1) of review engine-itemB: the case of
+/// The case of
 /// `blaze_only_a_parent_blocked_in_its_deferred_request_at_the_stop_is_the_first_bubbling_parent`
 /// with a blocking request in `r` (`get_values_and_exceptions` of `e` and `p`, which waits;
 /// environment.rs gives the CPU permit back for the wait and acquires it again after, as the
 /// deferred request does). Java: `r`'s run returned null after the request, so the stop finds it
 /// not running and it is the first parent error bubbling goes to (ParallelEvaluator.java:342;
-/// AbstractParallelEvaluator.java:537-542). Not oracle-checked.
+/// AbstractParallelEvaluator.java:537-542). `r` is registered with `e` before `p` can start:
+/// Java registers the requester with each dep in request order, enqueuing a new dep right after
+/// its own registration (AbstractParallelEvaluator.java:761-771, `enqueueChild` :172), so `e`'s
+/// parents are `r`, then `p`. The evaluation runs at two threads (`e` holds one, `r` the other),
+/// so no idle worker can start `p` before `r`'s own request does, and the order of `e`'s
+/// parents comes from the registration alone. Not oracle-checked.
 #[test]
-#[ignore = "the blocking batch registers the requester with a dep only when that dep's slot runs, where Java registers it with each dep in request order and enqueues a new dep right after its own registration, AbstractParallelEvaluator.java:762-771 and :172"]
 fn blaze_only_a_parent_blocked_in_its_blocking_request_at_the_stop_is_the_first_bubbling_parent() {
     within(60, || {
         let builders = Arc::new(Builders::default());
@@ -1984,7 +1988,7 @@ fn blaze_only_a_parent_blocked_in_its_blocking_request_at_the_stop_is_the_first_
         });
         let ev = Arc::new(evaluator(builders.clone()));
         slot.set(Arc::downgrade(&ev)).ok();
-        let r = ev.evaluate(&[d("e"), d("r")], &context(false, 4)).unwrap();
+        let r = ev.evaluate(&[d("e"), d("r")], &context(false, 2)).unwrap();
         assert!(r.has_error());
         assert_eq!(
             exception_message(r.get_error(&d("r")).expect("r's error")),
@@ -2041,5 +2045,176 @@ fn blaze_only_an_external_interrupt_during_a_deferred_wait_still_ends_the_run_in
             "complete_deferred ended Interrupted"
         );
         ev.clear_interrupt();
+    });
+}
+
+/// Java registers a node with its deps after its run: first the deps it had in its last build
+/// (`handleKnownChildrenForDirtyNode`, AbstractParallelEvaluator.java:754-759, a CheckIfDone
+/// each), then the new ones in the order they were requested (:761-771, an AddReverseDep each).
+/// A deferring request of a new dep `w` and then a dep `o` of the last build that is dirty (its
+/// own dep changed, and `p` runs again before its dirty check reaches `o`'s group) registers `o`
+/// first. Not oracle-checked.
+#[test]
+fn blaze_only_a_deferring_request_registers_a_dep_of_the_last_build_before_a_new_dep() {
+    use crate::graph_listener::{Context as ListenerContext, EventType, Order};
+    within(60, || {
+        let builders = Arc::new(Builders::default());
+        let leaf = Arc::new(Mutex::new("l1"));
+        builders.set("l", {
+            let leaf = leaf.clone();
+            move |_| val(*leaf.lock())
+        });
+        builders.set("o", |env| {
+            let Some(l) = env.get_value(N("l"))? else {
+                return Ok(None);
+            };
+            val(&format!("o({l})"))
+        });
+        builders.constant("w", "W");
+        let x_runs = Arc::new(AtomicUsize::new(0));
+        builders.set("x", {
+            let x_runs = x_runs.clone();
+            move |_| {
+                let n = x_runs.fetch_add(1, Ordering::SeqCst) + 1;
+                val(&format!("x{n}"))
+            }
+        });
+        builders.set("p", |env| {
+            let Some(x) = env.get_value(N("x"))? else {
+                return Ok(None);
+            };
+            // The first build asks for `o` alone; the next one for `w`, then `o`.
+            let first = [d("o")];
+            let next = [d("w"), d("o")];
+            let wanted: &[SkyKey] = if x.as_str() == "x1" { &first } else { &next };
+            env.lookup_deferring(wanted)?;
+            env.complete_deferred()?;
+            if env.values_missing() {
+                return Ok(None);
+            }
+            val(&format!("p({x})"))
+        });
+        let ev = evaluator(builders.clone());
+        let r = ev.evaluate(&[d("p")], &context(false, 1)).unwrap();
+        assert_eq!(r.get(&D("p")).as_deref().map(String::as_str), Some("p(x1)"));
+        assert_eq!(
+            groups(&ev, &d("p")),
+            vec![vec!["x".to_string()], vec!["o".to_string()]]
+        );
+        let events = Arc::new(Mutex::new(Vec::<String>::new()));
+        ev.graph.listeners_for_testing.inject(Arc::new({
+            let events = events.clone();
+            move |key: &SkyKey, event_type: EventType, order: Order, context: &ListenerContext| {
+                if order == Order::After
+                    && matches!(context, ListenerContext::Key(k) if *k == d("p"))
+                    && (*key == d("o") || *key == d("w"))
+                    && matches!(
+                        event_type,
+                        EventType::AddReverseDep | EventType::CheckIfDone
+                    )
+                {
+                    events.lock().push(format!("{key:?} {event_type:?}"));
+                }
+            }
+        }));
+        // The next build: `x` changes (so `p` runs again with `o`'s group unchecked), and `o` is
+        // dirty.
+        *leaf.lock() = "l2";
+        ev.invalidate([n("x"), n("l")]);
+        let r = ev.evaluate(&[d("p")], &context(false, 1)).unwrap();
+        assert_eq!(r.get(&D("p")).as_deref().map(String::as_str), Some("p(x2)"));
+        let events = events.lock().clone();
+        assert_eq!(
+            events.get(..2),
+            Some(&["o CheckIfDone".to_string(), "w AddReverseDep".to_string()][..]),
+            "{events:?}"
+        );
+    });
+}
+
+/// Java signals the node right after registering it with a dep that is done (`enqueueChild`,
+/// AbstractParallelEvaluator.java:192-196, inside the loop of :761-771), before the next dep is
+/// registered. A deferring request of `x`, `y`, `z` in which `y` finishes between the request
+/// and the registration: the node's Signal from `y` comes after `y`'s AddReverseDep and before
+/// `z`'s. Not oracle-checked.
+#[test]
+fn blaze_only_a_dep_done_at_its_registration_signals_before_the_next_dep_is_registered() {
+    use crate::graph_listener::{Context as ListenerContext, EventType, Order};
+    within(60, || {
+        let builders = Arc::new(Builders::default());
+        let slot: EvSlot = Arc::default();
+        let p_registering = Arc::new(AtomicBool::new(false));
+        builders.constant("x", "X");
+        builders.constant("z", "Z");
+        builders.set("y", {
+            let p_registering = p_registering.clone();
+            move |_| {
+                await_condition("p registers its deps", || {
+                    p_registering.load(Ordering::SeqCst)
+                });
+                val("Y")
+            }
+        });
+        builders.set("p", |env| {
+            env.lookup_deferring(&[d("x"), d("y"), d("z")])?;
+            env.complete_deferred()?;
+            if env.values_missing() {
+                return Ok(None);
+            }
+            val("P")
+        });
+        let ev = Arc::new(evaluator(builders.clone()));
+        slot.set(Arc::downgrade(&ev)).ok();
+        let events = Arc::new(Mutex::new(Vec::<String>::new()));
+        ev.graph.listeners_for_testing.inject(Arc::new({
+            let (slot, p_registering, events) =
+                (slot.clone(), p_registering.clone(), events.clone());
+            move |key: &SkyKey, event_type: EventType, order: Order, context: &ListenerContext| {
+                let from_p = matches!(context, ListenerContext::Key(k) if *k == d("p"));
+                if *key == d("x")
+                    && event_type == EventType::AddReverseDep
+                    && order == Order::Before
+                    && from_p
+                    && !p_registering.swap(true, Ordering::SeqCst)
+                {
+                    // `p` read `y` as not done; `y` finishes now, and `p` goes on once it has.
+                    await_condition("y done", || {
+                        ev_of(&slot)
+                            .graph
+                            .get_if_present(&d("y"))
+                            .is_some_and(|node| node.snapshot().is_some())
+                    });
+                }
+                if order != Order::After {
+                    return;
+                }
+                if event_type == EventType::AddReverseDep
+                    && from_p
+                    && (*key == d("x") || *key == d("y") || *key == d("z"))
+                {
+                    events.lock().push(format!("{key:?} {event_type:?}"));
+                }
+                if *key == d("p")
+                    && event_type == EventType::Signal
+                    && matches!(context, ListenerContext::Key(k) if *k == d("y"))
+                {
+                    events.lock().push("p Signal from y".to_string());
+                }
+            }
+        }));
+        let r = ev.evaluate(&[d("y"), d("p")], &context(true, 4)).unwrap();
+        assert_eq!(r.get(&D("p")).as_deref().map(String::as_str), Some("P"));
+        assert_eq!(r.get(&D("y")).as_deref().map(String::as_str), Some("Y"));
+        let events = events.lock().clone();
+        assert_eq!(
+            events,
+            [
+                "x AddReverseDep",
+                "y AddReverseDep",
+                "p Signal from y",
+                "z AddReverseDep"
+            ],
+            "{events:?}"
+        );
     });
 }

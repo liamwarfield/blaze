@@ -35,6 +35,11 @@ pub struct OutputFile {
 }
 
 impl PartialEq for OutputFile {
+    // PORT: Java compares output files by identity and keeps one OutputFile per rule and label:
+    // the rule's outputFiles are set once (Rule.java:522, :629-633) and getOutputFiles hands out
+    // those objects (Rule.java:240). Rule::get_output_files builds new objects on each call (the
+    // rule keeps only their data, so Rule and OutputFile hold no Arc cycle), so equality here is
+    // the same label and the same generating rule, which gives the answer Java's identity gives.
     fn eq(&self, other: &OutputFile) -> bool {
         self.label == other.label && Arc::ptr_eq(&self.generating_rule, &other.generating_rule)
     }

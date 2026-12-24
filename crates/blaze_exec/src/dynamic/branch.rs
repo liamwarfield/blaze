@@ -1083,11 +1083,6 @@ pub(crate) fn debug_info(context: &dyn ActionExecutionContext, message: String) 
     context.get_event_handler().handle(&Event::info(message));
 }
 
-/// The message of the `InterruptedException` that `Thread.sleep` throws. Measured on the oracle's
-/// embedded JDK (Zulu 25.0.2+10-LTS, 2026-12-23, work/exec-6/jdk-sleep-probe/SleepProbe.java):
-/// the same text whether the interrupt came before or during the sleep.
-pub(crate) const SLEEP_INTERRUPTED_MESSAGE: &str = "sleep interrupted";
-
 /// The source class of Branch's server-log lines.
 const BRANCH_CLASS: &str = "com.google.devtools.build.lib.dynamic.Branch";
 
@@ -1191,6 +1186,7 @@ pub(crate) fn interruptible_sleep(duration: Duration) -> Result<(), ()> {
 #[cfg(test)]
 mod debug_line_tests {
     use super::*;
+    use blaze_util::thread_interrupt::SLEEP_INTERRUPTED_MESSAGE;
 
     #[test]
     fn blaze_only_panic_text_gives_simple_name_and_message() {

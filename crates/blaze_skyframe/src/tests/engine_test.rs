@@ -1735,6 +1735,64 @@ fn blaze_only_a_dep_dropped_before_a_blocking_request_is_created_again_without_a
     assert!(ev.committed_entry(&droppable("dep")).is_some());
 }
 
+/// The registration of a blocking request of two deps that are not done looks each node up in
+/// the graph: a new dep whose node left the graph between the request's read and the
+/// registration is created anew and evaluated there. Java's function returns null after the
+/// request; the evaluator then gets the new deps' nodes with `createIfAbsentBatchAsync`
+/// (AbstractParallelEvaluator.java:744-746), which makes a new node for the dropped key, and
+/// registers and enqueues each (`enqueueChild`, :761-771), so the dep is computed into the graph
+/// and no inconsistency is noted. The request's `pre_fetch` informee runs between its read and
+/// its registration and drops `a` there. One thread. Not oracle-checked.
+#[test]
+fn blaze_only_a_dep_dropped_before_the_registration_of_a_blocking_request_is_computed_into_the_graph()
+ {
+    let calls = Arc::new(DroppableCalls::default());
+    let receiver = Arc::new(RecordingInconsistencies::default());
+    let graph_of_parent: Arc<std::sync::OnceLock<GraphSlot>> = Default::default();
+    let parent = {
+        let graph_of_parent = graph_of_parent.clone();
+        move |run: usize, env: &mut Environment<'_>| {
+            let graph_of_parent = graph_of_parent.clone();
+            env.set_fetch_informees(
+                Box::new(move || {
+                    if run == 0 {
+                        drop_node(graph_of_parent.get().expect("set"), "a");
+                    }
+                    Ok(())
+                }),
+                Box::new(|| Ok(())),
+            );
+            // Neither is done: one blocking request of both.
+            env.get_values(&[droppable("a"), droppable("b")])?;
+            let a = env.get_value(DroppableKey("a"))?;
+            let b = env.get_value(DroppableKey("b"))?;
+            let (Some(a), Some(b)) = (a, b) else {
+                return Ok(None);
+            };
+            Ok(Some(format!("parent of {a} and {b}")))
+        }
+    };
+    let (ev, graph) = droppable_evaluator(false, false, Some(receiver.clone()), &calls, parent);
+    assert!(graph_of_parent.set(graph).is_ok());
+    let r = ev
+        .evaluate(&[droppable("parent")], &ctx(true, 1))
+        .expect("not interrupted");
+    assert_eq!(
+        ev.get_existing_value(&droppable("a"))
+            .map(|v| v.downcast_ref::<String>().expect("a string").clone()),
+        Some("computed a".to_string()),
+        "the graph holds a done node for a"
+    );
+    assert!(!r.has_error(), "{r:?}");
+    assert_eq!(
+        *r.get(&DroppableKey("parent")).unwrap(),
+        "parent of computed a and computed b"
+    );
+    assert_eq!(calls.of("a"), 1);
+    assert_eq!(calls.of("b"), 1);
+    assert!(receiver.0.lock().is_empty(), "{:?}", receiver.0.lock());
+}
+
 /// An incremental evaluator whose "parent" reads "flag" (injected) and then "dep" (computed),
 /// with `in_second_build` run in its second build after reading both. Builds once, then changes
 /// "flag": the parent is dirty, and "dep", checked after "flag", is a dep of the last evaluation

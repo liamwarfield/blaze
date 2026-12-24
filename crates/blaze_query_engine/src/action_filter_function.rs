@@ -27,7 +27,7 @@ pub trait ActionFilterFunction: QueryFunctionBase {}
 pub const ACTION_FILTER_FUNCTION_MANDATORY_ARGUMENTS: i32 = 1;
 
 // Java: com/google/devtools/build/lib/query2/engine/ActionFilterFunction.java:35 ActionFilterFunction.eval
-pub fn action_filter_function_eval<T: Clone + 'static>(
+pub fn action_filter_function_eval<T: Clone + Send + Sync + 'static>(
     this: &(impl ActionFilterFunction + ?Sized),
     env: &dyn QueryEnvironment<T>,
     context: &QueryExpressionContext<T>,
@@ -93,7 +93,7 @@ macro_rules! action_filter_function {
             }
         }
 
-        impl<T: Clone + 'static> QueryFunction<T> for $name {
+        impl<T: Clone + Send + Sync + 'static> QueryFunction<T> for $name {
             fn eval(
                 &self,
                 env: &dyn QueryEnvironment<T>,

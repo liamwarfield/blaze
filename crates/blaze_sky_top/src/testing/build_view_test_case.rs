@@ -1787,7 +1787,6 @@ impl BuildViewTestCase {
         };
         state.executor.after_command();
         drop(state);
-        self.incremental.notify_command_complete();
         // PORT: Java builds the rule context outside Skyframe at each call
         // (BuildViewForTesting.getRuleContextForTesting); the harness's RULE_CONTEXT_FOR_TESTING
         // nodes hold the command's target (the key's, outside its identity) and the command's
@@ -1804,20 +1803,25 @@ impl BuildViewTestCase {
                     == <crate::testing::rule_context_for_testing::RuleContextForTestingKey as Key>::FUNCTION
             });
         }
-        self.incremental
-            .check_kept_graph_unshared("BuildViewTestCase");
-        self.incremental.release_command_functions();
-        self.command_token += 1;
+        self.finish_command();
     }
 
-    /// The end of a command whose executor was never made, because its creation failed in
-    /// the sync. The server ends every command the same way, with or without an executor:
-    /// `notifyCommandComplete` from `afterCommand` (BlazeRuntime.java:760), the kept-graph
-    /// check and the release of the kept graph's functions (blaze_runtime dispatcher.rs), and
-    /// the next command gets a new token (each `CommandEnvironment` takes its own). Without
-    /// this, the next sync would count as a second executor of the failed command and skip
-    /// `handleDiffs`, which Java's next `sync` runs.
-    fn end_failed_command(&mut self) {
+    /// The end of every harness command once its executor, if any, is gone:
+    /// `notifyCommandComplete` from `afterCommand` (BlazeRuntime.java:760), the kept-graph check,
+    /// the release of the kept graph's functions, and a new token for the next command.
+    /// [`Self::end_command`] calls it after the executor's `afterCommand`; a sync whose executor
+    /// creation failed calls it alone.
+    ///
+    /// The harness releases the kept graph's functions after every command. The server does so
+    /// only when it releases the build arena of a command that was not a shutdown (blaze_runtime
+    /// dispatcher.rs, `exec_internal`).
+    ///
+    /// Java syncs package loading once per `CommandEnvironment` and refuses a second sync in one
+    /// command (CommandEnvironment.java:857-861), and each command has its own environment. So
+    /// the command after a failed creation takes a new token: with the failed command's token,
+    /// its sync would count as a second executor of that command and skip `handleDiffs`, which
+    /// Java's next `sync` runs.
+    fn finish_command(&mut self) {
         self.incremental.notify_command_complete();
         self.incremental
             .check_kept_graph_unshared("BuildViewTestCase");
@@ -2046,7 +2050,7 @@ impl BuildViewTestCase {
         let executor = match self.try_create_executor(&options, &build_options) {
             Ok(executor) => executor,
             Err(e) => {
-                self.end_failed_command();
+                self.finish_command();
                 return Err(e);
             }
         };

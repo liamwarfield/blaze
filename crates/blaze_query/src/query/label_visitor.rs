@@ -17,7 +17,6 @@
 //! one). The order of observer calls depends on the scheduling, as in Java; the observers query
 //! uses collect sets and graphs whose iteration order Java does not fix either.
 
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -87,7 +86,10 @@ pub struct LabelVisitor {
     /// PORT: Java's `ConcurrentHashMap`; one lock gives both its `putIfAbsent` and the
     /// `synchronized (visitedTargets)` section of `visitTargetNode`. Shared with the pool's tasks.
     visited_targets: Arc<Mutex<HashMap<Label, i32>>>,
-    last_visitation: RefCell<VisitationAttributes>,
+    /// PORT: Java's `lastVisitation` (LabelVisitor.java:149) is a plain field of the thread that
+    /// calls `syncWithVisitor`; the lock is there because the environment holding the visitor is
+    /// `Sync` in Rust. It is never held across the visitation.
+    last_visitation: Mutex<VisitationAttributes>,
 }
 
 impl LabelVisitor {
@@ -98,7 +100,7 @@ impl LabelVisitor {
             target_provider,
             edge_filter,
             visited_targets: Arc::new(Mutex::new(HashMap::new())),
-            last_visitation: RefCell::new(VisitationAttributes::none()),
+            last_visitation: Mutex::new(VisitationAttributes::none()),
         }
     }
 
@@ -121,11 +123,11 @@ impl LabelVisitor {
             success: false,
         };
         let redo = {
-            let last = self.last_visitation.borrow();
+            let last = self.last_visitation.lock();
             !last.success || !next_visitation.current(&last)
         };
         if redo {
-            *self.last_visitation.borrow_mut() = next_visitation;
+            *self.last_visitation.lock() = next_visitation;
             let success = self.redo_visitation(
                 event_handler,
                 targets_to_visit,
@@ -134,7 +136,7 @@ impl LabelVisitor {
                 max_depth,
                 observer,
             )?;
-            self.last_visitation.borrow_mut().success = success;
+            self.last_visitation.lock().success = success;
         }
         Ok(())
     }
@@ -149,7 +151,7 @@ impl LabelVisitor {
         max_depth: Option<i32>,
         observer: Arc<dyn TargetEdgeObserver + Send + Sync>,
     ) -> Result<(), InterruptedException> {
-        *self.last_visitation.borrow_mut() = VisitationAttributes::none();
+        *self.last_visitation.lock() = VisitationAttributes::none();
         self.redo_visitation(
             event_handler,
             targets_to_visit,

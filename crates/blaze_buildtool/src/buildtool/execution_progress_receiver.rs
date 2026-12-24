@@ -202,11 +202,16 @@ impl EvaluationProgressReceiver for ExecutionProgressReceiver {
 
         if type_ == BuildDriverKey::FUNCTION {
             // BuildDriverKeys are re-evaluated every build.
+            // Java casts, `(BuildDriverValue)`; it cannot fail. The only function for
+            // BUILD_DRIVER is the one `register_execution_functions` (blaze_sky_exec) registers
+            // typed: `BuildDriverFunction::compute` returns a `BuildDriverValue`.
             let build_driver_value = new_value
                 .cloned()
                 .unwrap_or_else(|| panic!("NullPointerException: value of {sky_key:?}"))
                 .downcast::<BuildDriverValue>()
-                .unwrap_or_else(|_| panic!("ClassCastException: value of {sky_key:?}"));
+                .unwrap_or_else(|_| {
+                    unreachable!("the value of {sky_key:?} is not a BuildDriverValue")
+                });
 
             if build_driver_value.skipped {
                 return;

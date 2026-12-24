@@ -1,8 +1,8 @@
 //! Port of `com/google/devtools/build/lib/profiler/MemoryProfiler.java`: the memory profile of
 //! `--memory_profile` and the heap size after the build that the BEP's `memoryMetrics` reports.
 //!
-//! Blaze has no JVM. Under ruling D15 (docs/decisions.md, 2026-11-26 and the memory-profile
-//! ruling of `ea-5`) the memory bean's figures are the process figures of
+//! Blaze has no JVM. Under ruling D15 (docs/decisions.md, 2026-11-26, the two entries on
+//! `--memory_profile`) the memory bean's figures are the process figures of
 //! `blaze_runtime::process_memory`, installed with [`set_platform_memory_bean`]: a heap number is
 //! resident memory in the same format, and `gc()` is the allocator's `malloc_trim`.
 

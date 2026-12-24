@@ -46,7 +46,7 @@ const MAX_QUERY_EXPRESSION_LOG_CHARS: usize = 1000;
 impl QueryExpression {
     /// Scan and parse the specified query expression.
     // Java: com/google/devtools/build/lib/query2/engine/QueryExpression.java:63 QueryExpression.parse
-    pub fn parse<T: Clone + 'static>(
+    pub fn parse<T: Clone + Send + Sync + 'static>(
         query: &str,
         env: &dyn QueryEnvironment<T>,
     ) -> Result<QueryExpression, QuerySyntaxException> {
@@ -64,7 +64,7 @@ impl QueryExpression {
     /// flag. If enabled (the default), then QueryException is thrown. If disabled, evaluation will
     /// stumble on to produce a (possibly inaccurate) result, but a result nonetheless.
     // Java: com/google/devtools/build/lib/query2/engine/QueryExpression.java:81 QueryExpression.eval
-    pub fn eval<T: Clone + 'static>(
+    pub fn eval<T: Clone + Send + Sync + 'static>(
         &self,
         env: &dyn QueryEnvironment<T>,
         context: &QueryExpressionContext<T>,

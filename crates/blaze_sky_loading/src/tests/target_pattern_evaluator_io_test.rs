@@ -560,7 +560,7 @@ fn detailed_exit_code_of_detailed_exceptions() {
             blaze_bzlmod_model::ExternalDepsCode::BadModule,
             "bad module",
         ));
-    let code = crate::package_manager::detailed_exit_code_of(&external).expect("external deps");
+    let code = crate::package_manager::detailed_exit_code_of(&*external).expect("external deps");
     let failure_detail = code.get_failure_detail().expect("failure detail");
     assert_eq!(failure_detail.message, "bad module");
     assert_eq!(
@@ -576,7 +576,7 @@ fn detailed_exit_code_of_detailed_exceptions() {
         blaze_cmdline::TargetPatternsCode::TargetFormatInvalid,
     ));
     assert_eq!(
-        crate::package_manager::detailed_exit_code_of(&parsing),
+        crate::package_manager::detailed_exit_code_of(&*parsing),
         Some(
             TargetParsingException::new(
                 "no such pattern",
@@ -586,5 +586,5 @@ fn detailed_exit_code_of_detailed_exceptions() {
         )
     );
     let other: blaze_skyframe::SkyError = Arc::new(io::Error::other("plain"));
-    assert_eq!(crate::package_manager::detailed_exit_code_of(&other), None);
+    assert_eq!(crate::package_manager::detailed_exit_code_of(&*other), None);
 }

@@ -28,7 +28,7 @@ pub struct FunctionExpression {
 
 impl FunctionExpression {
     // Java: com/google/devtools/build/lib/query2/engine/FunctionExpression.java:36 FunctionExpression.<init>
-    pub fn new<T: 'static>(
+    pub fn new<T: Send + Sync + 'static>(
         function: Arc<dyn QueryFunction<T>>,
         args: Vec<Argument>,
     ) -> FunctionExpression {
@@ -56,7 +56,7 @@ impl FunctionExpression {
 
     /// The function as a `QueryFunction<T>` (for `asFilteringFunction()` and other `T`-specific
     /// uses). Panics if this expression was parsed by an environment of another node type.
-    pub fn get_typed_function<T: 'static>(&self) -> &Arc<dyn QueryFunction<T>> {
+    pub fn get_typed_function<T: Send + Sync + 'static>(&self) -> &Arc<dyn QueryFunction<T>> {
         self.typed_function
             .downcast_ref::<Arc<dyn QueryFunction<T>>>()
             .unwrap_or_else(|| {
@@ -75,7 +75,7 @@ impl FunctionExpression {
 
     /// `this` is the `QueryExpression` wrapping this node (the function's `expression`).
     // Java: com/google/devtools/build/lib/query2/engine/FunctionExpression.java:50 FunctionExpression.eval
-    pub fn eval<T: Clone + 'static>(
+    pub fn eval<T: Clone + Send + Sync + 'static>(
         &self,
         this: &QueryExpression,
         env: &dyn QueryEnvironment<T>,

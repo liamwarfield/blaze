@@ -42,7 +42,7 @@ impl QueryFunctionBase for SamePkgDirectRdepsFunction {
     }
 }
 
-impl<T: Clone + 'static> QueryFunction<T> for SamePkgDirectRdepsFunction {
+impl<T: Clone + Send + Sync + 'static> QueryFunction<T> for SamePkgDirectRdepsFunction {
     // Java: com/google/devtools/build/lib/query2/engine/SamePkgDirectRdepsFunction.java:54 SamePkgDirectRdepsFunction.eval
     fn eval(
         &self,

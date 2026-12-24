@@ -6,9 +6,8 @@
 //! double encoded, as in Bazel. Arguments, environment and artifact paths go through
 //! `internalToEscapedUnicode` first and are ASCII.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use blaze_actions::actions::action::Action;
@@ -74,7 +73,10 @@ pub struct ActionGraphTextOutputFormatterCallback<'a> {
     output_type: OutputType,
     action_filters: &'a AqueryActionFilter,
     /// `paramFileNameToContentMap` (lazily created in Java).
-    param_file_name_to_content_map: RefCell<HashMap<String, String>>,
+    /// PORT: Java's `paramFileNameToContentMap` (ActionGraphTextOutputFormatterCallback.java:77) is
+    /// a plain map of the one thread aquery evaluates on; the lock is there because the callback
+    /// is `Sync` in Rust. It is held only while an action's text is built in memory.
+    param_file_name_to_content_map: Mutex<HashMap<String, String>>,
     io_exception: IoExceptionSlot,
 }
 
@@ -97,7 +99,7 @@ impl<'a> ActionGraphTextOutputFormatterCallback<'a> {
             action_key_context: ActionKeyContext::new(),
             output_type,
             action_filters,
-            param_file_name_to_content_map: RefCell::new(HashMap::new()),
+            param_file_name_to_content_map: Mutex::new(HashMap::new()),
             io_exception: IoExceptionSlot::new(),
         }
     }
@@ -128,7 +130,8 @@ impl<'a> ActionGraphTextOutputFormatterCallback<'a> {
                     .to_string();
 
                 self.param_file_name_to_content_map
-                    .borrow_mut()
+                    .lock()
+                    .unwrap()
                     .insert(param_file_name, file_content);
             }
         }
@@ -279,7 +282,7 @@ impl<'a> ActionGraphTextOutputFormatterCallback<'a> {
         if self.options.include_param_files {
             // Assumption: if an Action takes a param file as an input, it will be used
             // to provide params to the command.
-            let map = self.param_file_name_to_content_map.borrow();
+            let map = self.param_file_name_to_content_map.lock().unwrap();
             for input in get_action_inputs(action, self.options.include_pruned_inputs)
                 .to_list()
                 .iter()

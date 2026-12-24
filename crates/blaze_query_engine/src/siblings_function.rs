@@ -42,7 +42,7 @@ impl QueryFunctionBase for SiblingsFunction {
     }
 }
 
-impl<T: Clone + 'static> QueryFunction<T> for SiblingsFunction {
+impl<T: Clone + Send + Sync + 'static> QueryFunction<T> for SiblingsFunction {
     // Java: com/google/devtools/build/lib/query2/engine/SiblingsFunction.java:49 SiblingsFunction.eval
     fn eval(
         &self,

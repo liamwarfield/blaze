@@ -7809,18 +7809,50 @@ impl<'e> Run<'e> {
     /// them with `Environment::lookup_deferring`, without evaluating them: the node becomes a
     /// reverse dep of each, a dep that is done by now signals it, and a dep that needs scheduling
     /// is claimed by this thread and left unstarted (any thread that needs it first evaluates it,
-    /// `take_unstarted_claim`). Returns, per dep, whether it was done (and signalled the node
-    /// here), and the generation of the dep's claim the node registered under
+    /// `take_unstarted_claim`). Returns the deps in the order of `deps`, each with the graph's
+    /// node the node was registered with, whether it was done (and signalled the node here), and
+    /// the generation of the dep's claim the node registered under
     /// ([`DeferredDep::generation`]).
+    ///
+    /// Each dep's node is looked up in the graph for its registration
+    /// ([`Run::graph_node_for_registration`] with [`DepRegistration::ReturnedNull`]), as Java
+    /// gets the nodes when it registers them: a new dep whose node left the graph since the
+    /// request read it is created anew (`createIfAbsentBatchAsync`,
+    /// AbstractParallelEvaluator.java:744-746), and a missing dep of the last build fails
+    /// (`handleKnownChildrenForDirtyNode`, :394-400).
+    ///
+    /// The deps the node had in its last build are registered first, then the others, each in the
+    /// order of `deps` (Java registers after the run: `handleKnownChildrenForDirtyNode` for the old
+    /// deps, AbstractParallelEvaluator.java:754-759, then the loop over the new ones, :761-771).
+    /// The deps of the last build are Java's `oldDeps` alone (`getAllRemainingDirtyDirectDeps`,
+    /// :436, :731-741): a dep registered before a reset keeps its place among the others, though
+    /// it is registered as a dep the node already has (`depAlreadyExists` from `resetDeps`, :768).
+    /// A dep that is done signals the node right after its own registration, before the next dep
+    /// is registered (`enqueueChild`, :192-196).
     // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:171 Evaluate.enqueueChild
     pub(crate) fn register_deferred_deps(
         &self,
         requester: &Requester<'_>,
         deps: &[PendingDep],
-    ) -> Vec<(bool, u32)> {
-        let mut registered_done: Vec<(bool, u32)> = Vec::with_capacity(deps.len());
-        let mut done_versions: Vec<(&SkyKey, Version)> = vec![];
-        for dep in deps {
+    ) -> Vec<DeferredDep> {
+        let nodes: Vec<Arc<Node>> = deps
+            .iter()
+            .map(|dep| {
+                self.graph_node_for_registration(requester, dep, DepRegistration::ReturnedNull)
+            })
+            .collect();
+        let mut registered_done: Vec<(bool, u32)> = vec![(false, 0); deps.len()];
+        let deps_of_last_evaluation = requester
+            .node
+            .lock()
+            .entry
+            .get_all_remaining_dirty_direct_deps();
+        let is_old = |dep: &PendingDep| deps_of_last_evaluation.contains(&dep.key);
+        let order = (0..deps.len())
+            .filter(|&i| is_old(&deps[i]))
+            .chain((0..deps.len()).filter(|&i| !is_old(&deps[i])));
+        for i in order {
+            let dep = &deps[i];
             let listened_call = self.ev.graph.listeners_for_testing.is_installed().then(|| {
                 if requester.old_deps.contains(&dep.key) {
                     crate::graph_listener::EventType::CheckIfDone
@@ -7836,7 +7868,7 @@ impl<'e> Run<'e> {
                     Context::Key(requester.key.clone()),
                 );
             }
-            let mut dep_state = dep.node.lock();
+            let mut dep_state = nodes[i].lock();
             let dependency_state = if requester.old_deps.contains(&dep.key) {
                 dep_state
                     .entry
@@ -7856,9 +7888,10 @@ impl<'e> Run<'e> {
                 requester.key
             );
             // The claim the node registers under (review OPEN-1 of 2026-12-12).
+            let mut done_version: Option<Version> = None;
             let generation = match dependency_state {
                 DependencyState::Done => {
-                    done_versions.push((&dep.key, dep_state.entry.get_version()));
+                    done_version = Some(dep_state.entry.get_version());
                     let generation = dep_state.claim_generation();
                     drop(dep_state);
                     generation
@@ -7882,7 +7915,7 @@ impl<'e> Run<'e> {
                     generation
                 }
             };
-            registered_done.push((dependency_state == DependencyState::Done, generation));
+            registered_done[i] = (dependency_state == DependencyState::Done, generation);
             if let Some(listened_call) = listened_call {
                 self.ev.graph.listeners_for_testing.notify(
                     &dep.key,
@@ -7891,29 +7924,38 @@ impl<'e> Run<'e> {
                     Context::Key(requester.key.clone()),
                 );
             }
+            if let Some(version) = done_version {
+                notify_graph_listener!(
+                    self.ev.graph,
+                    requester.key,
+                    Signal,
+                    Before,
+                    Context::Key(dep.key.clone())
+                );
+                requester
+                    .node
+                    .lock()
+                    .entry
+                    .signal_dep(version, Some(&dep.key));
+                notify_graph_listener!(
+                    self.ev.graph,
+                    requester.key,
+                    Signal,
+                    After,
+                    Context::Key(dep.key.clone())
+                );
+            }
         }
-        for (dep_key, version) in done_versions {
-            notify_graph_listener!(
-                self.ev.graph,
-                requester.key,
-                Signal,
-                Before,
-                Context::Key(dep_key.clone())
-            );
-            requester
-                .node
-                .lock()
-                .entry
-                .signal_dep(version, Some(dep_key));
-            notify_graph_listener!(
-                self.ev.graph,
-                requester.key,
-                Signal,
-                After,
-                Context::Key(dep_key.clone())
-            );
-        }
-        registered_done
+        deps.iter()
+            .zip(nodes)
+            .zip(registered_done)
+            .map(|((dep, node), (registered_done, generation))| DeferredDep {
+                key: dep.key.clone(),
+                node,
+                registered_done,
+                generation,
+            })
+            .collect()
     }
 
     /// Evaluates (or waits for) deps that [`Run::register_deferred_deps`] registered the node
@@ -7993,6 +8035,38 @@ impl<'e> Run<'e> {
             entry: Arc::new(DoneEntry::undone(DoneKind::Rewound)),
             was_done: false,
         }
+    }
+
+    /// A function's blocking request of deps that were not done when it asked for them: `deps`
+    /// in the request's order, with the nodes the request read. The node is registered with all
+    /// of them first, as a deferring request registers it ([`Run::register_deferred_deps`]), and
+    /// then they are evaluated or waited for ([`Run::eval_registered_deps`]). On that path a dep
+    /// that turned done before the registration reads as not done when asked for (`was_done`
+    /// false): Java's run got null for it, and the dep only signals the node at the registration
+    /// (AbstractParallelEvaluator.java:192-196). The two branches that go to [`Run::eval_keys`]
+    /// (below) answer `was_done` true for such a dep, unlike Java.
+    ///
+    /// PORT: blocking engine. Java's function returns null, and its deps are registered after the
+    /// run: the old ones, then the new ones in request order, each new one enqueued right after
+    /// its own registration (AbstractParallelEvaluator.java:744-771, `enqueueChild` :172). Here
+    /// the function waits for its deps, so the registration comes before the wait, and none of
+    /// this request's own tasks starts before the node is registered with every dep of the
+    /// request. Another node's request can take a dep's unstarted claim as soon as that dep's
+    /// registration releases its lock, as Java's workers can run a child once it is enqueued
+    /// (AbstractParallelEvaluator.java:211-213). A single dep, and a request with a restartable
+    /// dep (the blocking request of restart plan r9 section 6, state 1), go to
+    /// [`Run::eval_keys`], which registers the node with each dep when that dep's slot runs.
+    pub(crate) fn eval_requested_deps(
+        &self,
+        deps: Vec<PendingDep>,
+        requester: &Requester<'_>,
+    ) -> Vec<Requested> {
+        if deps.len() <= 1 || deps.iter().any(|dep| self.ev.is_restartable(&dep.key)) {
+            let keys: Vec<SkyKey> = deps.into_iter().map(|dep| dep.key).collect();
+            return self.eval_keys(&keys, Some(requester));
+        }
+        let deferred = self.register_deferred_deps(requester, &deps);
+        self.eval_registered_deps(&deferred, requester)
     }
 
     /// Computes several keys, handing the ones not done to the evaluation's executor, one task

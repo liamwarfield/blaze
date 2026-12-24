@@ -3,7 +3,9 @@
 //! its text through `StarlarkValue::provide` as a [`JavaToString`] (or, when the text needs a
 //! part not yet ported, as a [`JavaToStringLazy`]), and the printer asks for it with
 //! [`java_to_string`]. A type whose Java class does not override `toString` builds the text with
-//! `blaze_util::java_class::object_to_string` and `identity_hash_code`.
+//! `blaze_util::java_class::object_to_string` and `identity_hash_code`. Java's `hashCode()` of the
+//! object behind a value, where a crate above this one ports its formula (a provider's), comes the
+//! same way: the value provides a [`JavaHashCode`] and the reader asks with [`java_hash_code`].
 //!
 //! Each value type names its own Java class (root's ruling, 2026-12-13: the printer lives in the
 //! crate that owns the type).

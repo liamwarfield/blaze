@@ -1736,6 +1736,17 @@ fn parse_starlark_options(
                     }
                 }
             }
+            // logger.atInfo().withCause(e).log("%s", logMessage), after the rewrite above
+            // (BlazeOptionHandler.java:445); the cause is the exception's toString().
+            blaze_util::server_logger::info_with_cause(
+                "com.google.devtools.build.lib.runtime.BlazeOptionHandler",
+                "parseStarlarkOptions",
+                log_message,
+                &format!(
+                    "com.google.devtools.common.options.OptionsParsingException: {}",
+                    e.get_message()
+                ),
+            );
             // PORT: the events of loading the build settings were reported while loading (see
             // the call); only the stored posts are replayed.
             stored_events.replay_on(env.get_reporter().as_ref());

@@ -113,7 +113,7 @@ impl QueryFunctionBase for TestsFunction {
     }
 }
 
-impl<T: Clone + 'static> QueryFunction<T> for TestsFunction {
+impl<T: Clone + Send + Sync + 'static> QueryFunction<T> for TestsFunction {
     // Java: com/google/devtools/build/lib/query2/engine/TestsFunction.java:69 TestsFunction.eval
     fn eval(
         &self,
@@ -180,7 +180,7 @@ struct Closure<'a, T> {
     top_level_recursive_visitation_futures: Mutex<Vec<QueryTaskFuture<()>>>,
 }
 
-impl<'a, T: Clone + 'static> Closure<'a, T> {
+impl<'a, T: Clone + Send + Sync + 'static> Closure<'a, T> {
     // Java: com/google/devtools/build/lib/query2/engine/TestsFunction.java:130 Closure.<init>
     fn new(
         expression: &'a QueryExpression,

@@ -2,11 +2,11 @@
 //! `QueryResultAction` and the Skyframe-backed target pattern preloader.
 
 use std::any::Any;
-use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::{self, Write};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use blaze_actions::Artifact;
 use blaze_actions::actions::action::{
@@ -440,7 +440,7 @@ fn do_query(
     let query_result: QueryEvalResult =
         match query_environment.evaluate_query(&expr, targets.as_callback()) {
             Ok(result) => result,
-            Err(_) if preloader.restart.get() => {
+            Err(_) if preloader.restart.load(Ordering::SeqCst) => {
                 // Do not emit errors for skyframe restarts. They make output of the
                 // ConfiguredTargetFunction inconsistent from run to run, and make detecting
                 // legitimate errors more difficult.
@@ -596,16 +596,17 @@ impl DeterministicWriter for GenQueryResultWriter<'_> {
 ///
 /// PORT: Java's `SkyframeRestartQueryException` (a `RuntimeException` that unwinds the query
 /// evaluation) is the `restart` flag plus an `InterruptedException` from the preloader; `doQuery`
-/// checks the flag first, as Java's first `catch`.
+/// checks the flag first, as Java's first `catch`. Java has no such field; the flag is atomic
+/// because blaze_query's `TargetPatternPreloader` is `Send + Sync` in Rust.
 // Java: com/google/devtools/build/lib/rules/genquery/GenQuery.java:383 GenQuery.SkyframeEnvTargetPatternEvaluator
 #[derive(Default)]
 struct SkyframeEnvTargetPatternEvaluator {
-    restart: Cell<bool>,
+    restart: AtomicBool,
 }
 
 impl SkyframeEnvTargetPatternEvaluator {
     fn skyframe_restart(&self) -> PreloadTargetPatternsError {
-        self.restart.set(true);
+        self.restart.store(true, Ordering::SeqCst);
         PreloadTargetPatternsError::Interrupted(InterruptedException::new())
     }
 

@@ -1,9 +1,9 @@
 //! Not a Java test. `OptionsUtils.convertOptionsPathFragment` (OptionsUtils.java:169) replaces
 //! `~` with `StandardSystemProperty.USER_HOME.value()` (:171), the system property `user.home`.
-//! A `-Duser.home=` flag of the server sets that property: server-5's JDK record on the oracle's
-//! embedded JDK prints `user.home = /sp-made-up-home` for `-Duser.home=/sp-made-up-home`
-//! (`~/.cache/blaze/work/server-5/jdk-props/flags.out` sha256
-//! a1862dedf0bf678ab0a46bd399566a1b957d1cb88ff03d9b7226348f73ca0841). The expected values come
+//! A `-Duser.home=` flag of the server sets that property: the JDK record on the oracle's
+//! embedded JDK (`~/.cache/blaze/work/server-5/jdk-props/summary.txt` sha256
+//! ecb67479c559a46ca433a73986749f70fe42f02ebfc245a1f3d93037a9b5d43a, line `user.home: takes;
+//! printed with the flag: /sp-made-up-home`). The expected values come
 //! from that record and from :171, not from Blaze.
 //!
 //! The process's system properties are set once, so this binary holds only this test.

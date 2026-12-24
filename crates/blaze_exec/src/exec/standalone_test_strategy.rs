@@ -478,10 +478,12 @@ impl StandaloneTestStrategy {
         let data = {
             let mut data_builder = standalone_test_result.test_result_data_builder();
             for failed_attempt in failed_attempts {
+                // Java casts, `(StandaloneProcessedAttemptResult) failedAttempt`; it cannot fail:
+                // `StandaloneProcessedAttemptResult` is the only `ProcessedAttemptResult`.
                 let failed_attempt_data = &failed_attempt
                     .as_any()
                     .downcast_ref::<StandaloneProcessedAttemptResult>()
-                    .expect("ClassCastException: StandaloneProcessedAttemptResult")
+                    .expect("StandaloneProcessedAttemptResult is the only ProcessedAttemptResult")
                     .test_result_data;
                 data_builder
                     .failed_logs
@@ -1426,10 +1428,12 @@ struct StandaloneTestRunnerSpawn<'a> {
     child_out_err_count: AtomicI32,
 }
 
+/// Java's `(StandaloneTestResult)` casts of a `TestAttemptResult`; they cannot fail:
+/// `StandaloneTestResult` is the only `TestAttemptResult`.
 fn as_standalone(r: &dyn TestAttemptResult) -> &StandaloneTestResult {
     r.as_any()
         .downcast_ref::<StandaloneTestResult>()
-        .expect("ClassCastException: StandaloneTestResult")
+        .expect("StandaloneTestResult is the only TestAttemptResult")
 }
 
 impl<'a> TestRunnerSpawn<'a> for StandaloneTestRunnerSpawn<'a> {

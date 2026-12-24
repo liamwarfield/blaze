@@ -42,7 +42,7 @@ struct AggregateAllOutputFormatterCallbackImpl<T> {
     io_exception: IoExceptionSlot,
 }
 
-impl<T> AggregateAllOutputFormatterCallbackImpl<T> {
+impl<T: Send + Sync> AggregateAllOutputFormatterCallbackImpl<T> {
     fn new(env: &(impl QueryEnvironment<T> + ?Sized)) -> Self {
         AggregateAllOutputFormatterCallbackImpl {
             result: env.create_thread_safe_mutable_set(),
@@ -51,13 +51,15 @@ impl<T> AggregateAllOutputFormatterCallbackImpl<T> {
     }
 }
 
-impl<T: Clone> Callback<T> for AggregateAllOutputFormatterCallbackImpl<T> {
+impl<T: Clone + Send + Sync> Callback<T> for AggregateAllOutputFormatterCallbackImpl<T> {
     fn process(&self, partial_result: &[T]) -> Result<(), QueryError> {
         output_formatter_callback_process(self, partial_result)
     }
 }
 
-impl<T: Clone> OutputFormatterCallback<T> for AggregateAllOutputFormatterCallbackImpl<T> {
+impl<T: Clone + Send + Sync> OutputFormatterCallback<T>
+    for AggregateAllOutputFormatterCallbackImpl<T>
+{
     // Java: com/google/devtools/build/lib/query2/engine/QueryUtil.java:65 AggregateAllOutputFormatterCallbackImpl.processOutput
     fn process_output(&self, partial_result: &[T]) -> Result<(), OutputFormatterError> {
         self.result.add_all(partial_result);
@@ -69,9 +71,12 @@ impl<T: Clone> OutputFormatterCallback<T> for AggregateAllOutputFormatterCallbac
     }
 }
 
-impl<T: Clone> ThreadSafeOutputFormatterCallback<T> for AggregateAllOutputFormatterCallbackImpl<T> {}
+impl<T: Clone + Send + Sync> ThreadSafeOutputFormatterCallback<T>
+    for AggregateAllOutputFormatterCallbackImpl<T>
+{
+}
 
-impl<T: Clone> AggregateAllCallback<T, Arc<dyn ThreadSafeMutableSet<T>>>
+impl<T: Clone + Send + Sync> AggregateAllCallback<T, Arc<dyn ThreadSafeMutableSet<T>>>
     for AggregateAllOutputFormatterCallbackImpl<T>
 {
     // Java: com/google/devtools/build/lib/query2/engine/QueryUtil.java:70 AggregateAllOutputFormatterCallbackImpl.getResult
@@ -80,7 +85,8 @@ impl<T: Clone> AggregateAllCallback<T, Arc<dyn ThreadSafeMutableSet<T>>>
     }
 }
 
-impl<T: Clone> AggregateAllOutputFormatterCallback<T, Arc<dyn ThreadSafeMutableSet<T>>>
+impl<T: Clone + Send + Sync>
+    AggregateAllOutputFormatterCallback<T, Arc<dyn ThreadSafeMutableSet<T>>>
     for AggregateAllOutputFormatterCallbackImpl<T>
 {
 }
@@ -95,13 +101,15 @@ struct OrderedAggregateAllOutputFormatterCallbackImpl<T> {
     io_exception: IoExceptionSlot,
 }
 
-impl<T: Clone> Callback<T> for OrderedAggregateAllOutputFormatterCallbackImpl<T> {
+impl<T: Clone + Send + Sync> Callback<T> for OrderedAggregateAllOutputFormatterCallbackImpl<T> {
     fn process(&self, partial_result: &[T]) -> Result<(), QueryError> {
         output_formatter_callback_process(self, partial_result)
     }
 }
 
-impl<T: Clone> OutputFormatterCallback<T> for OrderedAggregateAllOutputFormatterCallbackImpl<T> {
+impl<T: Clone + Send + Sync> OutputFormatterCallback<T>
+    for OrderedAggregateAllOutputFormatterCallbackImpl<T>
+{
     // Java: com/google/devtools/build/lib/query2/engine/QueryUtil.java:86 OrderedAggregateAllOutputFormatterCallbackImpl.processOutput
     fn process_output(&self, partial_result: &[T]) -> Result<(), OutputFormatterError> {
         let mut result_list = self.result_list.lock().unwrap();
@@ -118,12 +126,12 @@ impl<T: Clone> OutputFormatterCallback<T> for OrderedAggregateAllOutputFormatter
     }
 }
 
-impl<T: Clone> ThreadSafeOutputFormatterCallback<T>
+impl<T: Clone + Send + Sync> ThreadSafeOutputFormatterCallback<T>
     for OrderedAggregateAllOutputFormatterCallbackImpl<T>
 {
 }
 
-impl<T: Clone> AggregateAllCallback<T, Vec<T>>
+impl<T: Clone + Send + Sync> AggregateAllCallback<T, Vec<T>>
     for OrderedAggregateAllOutputFormatterCallbackImpl<T>
 {
     // Java: com/google/devtools/build/lib/query2/engine/QueryUtil.java:95 OrderedAggregateAllOutputFormatterCallbackImpl.getResult
@@ -133,7 +141,7 @@ impl<T: Clone> AggregateAllCallback<T, Vec<T>>
     }
 }
 
-impl<T: Clone> AggregateAllOutputFormatterCallback<T, Vec<T>>
+impl<T: Clone + Send + Sync> AggregateAllOutputFormatterCallback<T, Vec<T>>
     for OrderedAggregateAllOutputFormatterCallbackImpl<T>
 {
 }
@@ -141,7 +149,7 @@ impl<T: Clone> AggregateAllOutputFormatterCallback<T, Vec<T>>
 /// Returns a fresh `AggregateAllOutputFormatterCallback` instance whose `get_result` returns all
 /// the elements of the result in the order they were processed.
 // Java: com/google/devtools/build/lib/query2/engine/QueryUtil.java:131 QueryUtil.newOrderedAggregateAllOutputFormatterCallback
-pub fn new_ordered_aggregate_all_output_formatter_callback<T: Clone + 'static>(
+pub fn new_ordered_aggregate_all_output_formatter_callback<T: Clone + Send + Sync + 'static>(
     env: &(impl QueryEnvironment<T> + ?Sized),
 ) -> Box<dyn AggregateAllOutputFormatterCallback<T, Vec<T>>> {
     Box::new(OrderedAggregateAllOutputFormatterCallbackImpl {
@@ -154,7 +162,7 @@ pub fn new_ordered_aggregate_all_output_formatter_callback<T: Clone + 'static>(
 /// Returns a fresh `AggregateAllCallback` instance that aggregates all of the values into an
 /// `ThreadSafeMutableSet`.
 // Java: com/google/devtools/build/lib/query2/engine/QueryUtil.java:150 QueryUtil.newAggregateAllCallback
-pub fn new_aggregate_all_callback<T: Clone + 'static>(
+pub fn new_aggregate_all_callback<T: Clone + Send + Sync + 'static>(
     env: &(impl QueryEnvironment<T> + ?Sized),
 ) -> Box<dyn AggregateAllCallback<T, Arc<dyn ThreadSafeMutableSet<T>>>> {
     Box::new(AggregateAllOutputFormatterCallbackImpl::new(env))
@@ -165,7 +173,7 @@ pub fn new_aggregate_all_callback<T: Clone + 'static>(
 ///
 /// Should only be used by QueryExpressions when it is the only way of achieving correctness.
 // Java: com/google/devtools/build/lib/query2/engine/QueryUtil.java:161 QueryUtil.evalAll
-pub fn eval_all<T: Clone + 'static>(
+pub fn eval_all<T: Clone + Send + Sync + 'static>(
     env: &dyn QueryEnvironment<T>,
     context: &QueryExpressionContext<T>,
     expr: &QueryExpression,
@@ -189,7 +197,9 @@ pub struct ThreadSafeMutableKeyExtractorBackedSetImpl<T, K> {
     map: Mutex<JavaConcurrentHashMap<K, T>>,
 }
 
-impl<T, K: JavaHashCode + Eq> ThreadSafeMutableKeyExtractorBackedSetImpl<T, K> {
+impl<T: Send + Sync, K: JavaHashCode + Eq + Send + Sync>
+    ThreadSafeMutableKeyExtractorBackedSetImpl<T, K>
+{
     // Java: com/google/devtools/build/lib/query2/engine/QueryUtil.java:185 ThreadSafeMutableKeyExtractorBackedSetImpl.<init>
     pub fn new(extractor: Arc<dyn KeyExtractor<T, K>>) -> Self {
         Self::with_concurrency_level(extractor, /* concurrency_level= */ 1)
@@ -212,7 +222,7 @@ impl<T, K: JavaHashCode + Eq> ThreadSafeMutableKeyExtractorBackedSetImpl<T, K> {
     }
 }
 
-impl<T: Clone, K: JavaHashCode + Eq> ThreadSafeMutableSet<T>
+impl<T: Clone + Send + Sync, K: JavaHashCode + Eq + Send + Sync> ThreadSafeMutableSet<T>
     for ThreadSafeMutableKeyExtractorBackedSetImpl<T, K>
 {
     // Java: com/google/devtools/build/lib/query2/engine/QueryUtil.java:211 ThreadSafeMutableKeyExtractorBackedSetImpl.add
@@ -260,7 +270,7 @@ impl NullUniquifierImpl {
     }
 }
 
-impl<T: Clone> Uniquifier<T> for NullUniquifierImpl {
+impl<T: Clone + Send + Sync> Uniquifier<T> for NullUniquifierImpl {
     // Java: com/google/devtools/build/lib/query2/engine/QueryUtil.java:259 NullUniquifierImpl.uniquePure
     fn unique_pure(&self, _new_element: &T) -> bool {
         true
@@ -277,7 +287,7 @@ impl<T: Clone> Uniquifier<T> for NullUniquifierImpl {
     }
 }
 
-impl<T: Clone> NonExceptionalUniquifier<T> for NullUniquifierImpl {}
+impl<T: Clone + Send + Sync> NonExceptionalUniquifier<T> for NullUniquifierImpl {}
 
 /// A trivial `Uniquifier` implementation.
 ///
@@ -288,7 +298,7 @@ pub struct UniquifierImpl<T, K> {
     already_seen: Mutex<HashSet<K>>,
 }
 
-impl<T, K: Hash + Eq> UniquifierImpl<T, K> {
+impl<T: Send + Sync, K: Hash + Eq> UniquifierImpl<T, K> {
     // Java: com/google/devtools/build/lib/query2/engine/QueryUtil.java:279 UniquifierImpl.<init>
     pub fn new(extractor: Arc<dyn KeyExtractor<T, K>>) -> Self {
         Self::with_parallelism(extractor, /* query_evaluation_parallelism_level= */ 1)
@@ -312,7 +322,7 @@ impl<T, K: Hash + Eq> UniquifierImpl<T, K> {
     }
 }
 
-impl<T: Clone, K: Hash + Eq> Uniquifier<T> for UniquifierImpl<T, K> {
+impl<T: Clone + Send + Sync, K: Hash + Eq + Send + Sync> Uniquifier<T> for UniquifierImpl<T, K> {
     // Java: com/google/devtools/build/lib/query2/engine/QueryUtil.java:296 UniquifierImpl.uniquePure
     fn unique_pure(&self, element: &T) -> bool {
         let key = self.extractor.extract_key(element);
@@ -336,7 +346,10 @@ impl<T: Clone, K: Hash + Eq> Uniquifier<T> for UniquifierImpl<T, K> {
     }
 }
 
-impl<T: Clone, K: Hash + Eq> NonExceptionalUniquifier<T> for UniquifierImpl<T, K> {}
+impl<T: Clone + Send + Sync, K: Hash + Eq + Send + Sync> NonExceptionalUniquifier<T>
+    for UniquifierImpl<T, K>
+{
+}
 
 /// State tracked for each key tracked by the uniquifier.
 // Java: com/google/devtools/build/lib/query2/engine/QueryUtil.java:378 MinDepthUniquifierImpl.KeyState
@@ -352,7 +365,7 @@ pub struct MinDepthUniquifierImpl<T, K> {
     already_seen_at_depth: Mutex<HashMap<K, KeyState>>,
 }
 
-impl<T, K: Hash + Eq> MinDepthUniquifierImpl<T, K> {
+impl<T: Send + Sync, K: Hash + Eq> MinDepthUniquifierImpl<T, K> {
     /// The concurrency level only sizes Java's map.
     // Java: com/google/devtools/build/lib/query2/engine/QueryUtil.java:322 MinDepthUniquifierImpl.<init>
     pub fn new(extractor: Arc<dyn KeyExtractor<T, K>>, _concurrency_level: i32) -> Self {
@@ -388,7 +401,9 @@ impl<T, K: Hash + Eq> MinDepthUniquifierImpl<T, K> {
     }
 }
 
-impl<T: Clone, K: Hash + Eq> MinDepthUniquifier<T> for MinDepthUniquifierImpl<T, K> {
+impl<T: Clone + Send + Sync, K: Hash + Eq + Send + Sync> MinDepthUniquifier<T>
+    for MinDepthUniquifierImpl<T, K>
+{
     // Java: com/google/devtools/build/lib/query2/engine/QueryUtil.java:329 MinDepthUniquifierImpl.uniqueAtDepthLessThanOrEqualTo
     fn unique_at_depth_less_than_or_equal_to_all(
         &self,

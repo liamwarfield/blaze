@@ -273,9 +273,15 @@ pub fn unchecked_exception(class: &'static str, message: Option<String>) -> io::
     }
 }
 
-/// Whether `e` stands for an `InterruptedException`.
+/// Whether `e` stands for an `InterruptedException`: an error of kind `Interrupted` that the port
+/// made, which carries no OS error code.
+///
+/// An interrupted system call (EINTR) has the same kind but carries its OS error code (std's
+/// documented contract of `io::Error::raw_os_error`, Rust 1.97.0). It is no
+/// `InterruptedException`, which in Java comes only from the thread's interrupt status; one
+/// that reaches here counts as an `IOException`.
 pub fn is_interrupted(e: &io::Error) -> bool {
-    e.kind() == io::ErrorKind::Interrupted
+    e.kind() == io::ErrorKind::Interrupted && e.raw_os_error().is_none()
 }
 
 /// A plain `new IOException(message)`.
@@ -548,5 +554,26 @@ mod message_tests {
             "java.lang.InterruptedException: Unexpected interrupt"
         );
         assert_eq!(get_message(&e).as_deref(), Some("Unexpected interrupt"));
+    }
+
+    /// Blaze-only. Java's `InterruptedException` comes only from the thread's interrupt status,
+    /// so an interrupted system call (EINTR) is never one. A port-made interruption carries no OS
+    /// error code; an interrupted system call carries its code (std's documented contract of
+    /// `io::Error::raw_os_error`).
+    #[test]
+    fn blaze_only_a_raw_eintr_is_not_an_interruption() {
+        let eintr = io::Error::from_raw_os_error(libc::EINTR);
+        assert_eq!(eintr.kind(), io::ErrorKind::Interrupted);
+        assert!(!is_interrupted(&eintr), "{eintr:?}");
+        assert!(
+            !java_to_string(&eintr).starts_with("java.lang.InterruptedException"),
+            "{}",
+            java_to_string(&eintr)
+        );
+        assert!(is_interrupted(&interrupted()));
+        assert!(is_interrupted(&io::Error::new(
+            io::ErrorKind::Interrupted,
+            "Unexpected interrupt"
+        )));
     }
 }

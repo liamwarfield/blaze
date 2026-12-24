@@ -13,7 +13,7 @@ use blaze_actions::analysis::actions::symlink_tree_action::{
 use blaze_actions::analysis::runfiles::{EmptyFilesSupplier, RunfilesBuilder};
 use blaze_actions::{ActionEnvironment, Artifact};
 use blaze_exec::actions::action_adapters::artifact_input;
-use blaze_exec::actions::{ExecException, FilesetOutputSymlink, as_executable};
+use blaze_exec::actions::{ActionInputRef, ExecException, FilesetOutputSymlink, as_executable};
 use blaze_exec::analysis::actions::symlink_tree_action::SymlinkTreeActionContext;
 use blaze_exec::exec::symlink_tree_helper::SymlinkTreeHelper;
 use blaze_exec::exec::symlink_tree_strategy::{OutputService, SymlinkTreeStrategy, to_path};
@@ -101,10 +101,10 @@ fn create_symlinks(tree_type: TreeType, replace: bool) {
     let p = |s: &str| PathFragment::create(&format!("{WORKSPACE_NAME}/{s}"));
     match tree_type {
         TreeType::Runfiles => {
-            let mut symlink_map: BTreeMap<PathFragment, Option<Artifact>> = BTreeMap::new();
+            let mut symlink_map: BTreeMap<PathFragment, Option<ActionInputRef>> = BTreeMap::new();
             symlink_map.insert(p("empty"), None);
-            symlink_map.insert(p("file"), Some(file.clone()));
-            symlink_map.insert(p("symlink"), Some(symlink.clone()));
+            symlink_map.insert(p("file"), Some(artifact_input(&file)));
+            symlink_map.insert(p("symlink"), Some(artifact_input(&symlink)));
             helper.create_runfiles_symlinks(&symlink_map).unwrap();
         }
         TreeType::Fileset => {

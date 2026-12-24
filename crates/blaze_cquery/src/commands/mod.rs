@@ -13,17 +13,14 @@ use blaze_optdefs::command::keep_going_option::KeepGoingOption;
 use blaze_optdefs::command::loading_phase_threads_option::LoadingPhaseThreadsOption;
 use blaze_options::OptionsParser;
 use blaze_protos::failure_details::{
-    FailureDetail, Interrupted, failure_detail::Category, interrupted, query,
+    FailureDetail, Interrupted, failure_detail::Category, interrupted,
 };
 use blaze_query::compat::failure_details;
 use blaze_query::query::output::output_formatter::OutputStream;
-use blaze_query_engine::{DetailedExitCode, QueryException};
+use blaze_query_engine::DetailedExitCode;
 use blaze_sky_loading::package_manager::RepositoryMappingResolutionOrInterrupted;
 use blaze_sky_top::skyframe_executor::SkyframeExecutor;
-use blaze_util::string_encoding::latin1_decode;
 use blaze_vfs::{Path, PathFragment};
-
-use crate::cquery::cquery_options::CommonQueryOptionsView;
 
 /// `Interrupted.Code.INTERRUPTED` exit code.
 const INTERRUPTED_EXIT_CODE: i32 = 8;
@@ -226,64 +223,6 @@ pub(crate) fn main_repo_target_parser(
             ))
         }
     }
-}
-
-/// Reads the query for query, cquery and aquery using the `--query_file` option or from the
-/// residue of the command line.
-// Java: com/google/devtools/build/lib/runtime/commands/QueryOptionHelper.java:35 QueryOptionHelper.readQuery
-pub(crate) fn read_query(
-    query_options: &dyn CommonQueryOptionsView,
-    env: &PostAnalysisCommandEnvironment<'_>,
-    allow_empty_query: bool,
-) -> Result<String, QueryException> {
-    let mut query = String::new();
-    let residue = env.options.get_residue();
-    if !residue.is_empty() {
-        if !query_options.query_file().is_empty() {
-            return Err(QueryException::new(
-                None,
-                "Command-line query and --query_file cannot both be specified",
-                query::Code::QueryFileWithCommandLineExpression,
-            ));
-        }
-        query = residue.join(" ");
-    } else if !query_options.query_file().is_empty() {
-        // Works for absolute or relative query file.
-        let residue_path = env
-            .working_directory
-            .get_relative(&PathFragment::create(query_options.query_file()));
-        // PORT: skipped, Google-internal: InputFileEvent ("query_file", size) has no subscriber
-        // in Bazel.
-        // FileSystemUtils.readContent(residuePath): the whole file through the VFS.
-        let content = residue_path.get_input_stream().and_then(|mut stream| {
-            let mut bytes = Vec::new();
-            std::io::Read::read_to_end(&mut stream, &mut bytes).map(|_| bytes)
-        });
-        match content {
-            // new String(bytes, ISO_8859_1): the internal string, one char per byte.
-            Ok(bytes) => query = latin1_decode(&bytes).into_owned(),
-            Err(_) => {
-                return Err(QueryException::new(
-                    None,
-                    format!("I/O error reading from {}", residue_path.get_path_string()),
-                    query::Code::QueryFileReadFailure,
-                ));
-            }
-        }
-    } else {
-        // When querying for the state of Skyframe, it's possible to omit the query expression.
-        if !allow_empty_query {
-            return Err(QueryException::new(
-                None,
-                format!(
-                    "missing query expression. Type '{} help query' for syntax and help",
-                    env.product_name
-                ),
-                query::Code::CommandLineExpressionMissing,
-            ));
-        }
-    }
-    Ok(query)
 }
 
 /// Delete any keys that have been deserialized by Skycache from the evaluator so that query

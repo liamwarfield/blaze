@@ -182,7 +182,7 @@ impl RemotePathChecker for DefaultRemotePathChecker {
             });
             match receiver.await {
                 Ok(Ok(Ok(()))) => {}
-                Ok(Ok(Err(e))) if e.kind() == io::ErrorKind::Interrupted => return Err(e),
+                Ok(Ok(Err(e))) if errors::is_interrupted(&e) => return Err(e),
                 // Futures.catchingAsync(..., IOException.class, e -> { logger.atWarning()
                 // .withCause(e).log("Failed to download %s", path); return immediateVoidFuture(); })
                 Ok(Ok(Err(e))) => blaze_util::server_logger::warning(

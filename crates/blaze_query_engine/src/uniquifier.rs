@@ -4,7 +4,7 @@ use crate::query_exception::QueryException;
 
 /// A helper for deduping values.
 // Java: com/google/devtools/build/lib/query2/engine/Uniquifier.java:22 Uniquifier
-pub trait Uniquifier<T> {
+pub trait Uniquifier<T>: Sync {
     /// Returns whether `new_element` has been seen before by `unique` or `unique_all`.
     ///
     /// Please note the difference between this method and `unique`!

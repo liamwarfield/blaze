@@ -46,7 +46,7 @@ impl TargetLiteral {
 
     /// `this` is the `QueryExpression` wrapping this node (the failed expression of errors).
     // Java: com/google/devtools/build/lib/query2/engine/TargetLiteral.java:48 TargetLiteral.evalVarReference
-    fn eval_var_reference<T: Clone + 'static>(
+    fn eval_var_reference<T: Clone + Send + Sync + 'static>(
         &self,
         this: &QueryExpression,
         env: &dyn QueryEnvironment<T>,
@@ -69,7 +69,7 @@ impl TargetLiteral {
 
     /// `this` is the `QueryExpression` wrapping this node.
     // Java: com/google/devtools/build/lib/query2/engine/TargetLiteral.java:68 TargetLiteral.eval
-    pub fn eval<T: Clone + 'static>(
+    pub fn eval<T: Clone + Send + Sync + 'static>(
         &self,
         this: &QueryExpression,
         env: &dyn QueryEnvironment<T>,

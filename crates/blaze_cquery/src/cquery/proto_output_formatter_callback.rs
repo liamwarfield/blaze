@@ -1,9 +1,8 @@
 //! Port of `query2/cquery/ProtoOutputFormatterCallback.java` (with its
 //! `ConfiguredProtoOutputFormatter` and `ConfigurationCache`).
 
-use std::cell::RefCell;
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use blaze_build_config::build_configuration_key::BuildConfigurationKey;
 use blaze_build_config::build_configuration_value::BuildConfigurationValue;
@@ -151,11 +150,15 @@ fn create_configuration_proto(
 // Java: com/google/devtools/build/lib/query2/cquery/ProtoOutputFormatterCallback.java:63 ProtoOutputFormatterCallback
 pub struct ProtoOutputFormatterCallback<'a> {
     base: CqueryThreadsafeCallback<'a>,
-    cquery_result_builder: RefCell<analysis::CqueryResult>,
+    /// PORT: Java's `cqueryResultBuilder` and `configurationCache` (ProtoOutputFormatterCallback.java:154,
+    /// :158; the cache is a plain `LinkedHashMap`, :84) are plain fields of the one thread cquery
+    /// evaluates on; the locks are there because the callback is `Sync` in Rust. Neither is held
+    /// across a configuration lookup or a write.
+    cquery_result_builder: Mutex<analysis::CqueryResult>,
     output_type: OutputType,
     resolver: Arc<dyn AspectResolver>,
     hash_function: DigestHashFunction,
-    configuration_cache: RefCell<ConfigurationCache>,
+    configuration_cache: Mutex<ConfigurationCache>,
     label_printer: LabelPrinter,
 }
 
@@ -170,11 +173,11 @@ impl<'a> ProtoOutputFormatterCallback<'a> {
     ) -> Self {
         ProtoOutputFormatterCallback {
             base,
-            cquery_result_builder: RefCell::new(analysis::CqueryResult::default()),
+            cquery_result_builder: Mutex::new(analysis::CqueryResult::default()),
             output_type,
             resolver,
             hash_function,
-            configuration_cache: RefCell::new(ConfigurationCache { cache: Vec::new() }),
+            configuration_cache: Mutex::new(ConfigurationCache { cache: Vec::new() }),
             label_printer,
         }
     }
@@ -322,7 +325,7 @@ impl Callback<CqueryNode> for ProtoOutputFormatterCallback<'_> {
 impl OutputFormatterCallback<CqueryNode> for ProtoOutputFormatterCallback<'_> {
     // Java: com/google/devtools/build/lib/query2/cquery/ProtoOutputFormatterCallback.java:182 ProtoOutputFormatterCallback.start
     fn start(&self) -> Result<(), blaze_query_engine::callback::IoException> {
-        *self.cquery_result_builder.borrow_mut() = analysis::CqueryResult::default();
+        *self.cquery_result_builder.lock().unwrap() = analysis::CqueryResult::default();
         Ok(())
     }
 
@@ -410,8 +413,12 @@ impl OutputFormatterCallback<CqueryNode> for ProtoOutputFormatterCallback<'_> {
                         let configuration = self
                             .get_configuration_for_options(&options)
                             .expect("NullPointerException: configuration");
-                        configured_rule_input.configuration_id =
-                            Some(self.configuration_cache.borrow_mut().get_id(&configuration));
+                        configured_rule_input.configuration_id = Some(
+                            self.configuration_cache
+                                .lock()
+                                .unwrap()
+                                .get_id(&configuration),
+                        );
                     }
                     target_builder
                         .rule
@@ -452,7 +459,11 @@ impl OutputFormatterCallback<CqueryNode> for ProtoOutputFormatterCallback<'_> {
                         .base
                         .get_configuration(Some(configuration_key))
                         .expect("NullPointerException: configuration");
-                    let id = self.configuration_cache.borrow_mut().get_id(&configuration);
+                    let id = self
+                        .configuration_cache
+                        .lock()
+                        .unwrap()
+                        .get_id(&configuration);
                     builder.configuration_id = id;
                 }
             }
@@ -477,7 +488,8 @@ impl OutputFormatterCallback<CqueryNode> for ProtoOutputFormatterCallback<'_> {
                 // stream, we aggregate the results in a CqueryResult.Builder before writing in
                 // close.
                 self.cquery_result_builder
-                    .borrow_mut()
+                    .lock()
+                    .unwrap()
                     .results
                     .push(builder);
             }
@@ -510,18 +522,24 @@ impl OutputFormatterCallback<CqueryNode> for ProtoOutputFormatterCallback<'_> {
                 // Only at the end, we write the entire CqueryResult / QueryResult is written all
                 // together.
                 if options.proto_include_configurations {
-                    let configurations = self.configuration_cache.borrow().get_configurations();
+                    let configurations = self
+                        .configuration_cache
+                        .lock()
+                        .unwrap()
+                        .get_configurations();
                     self.cquery_result_builder
-                        .borrow_mut()
+                        .lock()
+                        .unwrap()
                         .configurations
                         .extend(configurations);
                 }
                 if options.proto_include_configurations {
-                    let result = self.cquery_result_builder.borrow().clone();
+                    let result = self.cquery_result_builder.lock().unwrap().clone();
                     self.write_data(&result)?;
                 } else {
-                    let result =
-                        Self::query_result_from_cquery_result(&self.cquery_result_builder.borrow());
+                    let result = Self::query_result_from_cquery_result(
+                        &self.cquery_result_builder.lock().unwrap(),
+                    );
                     self.write_data(&result)?;
                 }
             }
@@ -530,7 +548,12 @@ impl OutputFormatterCallback<CqueryNode> for ProtoOutputFormatterCallback<'_> {
                     // The wrapped CqueryResult + ConfiguredTarget are already written in
                     // processOutput, so we just need to write the Configuration(s) each wrapped
                     // in a CqueryResult.
-                    for configuration in self.configuration_cache.borrow().get_configurations() {
+                    let configurations = self
+                        .configuration_cache
+                        .lock()
+                        .unwrap()
+                        .get_configurations();
+                    for configuration in configurations {
                         self.write_data(&analysis::CqueryResult {
                             results: Vec::new(),
                             configurations: vec![configuration],

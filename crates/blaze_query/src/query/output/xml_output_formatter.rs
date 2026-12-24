@@ -2,7 +2,7 @@
 //! `Transformer` (Xalan) serialization the formatter's output depends on.
 
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use blaze_cmdline::Label;
 use blaze_events::EventHandler;
@@ -105,7 +105,7 @@ impl StreamedFormatter for XmlOutputFormatter {
             out,
             state,
             label_printer: label_printer.clone(),
-            query_elem: RefCell::new(None),
+            query_elem: Mutex::new(None),
             io_exception: IoExceptionSlot::new(),
         })
     }
@@ -116,7 +116,14 @@ struct XmlCallback {
     state: XmlState,
     label_printer: LabelPrinter,
     /// `doc` and `queryElem` (the document has the single root element).
-    query_elem: RefCell<Option<Element>>,
+    ///
+    /// PORT: Java's `doc` and `queryElem` (XmlOutputFormatter.java:98-99) are plain fields; Java
+    /// calls this callback under the synchronized wrapper made in `createStreamCallback`
+    /// (XmlOutputFormatter.java:76). The lock is there because the callback is `Sync` in Rust. It
+    /// is not held while a target element is built. `close` keeps it while the document is
+    /// written out, as Java does: its transform (XmlOutputFormatter.java:129) runs inside the
+    /// wrapper's monitor.
+    query_elem: Mutex<Option<Element>>,
     io_exception: IoExceptionSlot,
 }
 
@@ -132,7 +139,7 @@ impl OutputFormatterCallback<Target> for XmlCallback {
         // doc.setXmlVersion("1.1") is written by the serializer below.
         let mut query_elem = Element::new("query");
         query_elem.set_attribute("version", "2");
-        *self.query_elem.borrow_mut() = Some(query_elem);
+        *self.query_elem.lock().unwrap() = Some(query_elem);
         Ok(())
     }
 
@@ -141,7 +148,8 @@ impl OutputFormatterCallback<Target> for XmlCallback {
         for target in partial_result {
             let elem = self.create_target_element(target)?;
             self.query_elem
-                .borrow_mut()
+                .lock()
+                .unwrap()
                 .as_mut()
                 .expect("start() was not called")
                 .append_child(elem);
@@ -152,7 +160,7 @@ impl OutputFormatterCallback<Target> for XmlCallback {
     // Java: com/google/devtools/build/lib/query2/query/output/XmlOutputFormatter.java:124 XmlOutputFormatter.createPostFactoStreamCallback.close
     fn close(&self, fail_fast: bool) -> Result<(), OutputFormatterError> {
         if !fail_fast {
-            let doc = self.query_elem.borrow();
+            let doc = self.query_elem.lock().unwrap();
             transform(doc.as_ref().expect("start() was not called"), &self.out);
         }
         Ok(())

@@ -833,6 +833,42 @@ impl InMemoryGraphHandle {
             shard.remove(key);
         }
     }
+
+    /// The value of `key`'s node that a diff against the file system compares with: what
+    /// FileSystemValueCheckerInferringAncestors.java:320-321 reads with `getIfPresent(key)` and
+    /// then the entry's `toValue()`, that is the value of a done node or the value of a dirty
+    /// node's last build (AbstractInMemoryNodeEntry.java:137-156). `None` if the graph has no
+    /// node for `key`, the graph was dropped, or the entry has no such value (never built, or an
+    /// error without a value).
+    ///
+    /// Lock order: the shard lock to find the node, released before the node's lock is taken.
+    pub fn get_value_for_diff(&self, key: &SkyKey) -> Option<SkyValue> {
+        let shards = self.shards.upgrade()?;
+        let node = node_if_present(&shards, &self.hasher, key)?;
+        let value = node.lock().entry.to_value();
+        value
+    }
+
+    /// The value of `key`'s node if the node is done: what
+    /// FileSystemValueCheckerInferringAncestors.java:402-404 and :459-464 read with
+    /// `getIfPresent(key)` and then `isDone() ? getValue() : null`. `None` if the graph has no
+    /// node for `key`, the graph was dropped, the node is not done, or it is done with an error
+    /// and no value.
+    ///
+    /// The entry is read under two holds of the node's lock, as Java makes two calls: a node made
+    /// not done between them fails `get_value`'s check, as Java's `getValue` throws
+    /// (AbstractInMemoryNodeEntry.java:124-127). Lock order as in
+    /// [`Self::get_value_for_diff`].
+    pub fn get_done_value(&self, key: &SkyKey) -> Option<SkyValue> {
+        let shards = self.shards.upgrade()?;
+        let node = node_if_present(&shards, &self.hasher, key)?;
+        let done = node.lock().entry.is_done();
+        if !done {
+            return None;
+        }
+        let value = node.lock().entry.get_value();
+        value
+    }
 }
 
 /// The index of `key`'s shard under the graph's `hasher`.
@@ -841,6 +877,17 @@ impl InMemoryGraphHandle {
 #[inline]
 fn shard_index(hasher: &FastBuildHasher, key: &SkyKey) -> usize {
     (hasher.hash_one(key) as usize) & (SHARDS - 1)
+}
+
+/// The node of `key` in the node map `shards`, if any: the graph's one lookup of a node, shared
+/// by [`InMemoryGraphImpl::get_if_present`] and the reads of [`InMemoryGraphHandle`]. The shard
+/// lock is released before the node is returned.
+fn node_if_present(
+    shards: &[Mutex<FastHashMap<SkyKey, Arc<Node>>>],
+    hasher: &FastBuildHasher,
+    key: &SkyKey,
+) -> Option<Arc<Node>> {
+    shards[shard_index(hasher, key)].lock().get(key).cloned()
 }
 
 /// An in-memory graph implementation. All operations are thread-safe with ConcurrentMap
@@ -902,7 +949,7 @@ impl InMemoryGraphImpl {
     // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:150 InMemoryGraphImpl.get
     // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:299 InMemoryGraphImpl.getIfPresent
     pub(crate) fn get_if_present(&self, key: &SkyKey) -> Option<Arc<Node>> {
-        self.shard(key).lock().get(key).cloned()
+        node_if_present(&self.shards, &self.hasher, key)
     }
 
     /// Returns the graph's canonical `SkyKey` along with the node, so direct/reverse dep edges

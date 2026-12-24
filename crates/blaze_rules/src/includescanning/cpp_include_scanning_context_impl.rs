@@ -245,10 +245,18 @@ impl CppIncludeScanningContextImpl {
                 return Ok(None);
             };
             for child in tree_artifact_value.get_children() {
+                // Java has no cast here: `getChildren()` is typed `TreeFileArtifact`. Every Blaze
+                // tree value with children comes from `TreeArtifactValue::build`, whose production
+                // callers all pass `artifact_input` of a blaze_actions artifact: action_adapters.rs
+                // `build_tree_artifact_value` and `construct_proxy_tree_metadata`,
+                // artifact_function.rs `create_tree_artifact_value_from_action_key`,
+                // action_execution_value.rs `transform_shared_tree` and skyframe_action_executor.rs
+                // `construct_tree_artifact_value_from_filesystem`. `TreeArtifactValue::new_builder`
+                // has no production caller.
                 expanded.push(
                     blaze_exec::actions::action_adapters::as_blaze_artifact(&child)
                         .unwrap_or_else(|| {
-                            panic!("ClassCastException: {child:?} is not a TreeFileArtifact")
+                            unreachable!("a tree child is not an Artifact: {child:?}")
                         })
                         .clone(),
                 );

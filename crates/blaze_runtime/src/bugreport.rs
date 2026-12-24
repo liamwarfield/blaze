@@ -151,12 +151,15 @@ static PANICS: Mutex<Vec<Arc<PanicRecord>>> = Mutex::new(Vec::new());
 /// recorded too; only the last ones are kept.
 const MAX_RECORDED_PANICS: usize = 64;
 
-/// The text of a panic payload (`panic!` with a message gives a `&str` or a `String`).
+/// The text of a panic payload (`panic!` with a message gives a `&str` or a `String`; the
+/// typed payload [`crate::project_options::StopRequestCheckStateCrash`] gives its message).
 pub fn payload_message(payload: &(dyn Any + Send)) -> String {
     if let Some(s) = payload.downcast_ref::<&'static str>() {
         (*s).to_owned()
     } else if let Some(s) = payload.downcast_ref::<String>() {
         s.clone()
+    } else if payload.is::<crate::project_options::StopRequestCheckStateCrash>() {
+        crate::project_options::StopRequestCheckStateCrash::MESSAGE.to_owned()
     } else {
         "Box<dyn Any>".to_owned()
     }
@@ -200,14 +203,14 @@ pub fn install_panic_hook() {
 
 /// The recorded panic that `message` (the message of a caught payload) comes from: the newest
 /// record with that message, or whose message ends `message` as its cause (Skyframe wraps a
-/// function's panic as "<context>\nCaused by: <message>"); else the newest record.
+/// function's panic as "<context>\nCaused by: <message>"). `None` when no record matches: no
+/// other panic stands in for the crash's own.
 fn find_record(message: &str) -> Option<Arc<PanicRecord>> {
     let panics = PANICS.lock();
     panics
         .iter()
         .rev()
         .find(|r| r.message == message || message.ends_with(&format!("\nCaused by: {}", r.message)))
-        .or_else(|| panics.last())
         .cloned()
 }
 
@@ -274,7 +277,7 @@ impl Crash {
     /// PORT: the recorded panic (thread, location, message, backtrace) stands for the Java stack
     /// trace. When the caught message wraps the recorded one (`<context>\nCaused by:
     /// <message>`), the context comes first and the panic follows "Caused by: ", as Java prints
-    /// a cause.
+    /// a cause. With no matching record, the crash's own text is all there is to print.
     fn get_stack_trace_as_string(&self) -> String {
         let Some(record) = &self.record else {
             return self.message.clone();
@@ -604,6 +607,10 @@ impl BugReport {
         if ctx.halt_jvm {
             Self::halt(numeric_exit_code);
         }
+        // BugReport.java:342-346 (return unless halting; otherwise the SEVERE "Failed to crash in
+        // handleCrash" and IllegalStateException("Should have halted")) is not reachable: the halt
+        // before it never returns (Runtime.halt) or throws (the unit-test intercept). Here `halt`
+        // returns `!`, so the method ends after it.
     }
 
     /// `Runtime.getRuntime().halt(numericExitCode)`.
@@ -713,6 +720,9 @@ impl BugReport {
 // Java: com/google/devtools/build/lib/util/CrashFailureDetails.java:31 CrashFailureDetails
 pub struct CrashFailureDetails;
 
+// forThrowable's WARNING "Classifying non-OOM crash as OOM" (CrashFailureDetails.java:77) is in the
+// oomDetected() branch. At the pin only tests call setOomDetector, so the detector stays
+// `() -> false` (:53) and the branch is not reached.
 // PORT: skipped, no OOM crash or detector in Rust (see for_throwable): CrashFailureDetails.setOomDetector, CrashFailureDetails.oomDetected
 // PORT: skipped, it only looks for an OutOfMemoryError root cause, and a Rust allocation failure aborts (see for_throwable): CrashFailureDetails.getRootCauseToleratingCycles
 
@@ -1267,6 +1277,38 @@ mod tests {
         });
         BugReport::set_runtime(runtime.clone());
         runtime
+    }
+
+    /// The text of a panic that was caught and dropped before a crash. A crash's trace must not
+    /// name it.
+    const LEFTOVER: &str = "leftover panic, caught and dropped";
+
+    /// A crash prints its own throwable's stack trace and that throwable's own causes
+    /// (BugReport.java:259 and :296, `crash.getThrowable()` and
+    /// `Throwables.getStackTraceAsString(throwable)`), never an earlier exception that some code
+    /// of the same thread caught and dropped. Not oracle-checked: the expectation rests on those
+    /// Java lines alone.
+    #[test]
+    fn a_crash_does_not_print_a_panic_its_thread_caught_before() {
+        let _serial = SERIAL.lock();
+        install_panic_hook();
+        drop(std::panic::catch_unwind(|| panic!("{LEFTOVER}")));
+        let crash = Crash::from_message("IllegalStateException: unrelated".to_owned());
+        let trace = crash.get_stack_trace_as_string();
+        assert!(!trace.contains(LEFTOVER), "{trace}");
+    }
+
+    /// As [`a_crash_does_not_print_a_panic_its_thread_caught_before`], with the earlier panic on
+    /// another thread, which ended before the crash. Not oracle-checked either.
+    #[test]
+    fn a_crash_does_not_print_a_panic_of_another_thread() {
+        let _serial = SERIAL.lock();
+        install_panic_hook();
+        let other = std::thread::spawn(|| panic!("{LEFTOVER}"));
+        drop(other.join());
+        let crash = Crash::from_message("IllegalStateException: unrelated".to_owned());
+        let trace = crash.get_stack_trace_as_string();
+        assert!(!trace.contains(LEFTOVER), "{trace}");
     }
 
     /// `CrashType.CRASH.createThrowable()`: `new IllegalStateException("Crashed")`, as a panic.

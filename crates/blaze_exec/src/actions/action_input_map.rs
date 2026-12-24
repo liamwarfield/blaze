@@ -6,6 +6,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use blaze_util::check_argument;
+use blaze_util::java_class::class_cast_exception_message;
 use blaze_vfs::PathFragment;
 
 use crate::actions::{
@@ -207,11 +208,13 @@ impl ActionInputMap {
             return match value {
                 ActionInputMapValue::Tree(tree_value) => Some(tree_metadata(tree_value, input)),
                 ActionInputMapValue::File(value) => Some(value),
-                ActionInputMapValue::Runfiles(_) => {
-                    panic!(
-                        "ClassCastException: RunfilesArtifactValue cannot be cast to FileArtifactValue: {input}"
+                ActionInputMapValue::Runfiles(_) => panic!(
+                    "ClassCastException: {}",
+                    class_cast_exception_message(
+                        RUNFILES_ARTIFACT_VALUE_CLASS,
+                        FILE_ARTIFACT_VALUE_CLASS
                     )
-                }
+                ),
             };
         }
         if artifact.is_some() {
@@ -234,11 +237,13 @@ impl ActionInputMap {
             return match value {
                 ActionInputMapValue::Tree(tree_value) => Some(tree_metadata(tree_value, exec_path)),
                 ActionInputMapValue::File(value) => Some(value),
-                ActionInputMapValue::Runfiles(_) => {
-                    panic!(
-                        "ClassCastException: RunfilesArtifactValue cannot be cast to FileArtifactValue: {exec_path}"
+                ActionInputMapValue::Runfiles(_) => panic!(
+                    "ClassCastException: {}",
+                    class_cast_exception_message(
+                        RUNFILES_ARTIFACT_VALUE_CLASS,
+                        FILE_ARTIFACT_VALUE_CLASS
                     )
-                }
+                ),
             };
         }
 
@@ -274,9 +279,10 @@ impl ActionInputMap {
         match self.map.get(input.get_exec_path()) {
             None => None,
             Some((_, ActionInputMapValue::Runfiles(value))) => Some(value),
-            Some(_) => {
-                panic!("ClassCastException: the value of {input} is not a RunfilesArtifactValue")
-            }
+            Some((_, value)) => panic!(
+                "ClassCastException: {}",
+                class_cast_exception_message(java_class_of(value), RUNFILES_ARTIFACT_VALUE_CLASS)
+            ),
         }
     }
 }
@@ -339,6 +345,92 @@ fn tree_metadata<'a>(
     tree_value.metadata.as_ref().unwrap_or_else(|| {
         panic!("NullPointerException: TreeArtifactValue.getMetadata() of {what}")
     })
+}
+
+/// The binary name of `FileArtifactValue` (FileArtifactValue.java:84), the class
+/// `getInputMetadataChecked` and `getMetadata` cast a value to that is not a tree value
+/// (ActionInputMap.java:233, :298). The message of a failed cast is the JVM's, from
+/// [`class_cast_exception_message`]; its form for two application classes is recorded in
+/// ~/.cache/blaze/work/sweep-2/probe-class-cast/class-cast-output.txt (sha256 5af59f0f, lines 2-3).
+const FILE_ARTIFACT_VALUE_CLASS: &str = "com.google.devtools.build.lib.actions.FileArtifactValue";
+
+/// The binary name of `RunfilesArtifactValue` (RunfilesArtifactValue.java:37, a final class): the
+/// class of every runfiles value of the map, and the class `getRunfilesMetadata` casts to
+/// (ActionInputMap.java:270).
+const RUNFILES_ARTIFACT_VALUE_CLASS: &str =
+    "com.google.devtools.build.lib.actions.RunfilesArtifactValue";
+
+/// The binary name of the Java class of `value` (`values[index].getClass().getName()`), for the
+/// message of the cast at ActionInputMap.java:270. Each name is read from Bazel's source; a
+/// nested class's binary name is its outer class's, `$`, and its own name:
+///
+/// - `RegularFile`: `FileArtifactValue$RegularFileArtifactValue` (FileArtifactValue.java:580)
+/// - `Directory`: `FileArtifactValue$DirectoryArtifactValue` (:462)
+/// - `HashedDirectory`: `FileArtifactValue$HashedDirectoryArtifactValue` (:523)
+/// - `UnresolvedSymlink`: `FileArtifactValue$UnresolvedSymlinkArtifactValue` (:1145)
+/// - `RemoteFile`: `FileArtifactValue$RemoteFileArtifactValue` (:744), or
+///   `FileArtifactValue$RemoteFileArtifactValueWithMaterializationData` (:828) when it carries
+///   the materialization data (`contents_proxy`)
+/// - `ResolvedSymlink`: `FileArtifactValue$ResolvedSymlinkArtifactValue` (:943)
+/// - `RunfilesProxy`: `FileArtifactValue$RunfilesProxyArtifactValue` (:688)
+/// - `ConstantMetadata`: `FileArtifactValue$ConstantMetadataValue` (:1431)
+/// - `Proxy`: `FileArtifactValue$ProxyFileArtifactValue` (:1301)
+/// - `RunfilesTreeMarker`, `MissingFileMarker`: `FileArtifactValue$SingletonMarkerValue` (:1390;
+///   the two constants at :313 and :317)
+/// - `TreeArtifactComposite`: `TreeArtifactValue$TreeArtifactCompositeFileArtifactValue`
+///   (TreeArtifactValue.java:224, package `skyframe`)
+/// - a tree value: `TreeArtifactValue` (TreeArtifactValue.java:75, package `skyframe`)
+/// - a runfiles value: `RunfilesArtifactValue` (never cast here: it is the target class)
+///
+/// PORT: in two places one Rust form stands for two Java classes; the name above is the form's
+/// usual class. `HashedDirectory` is also a local tree's aggregate metadata without a resolved path
+/// (Java's `TreeArtifactCompositeFileArtifactValue`; see the variant's PORT note). The
+/// `MISSING_TREE_ARTIFACT` marker is an instance of an anonymous subclass of `TreeArtifactValue`
+/// (TreeArtifactValue.java:432, `createMarker`), whose binary name the source does not give; this
+/// crate cannot tell the marker apart, so it is named `TreeArtifactValue`.
+fn java_class_of(value: &ActionInputMapValue) -> &'static str {
+    match value {
+        ActionInputMapValue::File(value) => match value {
+            FileArtifactValue::RegularFile { .. } => {
+                "com.google.devtools.build.lib.actions.FileArtifactValue$RegularFileArtifactValue"
+            }
+            FileArtifactValue::Directory { .. } => {
+                "com.google.devtools.build.lib.actions.FileArtifactValue$DirectoryArtifactValue"
+            }
+            FileArtifactValue::HashedDirectory { .. } => {
+                "com.google.devtools.build.lib.actions.FileArtifactValue$HashedDirectoryArtifactValue"
+            }
+            FileArtifactValue::UnresolvedSymlink { .. } => {
+                "com.google.devtools.build.lib.actions.FileArtifactValue$UnresolvedSymlinkArtifactValue"
+            }
+            FileArtifactValue::RemoteFile { contents_proxy, .. } if contents_proxy.0.is_some() => {
+                "com.google.devtools.build.lib.actions.FileArtifactValue$RemoteFileArtifactValueWithMaterializationData"
+            }
+            FileArtifactValue::RemoteFile { .. } => {
+                "com.google.devtools.build.lib.actions.FileArtifactValue$RemoteFileArtifactValue"
+            }
+            FileArtifactValue::ResolvedSymlink { .. } => {
+                "com.google.devtools.build.lib.actions.FileArtifactValue$ResolvedSymlinkArtifactValue"
+            }
+            FileArtifactValue::RunfilesProxy { .. } => {
+                "com.google.devtools.build.lib.actions.FileArtifactValue$RunfilesProxyArtifactValue"
+            }
+            FileArtifactValue::ConstantMetadata => {
+                "com.google.devtools.build.lib.actions.FileArtifactValue$ConstantMetadataValue"
+            }
+            FileArtifactValue::Proxy { .. } => {
+                "com.google.devtools.build.lib.actions.FileArtifactValue$ProxyFileArtifactValue"
+            }
+            FileArtifactValue::RunfilesTreeMarker | FileArtifactValue::MissingFileMarker => {
+                "com.google.devtools.build.lib.actions.FileArtifactValue$SingletonMarkerValue"
+            }
+            FileArtifactValue::TreeArtifactComposite { .. } => {
+                "com.google.devtools.build.lib.skyframe.TreeArtifactValue$TreeArtifactCompositeFileArtifactValue"
+            }
+        },
+        ActionInputMapValue::Tree(_) => "com.google.devtools.build.lib.skyframe.TreeArtifactValue",
+        ActionInputMapValue::Runfiles(_) => RUNFILES_ARTIFACT_VALUE_CLASS,
+    }
 }
 
 // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:492 ActionInputMap.isTreeArtifact

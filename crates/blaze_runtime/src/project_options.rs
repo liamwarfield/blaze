@@ -110,11 +110,24 @@ impl BuildProjectOptionsApplier {
 /// probe with `--compilation_mode=bogus` in a PROJECT.scl buildable unit, 2026-11-25).
 ///
 /// PORT: Blaze crashes here, where the exception is thrown; nothing Java does between the throw
-/// and the `checkState` is visible.
+/// and the `checkState` is visible. The payload [`StopRequestCheckStateCrash`] keeps the build
+/// command's crash form of `stopRequest` from running.
 // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:1002 BuildTool.processRequest
 // Java: com/google/devtools/build/lib/buildtool/BuildResult.java:125 BuildResult.setUnhandledThrowable
 fn options_parsing_crash(_e: &blaze_options::OptionsParsingException) -> ! {
-    panic!("IllegalStateException")
+    std::panic::panic_any(StopRequestCheckStateCrash)
+}
+
+/// The panic payload of [`options_parsing_crash`]: the message-less `IllegalStateException` that
+/// `BuildResult.setUnhandledThrowable`'s `checkState` throws at the start of
+/// `BuildTool.stopRequest`. Its type tells the build command's crash form of `stopRequest`
+/// (commands/build.rs `stop_request_after_crash`) that `stopRequest` already ended; its text is
+/// [`Self::MESSAGE`] (bugreport.rs `payload_message`).
+pub struct StopRequestCheckStateCrash;
+
+impl StopRequestCheckStateCrash {
+    /// The crash's text: the class of a message-less exception.
+    pub const MESSAGE: &'static str = "IllegalStateException";
 }
 
 impl ProjectOptionsApplier for BuildProjectOptionsApplier {

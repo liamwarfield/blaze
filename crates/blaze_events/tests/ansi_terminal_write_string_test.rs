@@ -4,8 +4,9 @@
 //! with `terminal.writeString`.
 //!
 //! Expected bytes: a run on the oracle's embedded JDK 25.0.2 with `-Dfile.encoding=ISO-8859-1`
-//! (the patch owner's X5 probe record, `~/.cache/blaze/work/debugger-fix/x5/latin1-probe.txt`
-//! sha256 78619f6c…, `getBytes()` of each string). Its rows for a lone high and a lone low
+//! (the X5 probe record, `~/.cache/blaze/work/debugger-fix/x5/latin1-probe.txt` sha256
+//! 78619f6c4e15e8782644e4d6449edd21d55064bc757e0611bb273265328f032c, `getBytes()` of each
+//! string). Its rows for a lone high and a lone low
 //! surrogate are not here: a Rust string cannot hold one.
 
 use std::sync::Arc;

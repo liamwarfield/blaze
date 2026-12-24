@@ -37,7 +37,7 @@ impl SetExpression {
     }
 
     // Java: com/google/devtools/build/lib/query2/engine/SetExpression.java:50 SetExpression.eval
-    pub fn eval<T: Clone + 'static>(
+    pub fn eval<T: Clone + Send + Sync + 'static>(
         &self,
         env: &dyn QueryEnvironment<T>,
         context: &QueryExpressionContext<T>,

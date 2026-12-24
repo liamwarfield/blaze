@@ -139,7 +139,7 @@ impl WorkerLifecycleManager {
                     "received interrupt in worker life cycle manager",
                     &format!(
                         "java.lang.InterruptedException: {}",
-                        crate::dynamic::branch::SLEEP_INTERRUPTED_MESSAGE
+                        blaze_util::thread_interrupt::SLEEP_INTERRUPTED_MESSAGE
                     ),
                 );
                 break;

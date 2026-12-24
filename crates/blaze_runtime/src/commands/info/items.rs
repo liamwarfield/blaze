@@ -1089,9 +1089,13 @@ impl InfoItem for BuildLanguageInfoItem {
     ) -> Result<Vec<u8>, AbruptExitException> {
         // checkNotNull(env): by type.
         // PORT: Java reads the workspace's SkyframeExecutor, synced by
-        // ensureSyncPackageLoading; Blaze creates the command's executor here.
-        let executor = crate::commands::query::create_skyframe_executor(env, None)
-            .map_err(|r| AbruptExitException::new(r.get_detailed_exit_code().clone()))?;
+        // ensureSyncPackageLoading in exec, whose catch is INFO_SYNC_CATCH; Blaze creates the
+        // command's executor here.
+        let executor = crate::commands::query::create_skyframe_executor_for_own_sync(
+            env,
+            &crate::commands::query::INFO_SYNC_CATCH,
+        )
+        .map_err(|r| AbruptExitException::new(r.get_detailed_exit_code().clone()))?;
         let _after_command = crate::commands::query::AfterCommand::new(env, &executor);
         let builtins = Self::load_starlark_builtins(env, &executor)?;
         Ok(crate::info_item::print_bytes(

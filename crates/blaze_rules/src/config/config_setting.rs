@@ -785,10 +785,19 @@ impl UserDefinedFlagMatch {
                         if provider.allows_multiple() {
                             vec![converted_specified_value.clone()]
                         } else {
+                            // Java's `(Iterable<?>)` (ConfigSetting.java:726) cannot fail: the
+                            // configuration value is a List or Set only for a list- or set-typed
+                            // setting (an allow-multiple one is the branch above). Option parsing
+                            // and the default use the type's converter, and a transition's value
+                            // must convert to the type (blaze_analysis starlark_transition.rs
+                            // `convert_starlark_option`). The converters of those types,
+                            // blaze_build_config core_option_converters.rs
+                            // `CommaSeparatedOptionList`, `StringSet` and `LabelList`, give a
+                            // `StarlarkOptionValue::List`.
                             match &converted_specified_value {
                                 StarlarkOptionValue::List(l) => l.items().to_vec(),
-                                other => panic!(
-                                    "ClassCastException: {} cannot be cast to Iterable",
+                                other => unreachable!(
+                                    "a list setting's value is not a list: {}",
                                     other.java_to_string()
                                 ),
                             }

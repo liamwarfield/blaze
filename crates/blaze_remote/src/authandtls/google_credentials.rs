@@ -20,7 +20,8 @@ use std::time::Duration;
 
 use blaze_repo_fetch::authandtls::Headers;
 use blaze_repo_fetch::downloader::socket_transport::{
-    BodyStream, ResponseHead, body_framing, read_response_head,
+    BodyStream, ResponseHead, body_framing, flush_retrying_interrupted_system_calls,
+    read_response_head,
 };
 use blaze_repo_fetch::downloader::streams::InputStream;
 use blaze_repo_fetch::errors::{IoException, IoExceptionKind};
@@ -4569,7 +4570,9 @@ fn send_http_request(
     if let Some(body) = body {
         conn.write_all(body)?;
     }
-    conn.flush()?;
+    // The socket has a send timeout (`http_connect`); this call site retries a flush that fails
+    // with an interrupted system call.
+    flush_retrying_interrupted_system_calls(&mut conn)?;
     let mut reader = BufReader::new(conn);
     let head = read_response_head(&mut reader).map_err(from_repo_fetch)?;
     let framing = body_framing(&head);

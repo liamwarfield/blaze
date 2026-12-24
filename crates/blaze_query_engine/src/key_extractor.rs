@@ -12,7 +12,7 @@ pub trait KeyExtractor<T, K>: Send + Sync {
     fn extract_key(&self, element: &T) -> K;
 }
 
-impl<T, K, F> KeyExtractor<T, K> for F
+impl<T: Send + Sync, K, F> KeyExtractor<T, K> for F
 where
     F: Fn(&T) -> K + Send + Sync,
 {
@@ -28,9 +28,9 @@ pub fn compose<T1, T2, K>(
     outer: Arc<dyn KeyExtractor<T2, K>>,
 ) -> Arc<dyn KeyExtractor<T1, K>>
 where
-    T1: 'static,
-    T2: 'static,
-    K: 'static,
+    T1: Send + Sync + 'static,
+    T2: Send + Sync + 'static,
+    K: Send + Sync + 'static,
 {
     Arc::new(move |t1: &T1| outer.extract_key(&inner.extract_key(t1)))
 }

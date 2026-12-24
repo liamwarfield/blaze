@@ -58,20 +58,15 @@ pub trait JavaHashCode {
     }
 }
 
-/// Java `String.hashCode()`: the polynomial over the UTF-16 code units. Labels, package names
-/// and repository names are internal strings (`lib/util/StringEncoding.java`), one char (one
-/// unit) per byte.
-pub fn java_internal_string_hash_code(s: &str) -> i32 {
-    let mut h: i32 = 0;
-    for unit in s.encode_utf16() {
-        h = h.wrapping_mul(31).wrapping_add(unit as i32);
-    }
-    h
-}
+/// The one port of Java `String.hashCode()` is `blaze_util::hash_codes::string_hash_code`. This
+/// name is an alias of it, kept until the callers in other crates have moved to that name.
+pub use blaze_util::hash_codes::string_hash_code as java_internal_string_hash_code;
+
+use blaze_util::hash_codes::string_hash_code;
 
 impl JavaHashCode for String {
     fn java_hash_code(&self) -> i32 {
-        java_internal_string_hash_code(self)
+        string_hash_code(self)
     }
 
     // Java: java/lang/String.java String.compareTo
@@ -86,7 +81,7 @@ impl JavaHashCode for String {
 
 impl JavaHashCode for str {
     fn java_hash_code(&self) -> i32 {
-        java_internal_string_hash_code(self)
+        string_hash_code(self)
     }
 
     // Java: java/lang/String.java String.compareTo
@@ -115,36 +110,17 @@ impl JavaHashCode for i32 {
     }
 }
 
-/// `HashCodes.MULTIPLIER`.
-const MULTIPLIER: i32 = 31;
-
-/// Java `HashCodes.hashObjects(o1, o2)`.
-// Java: com/google/devtools/build/lib/util/HashCodes.java:46 HashCodes.hashObjects
-fn hash_objects2(h1: i32, h2: i32) -> i32 {
-    h2.wrapping_add(MULTIPLIER.wrapping_mul(h1.wrapping_add(MULTIPLIER)))
-}
-
-/// Java `HashCodes.hashObjects(o1, o2, o3)`.
-// Java: com/google/devtools/build/lib/util/HashCodes.java:52 HashCodes.hashObjects
-fn hash_objects3(h1: i32, h2: i32, h3: i32) -> i32 {
-    h3.wrapping_add(
-        MULTIPLIER
-            .wrapping_mul(h2.wrapping_add(MULTIPLIER.wrapping_mul(h1.wrapping_add(MULTIPLIER)))),
-    )
-}
-
 impl JavaHashCode for blaze_cmdline::RepositoryName {
     /// `HashCodes.hashObjects(name, contextRepoIfNotVisible, didYouMeanSuffix)`.
     // Java: com/google/devtools/build/lib/cmdline/RepositoryName.java:167 RepositoryName.<init>
     fn java_hash_code(&self) -> i32 {
         // HashCodes.hashObjects of null is 0.
-        hash_objects3(
-            java_internal_string_hash_code(self.get_name()),
+        blaze_util::hash_codes::hash_objects(&[
+            string_hash_code(self.get_name()),
             self.get_context_repo_if_not_visible()
                 .map_or(0, |context_repo| context_repo.java_hash_code()),
-            self.get_did_you_mean_suffix()
-                .map_or(0, java_internal_string_hash_code),
-        )
+            self.get_did_you_mean_suffix().map_or(0, string_hash_code),
+        ])
     }
 }
 
@@ -153,10 +129,10 @@ impl JavaHashCode for blaze_cmdline::PackageIdentifier {
     /// `normalizedPath.hashCode()`.
     // Java: com/google/devtools/build/lib/cmdline/PackageIdentifier.java:142 PackageIdentifier.<init>
     fn java_hash_code(&self) -> i32 {
-        hash_objects2(
+        blaze_util::hash_codes::hash_objects(&[
             self.get_repository().java_hash_code(),
-            java_internal_string_hash_code(self.get_package_fragment().get_path_string()),
-        )
+            string_hash_code(self.get_package_fragment().get_path_string()),
+        ])
     }
     /// `PackageIdentifier implements Comparable<PackageIdentifier>` (blaze_cmdline's `Ord` is its
     /// `compareTo`).
@@ -174,7 +150,7 @@ impl JavaHashCode for blaze_cmdline::Label {
     /// `31 * (31 + name.hashCode()) + packageIdentifier.hashCode()`.
     // Java: com/google/devtools/build/lib/cmdline/Label.java:642 Label.hashCode
     fn java_hash_code(&self) -> i32 {
-        let result = 31i32.wrapping_add(java_internal_string_hash_code(self.get_name()));
+        let result = 31i32.wrapping_add(string_hash_code(self.get_name()));
         31i32
             .wrapping_mul(result)
             .wrapping_add(self.get_package_identifier().java_hash_code())
@@ -833,25 +809,19 @@ mod tests {
 
     #[test]
     fn string_hash_code_matches_java() {
-        assert_eq!(java_internal_string_hash_code(""), 0);
-        assert_eq!(java_internal_string_hash_code("abc"), 96354);
-        assert_eq!(
-            java_internal_string_hash_code("polygenelubricants"),
-            i32::MIN
-        );
+        assert_eq!(string_hash_code(""), 0);
+        assert_eq!(string_hash_code("abc"), 96354);
+        assert_eq!(string_hash_code("polygenelubricants"), i32::MIN);
     }
 
     // Oracle (docs/research/07-byte-strings.md 2.3): Starlark `hash("é")` = 6214 and
     // `hash("🐷")` = 7307286, `String.hashCode` over the Latin-1 chars of the internal string.
     #[test]
     fn string_hash_code_of_internal_strings_matches_java() {
-        assert_eq!(java_internal_string_hash_code("\u{c3}\u{a9}"), 6214);
-        assert_eq!(
-            java_internal_string_hash_code("\u{f0}\u{9f}\u{90}\u{b7}"),
-            7307286
-        );
+        assert_eq!(string_hash_code("\u{c3}\u{a9}"), 6214);
+        assert_eq!(string_hash_code("\u{f0}\u{9f}\u{90}\u{b7}"), 7307286);
         // "\377" is the one char U+00FF.
-        assert_eq!(java_internal_string_hash_code("\u{ff}"), 255);
+        assert_eq!(string_hash_code("\u{ff}"), 255);
     }
 
     #[test]

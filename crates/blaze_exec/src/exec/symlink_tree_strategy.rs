@@ -195,7 +195,12 @@ impl SymlinkTreeStrategy {
                         .collect(),
                 )?;
             } else {
-                helper.create_runfiles_symlinks(&Self::get_runfiles_map(action))?;
+                helper.create_runfiles_symlinks(
+                    &Self::get_runfiles_map(action)
+                        .into_iter()
+                        .map(|(k, v)| (k, v.as_ref().map(artifact_input)))
+                        .collect(),
+                )?;
             }
             helper.link_manifest()?;
         }

@@ -51,7 +51,9 @@ impl GenQueryPackageProvider {
 
     /// `Predicates.in(labelToTarget.keySet())`.
     // Java: com/google/devtools/build/lib/rules/genquery/GenQueryPackageProvider.java:44 GenQueryPackageProvider.getValidTargetPredicate
-    pub fn get_valid_target_predicate(self: &Arc<Self>) -> Box<dyn Fn(&Label) -> bool> {
+    pub fn get_valid_target_predicate(
+        self: &Arc<Self>,
+    ) -> Box<dyn Fn(&Label) -> bool + Send + Sync> {
         let this = self.clone();
         Box::new(move |label: &Label| this.label_to_target.contains_key(label))
     }

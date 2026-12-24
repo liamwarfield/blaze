@@ -204,7 +204,7 @@ pub const ROWS: &[Row] = &[
         variant: Variant::Any,
         class: "com.google.devtools.build.lib.rules.test.StarlarkTestingModule",
     },
-    // The config thread's rows (its 1b step; oracle records named on each row).
+    // Rows for Starlark transition values; each row names its oracle record.
     // Oracle: ~/.cache/blaze/work/config-cluster/cce-oracle.err.
     // A Starlark string is a java.lang.String.
     Row {
@@ -394,8 +394,15 @@ pub fn binary_name(starlark_type: &str, variant: Variant) -> Option<&'static str
 /// The message of the JVM's `ClassCastException` for casting an object of class `from` to class
 /// `to`: the two classes' modules and loaders follow (`java.*` classes are in `java.base` of the
 /// bootstrap loader; Bazel's and Starlark's classes are in the unnamed module of the app loader).
-/// Oracle texts: ~/.cache/blaze/work/server-5/tagtypes-oracle-keys.txt, and the config thread's
-/// ws-oracle/mt records. The application-to-application form, also with a member class
+/// Oracle texts: `~/.cache/blaze/work/server-5/tagtypes-oracle-keys.txt` sha256
+/// feb5e5716fb49aa7f0b2d8e571a4b0d66af9caefb013eda2ee84f2ddd972f7ff (application to bootstrap,
+/// bootstrap to bootstrap);
+/// `~/.cache/blaze/work/config-cluster/mt2-bool.err` sha256
+/// 1d29e4b05a5a416b2ea949a99c345930818863bcc1f2a12df9820820ac36131c (bootstrap to application),
+/// `mt2-int.err` sha256 f063990c9598e15ffdefec504d880ee68be9bb8b3f35235a274955d98ae6af74
+/// (application to application) and `mt2-intkey.err` sha256
+/// 565febc32d22678bea654209bffb6cacd437fbd5f0ca4547eee57375cf32a7c5 (application to bootstrap),
+/// both in the same directory. The application-to-application form, also with a member class
 /// (`Outer$Inner`) as `from`, on the embedded JDK 25.0.2:
 /// `~/.cache/blaze/work/sweep-2/probe-class-cast/class-cast-output.txt` sha256
 /// 5af59f0fa70432b77ce49444eb2ea833f0e77fb1aeea0126aac758b7175e40c4.

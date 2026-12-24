@@ -20,6 +20,7 @@ use blaze_exec::actions::{
     ActionInputMap, ActionInputRef, BasicActionInput, FileArtifactValue, InputMetadataProvider,
     RunfilesArtifactValue, RunfilesTree, SymlinkEntry, TreeArtifactValue,
 };
+use blaze_util::java_class::class_cast_exception_message;
 use blaze_vfs::{DigestHashFunction, FileSystemExt, PathFragment, UnixFileSystem};
 
 /// The owner of the test's tree artifacts (`ConfiguredTargetKey` of `//foo:bar`).
@@ -758,4 +759,100 @@ fn blaze_only_get_metadata_of_a_tree_without_metadata_fails_as_get_input_metadat
     let tree = tree_artifact("tree");
     map.put_tree_artifact(artifact_input(&tree), tree_value_without_metadata());
     map.get_metadata(tree.get_exec_path());
+}
+
+/// The text of the panic `f` raises.
+fn panic_text(f: impl FnOnce()) -> String {
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .expect_err("the call did not panic");
+    match payload.downcast::<String>() {
+        Ok(text) => *text,
+        Err(payload) => (*payload.downcast::<&str>().expect("a text panic")).to_string(),
+    }
+}
+
+/// The JVM's message for a failed cast (`ClassCastException: ` and
+/// `class_cast_exception_message`, whose form for application classes is recorded in
+/// ~/.cache/blaze/work/sweep-2/probe-class-cast/class-cast-output.txt, sha256 5af59f0f, lines
+/// 2-3), with the binary names of the two classes read from Bazel's source.
+fn class_cast(from: &str, to: &str) -> String {
+    format!(
+        "ClassCastException: {}",
+        class_cast_exception_message(from, to)
+    )
+}
+
+const FILE_ARTIFACT_VALUE: &str = "com.google.devtools.build.lib.actions.FileArtifactValue";
+const RUNFILES_ARTIFACT_VALUE: &str = "com.google.devtools.build.lib.actions.RunfilesArtifactValue";
+
+/// `getInputMetadataChecked` of an input that is not a runfiles tree, at a runfiles tree's exec
+/// path, casts the `RunfilesArtifactValue` there to `FileArtifactValue` (ActionInputMap.java:233)
+/// and fails with the JVM's message.
+#[test]
+fn blaze_only_get_input_metadata_checked_of_a_runfiles_tree_path_fails_with_the_jvm_cast_message() {
+    let mut map = new_map();
+    let runfiles = runfiles_tree_artifact("r.runfiles");
+    map.put_runfiles_metadata(artifact_input(&runfiles), runfiles_value(&runfiles));
+    let input = from_path_fragment(runfiles.get_exec_path());
+    assert_eq!(
+        panic_text(|| {
+            map.get_input_metadata_checked(&input);
+        }),
+        class_cast(RUNFILES_ARTIFACT_VALUE, FILE_ARTIFACT_VALUE)
+    );
+}
+
+/// `getMetadata(execPath)` of a runfiles tree's exec path makes the same cast (:298).
+#[test]
+fn blaze_only_get_metadata_of_a_runfiles_tree_path_fails_with_the_jvm_cast_message() {
+    let mut map = new_map();
+    let runfiles = runfiles_tree_artifact("r.runfiles");
+    map.put_runfiles_metadata(artifact_input(&runfiles), runfiles_value(&runfiles));
+    assert_eq!(
+        panic_text(|| {
+            map.get_metadata(runfiles.get_exec_path());
+        }),
+        class_cast(RUNFILES_ARTIFACT_VALUE, FILE_ARTIFACT_VALUE)
+    );
+}
+
+/// `getRunfilesMetadata` of a runfiles tree whose exec path holds a file value casts that value
+/// to `RunfilesArtifactValue` (:270); its class is `RegularFileArtifactValue`, a member class of
+/// `FileArtifactValue` (FileArtifactValue.java:580).
+#[test]
+fn blaze_only_get_runfiles_metadata_of_a_file_value_fails_with_the_jvm_cast_message() {
+    let mut map = new_map();
+    let runfiles = runfiles_tree_artifact("r.runfiles");
+    map.put(
+        from_path_fragment(runfiles.get_exec_path()),
+        test_metadata(1),
+    );
+    assert_eq!(
+        panic_text(|| {
+            map.get_runfiles_metadata(&artifact_input(&runfiles));
+        }),
+        class_cast(
+            "com.google.devtools.build.lib.actions.FileArtifactValue$RegularFileArtifactValue",
+            RUNFILES_ARTIFACT_VALUE
+        )
+    );
+}
+
+/// The same cast of a tree value: its class is `TreeArtifactValue` (TreeArtifactValue.java:75).
+#[test]
+fn blaze_only_get_runfiles_metadata_of_a_tree_value_fails_with_the_jvm_cast_message() {
+    let mut map = new_map();
+    let runfiles = runfiles_tree_artifact("r.runfiles");
+    let tree = tree_artifact("r.runfiles");
+    assert_eq!(tree.get_exec_path(), runfiles.get_exec_path());
+    map.put_tree_artifact(artifact_input(&tree), tree_value(&[]));
+    assert_eq!(
+        panic_text(|| {
+            map.get_runfiles_metadata(&artifact_input(&runfiles));
+        }),
+        class_cast(
+            "com.google.devtools.build.lib.skyframe.TreeArtifactValue",
+            RUNFILES_ARTIFACT_VALUE
+        )
+    );
 }

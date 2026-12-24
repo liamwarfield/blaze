@@ -154,13 +154,23 @@ fn check_private_api_impl<'v>(
     // Java: (BazelModuleContext) module.getClientData(): the client data of the function's own
     // module (not a lookup by file name); a null one is dereferenced by
     // BuiltinRestriction.failIfModuleOutsideAllowlist, after the allowlist is cast.
+    // Java's cast cannot fail: only a .bzl module defines a function, because BUILD, MODULE.bazel,
+    // REPO.bazel and VENDOR.bazel files reject `def` and `lambda`
+    // (DotBazelFileSyntaxChecker.java:120-135), and a .bzl module's client data is a
+    // BazelModuleContext (BzlLoadFunction.java:897).
+    // A cquery output file defines functions but cannot reach this builtin. In Blaze the extra
+    // value of an executed .bzl module is the BazelModuleContextValue that blaze_sky_loading
+    // bzl_load.rs gives it, and during analysis blaze_analysis thread_payload.rs provides the
+    // context through `ProvidedBazelModuleContext`.
     let bazel_module_context =
         blaze_starlark::defining_module::module_extra_value_of_innermost_enclosing_starlark_function(
             eval, depth,
         )
         .map(|client_data| {
             blaze_packages::bzl_context::BazelModuleContext::of_module_extra_value(client_data)
-                .expect("ClassCastException: the module's client data is not a BazelModuleContext")
+                .unwrap_or_else(|| {
+                    unreachable!("a function's module has no BazelModuleContext: {client_data}")
+                })
         });
     let mut entries: Vec<(String, String)> = Vec::new();
     for item in sequence_elements(allowlist, eval.heap())? {

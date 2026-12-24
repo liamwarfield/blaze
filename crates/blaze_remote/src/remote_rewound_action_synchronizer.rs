@@ -352,11 +352,20 @@ impl RemoteRewoundActionSynchronizer {
             ProfilerTask::ACTION_LOCK,
             "action.enterProcessOutputsAndGetLostArtifacts",
         );
+        // Java's parameter is an `Iterable<Artifact>` (RemoteRewoundActionSynchronizer.java:282,
+        // passed on at :287); the port's is the trait's `ActionInputRef`. Every value is an
+        // Artifact's: the only caller is `RemoteImportantOutputHandler`'s
+        // `process_outputs_and_get_lost_artifacts`, which passes what
+        // `inform_important_output_handler` in blaze_sky_exec's completion_function.rs gives it:
+        // `artifact_input` of Artifacts, and the files and trees of `RunfilesArtifactValue`s
+        // (Artifacts, see `lock_keys_for`).
         let artifacts: Vec<Artifact> = important_outputs
             .iter()
             .map(|output| {
                 as_blaze_artifact(output)
-                    .unwrap_or_else(|| panic!("ClassCastException: {output:?} is not an Artifact"))
+                    .unwrap_or_else(|| {
+                        unreachable!("an important output that is not an Artifact: {output:?}")
+                    })
                     .clone()
             })
             .collect();
@@ -491,12 +500,21 @@ impl RemoteRewoundActionSynchronizer {
             let runfiles_metadata = metadata_provider
                 .get_runfiles_metadata(&artifact_input(artifact))
                 .unwrap_or_else(|| panic!("NullPointerException: {artifact}"));
+            // Java's `getAllArtifacts()` gives Artifacts (RunfilesArtifactValue.java:141; its
+            // lists are `ImmutableList<Artifact>`, :49, :53), which go to `inputKeysFor` over an
+            // `Iterable<Artifact>` (RemoteRewoundActionSynchronizer.java:372, :392); the port's
+            // value holds `ActionInputRef`s. Every one is an Artifact's: the product builds the
+            // value in `create_runfiles_artifact_value` in blaze_exec's
+            // analysis/actions/runfiles_tree_action.rs (`artifact_input` of each input) and copies
+            // it in `RunfilesArtifactValue::with_overridden_runfiles_tree`. blaze_exec's replay
+            // binaries, which put other inputs in, never build this synchronizer (blaze_exec does
+            // not depend on blaze_remote).
             let artifacts: Vec<Artifact> = runfiles_metadata
                 .get_all_artifacts()
                 .map(|input| {
                     as_blaze_artifact(input)
                         .unwrap_or_else(|| {
-                            panic!("ClassCastException: {input:?} is not an Artifact")
+                            unreachable!("a runfiles input that is not an Artifact: {input:?}")
                         })
                         .clone()
                 })

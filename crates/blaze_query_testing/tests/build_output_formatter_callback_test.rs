@@ -8,7 +8,6 @@
 
 mod common;
 
-use std::cell::RefCell;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
@@ -360,7 +359,7 @@ impl std::io::Write for RecordingStream {
 /// Collects the nodes a query yields.
 #[derive(Default)]
 struct Collector {
-    nodes: RefCell<Vec<CqueryNode>>,
+    nodes: Mutex<Vec<CqueryNode>>,
     io_exception: IoExceptionSlot,
 }
 
@@ -372,7 +371,7 @@ impl Callback<CqueryNode> for Collector {
 
 impl OutputFormatterCallback<CqueryNode> for Collector {
     fn process_output(&self, partial_result: &[CqueryNode]) -> Result<(), OutputFormatterError> {
-        self.nodes.borrow_mut().extend_from_slice(partial_result);
+        self.nodes.lock().extend_from_slice(partial_result);
         Ok(())
     }
 
@@ -417,7 +416,7 @@ fn print_stream_is_shared_by_every_process_output() {
     let collector = Collector::default();
     env.evaluate_query(&expression, &collector)
         .unwrap_or_else(|e| panic!("evaluateQuery threw: {e:?}"));
-    let nodes = collector.nodes.take();
+    let nodes = std::mem::take(&mut *collector.nodes.lock());
     assert_eq!(nodes.len(), names.len());
 
     let stream = Arc::new(Mutex::new(RecordingStream::default()));

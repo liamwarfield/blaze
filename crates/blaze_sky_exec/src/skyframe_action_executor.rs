@@ -858,7 +858,7 @@ impl SkyframeActionExecutor {
     pub fn new(mut config: SkyframeActionExecutorConfig) -> SkyframeActionExecutor {
         let contexts = std::mem::take(&mut config.contexts);
         // `--jobs` at its default, "auto" (BuildRequestOptions.jobs, JobsConverter: HOST_CPUS).
-        // Java: com/google/devtools/build/lib/buildtool/BuildRequestOptions.java:51 BuildRequestOptions.jobs
+        // Java: com/google/devtools/build/lib/buildtool/BuildRequestOptions.java:67 BuildRequestOptions.jobs
         let jobs = blaze_optdefs::command::build_request_options::JobsConverter::inner()
             .convert_int("auto")
             .expect("--jobs=auto converts");
@@ -2098,8 +2098,8 @@ impl SkyframeActionExecutor {
         // prevents new evaluations, the completion's enqueue marks the node in flight and nothing
         // more, and a task that starts after the visitor blocks new actions returns unrun. The
         // stop can come before the interrupt of this thread, so the wake reads it.
-        // Java: com/google/devtools/build/skyframe/NodeEntryVisitor.java:234 NodeEntryVisitor.innerEnqueueEvaluation
-        // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:429 AbstractQueueVisitor.WrappedRunnable.run
+        // Java: com/google/devtools/build/skyframe/NodeEntryVisitor.java:233 NodeEntryVisitor.innerEnqueueEvaluation
+        // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:421 AbstractQueueVisitor.WrappedRunnable.run
         if restarted && env.new_evaluations_prevented() {
             return Err(ExecutionFailure::Interrupted);
         }
@@ -2246,7 +2246,7 @@ impl SkyframeActionExecutor {
                         action.get_mnemonic()
                     );
                 };
-                // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:85 RemoteOutputService.actionFileSystemType
+                // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:86 RemoteOutputService.actionFileSystemType
                 // actionFileSystemType(): the remote output service answers REMOTE_FILE_SYSTEM when
                 // it gives actions a file system (RemoteOutputService.java:86), and an output service
                 // without one DISABLED; the action's output metadata store holds that file system.
@@ -3957,9 +3957,27 @@ impl ActionOutputMetadataStore {
                 .is_some_and(|p| self.outputs.contains(p))
     }
 
+    /// The `Artifact` behind an argument of the `OutputMetadataStore` methods; the trait here
+    /// takes an [`ActionInputRef`]. Java declares the argument as `Artifact` or
+    /// `SpecialArtifact` in `injectFile`, `injectTree`, `getTreeArtifactValue`, `markOmitted`,
+    /// `artifactOmitted` and `resetOutputs`, so it has no cast there. `getOutputMetadata` takes
+    /// an `ActionInput` and casts it (`(Artifact) input`, ActionOutputMetadataStore.java:180);
+    /// no caller in Blaze passes anything else, so that cast cannot fail here either.
+    ///
+    /// Every production caller passes `artifact_input` of a `BlazeArtifact`: the action cache
+    /// checker (outputs of the executor's `CacheCheckAction` adapter, built with
+    /// `artifact_input`), this file's primary-output read, output checks, metrics and
+    /// output-service finalizer, the action execution context's `get_output_metadata` (which
+    /// holds an artifact already), `reset_outputs` and `get_tree_artifact_value` (the Java
+    /// compile action's outputs, the test action's coverage directory), and the remote
+    /// finalizers (the finalizer's outputs, and the children of their tree values, which the
+    /// callers of `TreeArtifactValue::build` make with `artifact_input`). The only production
+    /// `Artifact` types other than `BlazeArtifact` are in the replay binaries of `blaze_exec`
+    /// and `blaze_remote`, crates that do not depend on this one.
     fn artifact_of<'a>(&self, input: &'a ActionInputRef) -> &'a Artifact {
-        as_blaze_artifact(input)
-            .unwrap_or_else(|| panic!("ClassCastException: {} is not an Artifact", input))
+        as_blaze_artifact(input).unwrap_or_else(|| {
+            unreachable!("an output metadata store argument is not an Artifact: {input}")
+        })
     }
 
     // Java: com/google/devtools/build/lib/skyframe/ActionOutputMetadataStore.java:152 ActionOutputMetadataStore.checkExists
@@ -4879,13 +4897,18 @@ impl blaze_actions::actions::action::InputMetadataProvider for KeyMetadataAdapte
             value
                 .get_children()
                 .iter()
-                // Java: `getChildren()` is an `ImmutableSet<TreeFileArtifact>`: every child is an
-                // Artifact by its type; blaze_exec keeps the children as action inputs.
-                // Java: com/google/devtools/build/lib/skyframe/TreeArtifactValue.java:339 TreeArtifactValue.getChildren
+                // Java's children are typed `ImmutableSortedSet<TreeFileArtifact>`
+                // (TreeArtifactValue.java:339), so it has no cast; blaze_exec keeps them as
+                // action inputs. Every Blaze tree value with children comes from
+                // `TreeArtifactValue::build`, whose production callers pass `artifact_input` of a
+                // blaze_actions artifact (action_adapters.rs, artifact_function.rs,
+                // action_execution_value.rs `transform_shared_tree`, this file's
+                // `construct_tree_artifact_value_from_filesystem`). `new_builder` and
+                // `put_child` have no production caller.
                 .map(|c| match as_blaze_artifact(c) {
                     Some(a) => a.clone(),
-                    None => panic!(
-                        "ClassCastException: tree child {} is not a TreeFileArtifact",
+                    None => unreachable!(
+                        "a tree child is not a TreeFileArtifact: {}",
                         c.0.get_exec_path()
                     ),
                 })
@@ -4896,11 +4919,18 @@ impl blaze_actions::actions::action::InputMetadataProvider for KeyMetadataAdapte
 
 /// Converts a `NestedSet<ActionInput>` of artifacts back into a `NestedSet<Artifact>`, keeping
 /// the node structure (Java passes the same object).
+///
+/// Java's set is typed `NestedSet<Artifact>`, so no element can be anything else. Its only
+/// caller, `CacheCheckActionAdapter::update_inputs`, gets the set from the action cache
+/// checker, which builds it from the adapter's `get_inputs` and `get_mandatory_inputs`
+/// (`to_action_input_set` of the action's artifact sets) and from the resolved cache
+/// artifacts this file passes in (`artifact_input` of each, from `get_cached_inputs` and
+/// `ArtifactFactoryResolver`).
 fn from_action_input_set(set: &NestedSet<ActionInputRef>) -> NestedSet<Artifact> {
     let order = set.get_order();
     let convert = |i: &ActionInputRef| -> Artifact {
         as_blaze_artifact(i)
-            .unwrap_or_else(|| panic!("ClassCastException: {i} is not an Artifact"))
+            .unwrap_or_else(|| unreachable!("an updated input is not an Artifact: {i}"))
             .clone()
     };
     if set.is_empty() {
@@ -5031,7 +5061,7 @@ pub struct ActionInputMetadata {
     ///
     /// PORT: Java keeps one `SkyframeLookup` per key with a volatile `value`; here the map holds
     /// only the values found, which is what a lookup returns without touching the graph.
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeInputMetadataProvider.java:128 SkyframeInputMetadataProvider.skyframeLookups
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeInputMetadataProvider.java:130 SkyframeInputMetadataProvider.skyframeLookups
     skyframe_lookups: Mutex<HashMap<blaze_skyframe::SkyKey, blaze_skyframe::SkyValue>>,
     /// `SkyframeInputMetadataProvider.evaluator`.
     evaluator: Option<Arc<dyn blaze_skyframe::WalkableGraph>>,
@@ -5276,8 +5306,12 @@ impl ActionInputMetadata {
         }
 
         // artifact instanceof SpecialArtifact
+        // Java tests `input instanceof Artifact artifact` above, so `artifact` is one. Here
+        // `as_artifact()` is `Some` and the only production `Artifact` types other than
+        // `BlazeArtifact` are in the replay binaries of `blaze_exec` and `blaze_remote`, crates
+        // that do not depend on this one.
         let blaze_artifact = as_blaze_artifact(input)
-            .unwrap_or_else(|| panic!("ClassCastException: {input} is not an Artifact"));
+            .unwrap_or_else(|| unreachable!("an Artifact input is not a BlazeArtifact: {input}"));
         if blaze_artifact.get_special_artifact_type().is_some() {
             return Ok(None);
         }
@@ -5306,11 +5340,15 @@ impl ActionInputMetadata {
             self.seen
                 .lock()
                 .insert(input.get_exec_path().clone(), input.clone());
+            // Java casts, `(ActionExecutionValue) value`; it cannot fail. `key` is `artifact_key`
+            // of a derived artifact that is not special, so an `ActionExecutionKey`, whose
+            // function, `ActionExecutionFunction`, returns an `ActionExecutionValue` or a
+            // `Reset`, and the evaluator never keeps a `Reset` as a node's value.
             let action_execution_value =
                 value
                     .downcast::<ActionExecutionValue>()
                     .unwrap_or_else(|_| {
-                        panic!("ClassCastException: {key:?} is not an ActionExecutionValue")
+                        unreachable!("the value of {key:?} is not an ActionExecutionValue")
                     });
             return Ok(action_execution_value
                 .get_existing_file_artifact_value(blaze_artifact)
@@ -5653,7 +5691,7 @@ fn post_progress_status(
             action,
             strategy: name.clone(),
         })),
-        // Java: com/google/devtools/build/lib/exec/SpawnProgressEvent.java:44 SpawnProgressEvent.postTo
+        // Java: com/google/devtools/build/lib/exec/SpawnProgressEvent.java:43 SpawnProgressEvent.postTo
         ProgressStatus::Progress(event) => event.post_to(event_handler, action),
     }
 }
@@ -5807,9 +5845,13 @@ impl ActionExecutionContext for ActionExecutionContextImpl<'_> {
         let Some(store) = &self.output_metadata_store else {
             panic!("NullPointerException: no OutputMetadataStore during input discovery");
         };
+        // Java casts inside `getOutputMetadata` (ActionOutputMetadataStore.java:180). Every
+        // caller passes an artifact: `StandaloneTestStrategy`'s outputs-as-inputs contexts (the
+        // test log; the coverage directory and its tree children) and its read of the coverage
+        // directory's metadata, both through `DerivedActionExecutionContext`.
         let Some(artifact) = output.as_any().downcast_ref::<Artifact>() else {
-            panic!(
-                "ClassCastException: {} is not an Artifact",
+            unreachable!(
+                "an output read as an input is not an Artifact: {}",
                 output.get_exec_path()
             );
         };

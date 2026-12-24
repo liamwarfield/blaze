@@ -14,7 +14,7 @@ use std::net::SocketAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, LazyLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use blaze_remote::authandtls::call_credentials_provider::{
@@ -46,6 +46,7 @@ use blaze_remote::runtime::{block_on, get_from_future, runtime};
 use blaze_remote::util::digest_util::DigestUtil;
 use blaze_remote::util::tracing_metadata_utils::{self, METADATA_KEY};
 use blaze_remote::util::utils::wait_for_bulk_transfer;
+use blaze_shell::thread_interrupt::{self, ThreadInterrupt};
 use blaze_util::java_random::Random;
 use blaze_vfs::DigestHashFunction;
 use parking_lot::{Condvar, Mutex};
@@ -1857,6 +1858,106 @@ fn no_maximum_open_files_flags_null_semaphore() {
 
     upload_blobs(&uploader, &t.context, chunkers).unwrap();
     assert!(uploader.get_opened_file_permits().is_none());
+}
+
+/// Blaze-only. In Java the thread that starts an upload blocks in `openedFilePermits.acquire()`
+/// (ByteStreamUploader.java:164-172), and an interrupt there fails that one upload. The port
+/// waits for the permit inside the upload future, so the interrupt reaches the thread waiting for
+/// the uploads instead. That wait behaves as `waitForBulkTransfer` (Utils.java:555-590) does on
+/// its own interrupt: the transfers are cancelled and a message-less InterruptedException is
+/// thrown (`getFromFuture`, Utils.java:108-125), the flag cleared. A cancelled upload gives its
+/// permit back, as the listener on `currUpload` does when an upload ends
+/// (ByteStreamUploader.java:176-182).
+///
+/// The first upload holds the only permit on a Write call the fake service never answers; the
+/// second upload waits for that permit when the test thread is interrupted.
+#[test]
+fn blaze_only_interrupt_while_waiting_for_an_open_file_permit_cancels_the_wait() {
+    let t = ByteStreamUploaderTest::set_up();
+    let retrier = new_remote_retrier(
+        fixed_backoff(1, 0),
+        transient_failure(),
+        t.retry_service.clone(),
+    );
+    let uploader = ByteStreamUploader::new(
+        INSTANCE_NAME,
+        t.reference_counted_channel.clone(),
+        no_credentials(),
+        retrier,
+        /* maximum_open_files= */ 1,
+        /* digest_function= */ digest_function::Value::Sha256,
+    );
+    let permits = uploader.get_opened_file_permits().unwrap();
+
+    // The Write calls the fake service has received; it answers none of them.
+    let writes = Arc::new((Mutex::new(0), Condvar::new()));
+    let service_writes = writes.clone();
+    t.service_registry
+        .add_service(
+            ByteStreamImplBase::new().write(move |_headers, _stream_observer| {
+                let (count, changed) = &*service_writes;
+                *count.lock() += 1;
+                changed.notify_all();
+                noop_stream_observer()
+            }),
+        );
+
+    let blob1 = vec![1u8; CHUNK_SIZE as usize];
+    let blob2 = vec![2u8; CHUNK_SIZE as usize];
+    let chunkers: Vec<(Digest, Chunker<'_>)> = [blob1, blob2]
+        .into_iter()
+        .map(|blob| {
+            let digest = DIGEST_UTIL.compute(&blob);
+            let chunker = Chunker::builder()
+                .set_input_bytes(blob)
+                .set_chunk_size(CHUNK_SIZE)
+                .build();
+            (digest, chunker)
+        })
+        .collect();
+
+    let test_thread = ThreadInterrupt::current();
+    let (result, ready) = std::thread::scope(|scope| {
+        let interrupter = scope.spawn(|| {
+            // Waits until the first upload's Write call has reached the service: the first upload
+            // then holds the only permit, and the second waits for it.
+            let ready = (|| {
+                let (count, changed) = &*writes;
+                let deadline = Instant::now() + Duration::from_secs(60);
+                let mut count = count.lock();
+                while *count < 1 {
+                    if changed.wait_until(&mut count, deadline).timed_out() {
+                        return Err("the first Write call did not reach the service in 60 s");
+                    }
+                }
+                if *count != 1 {
+                    return Err("the service saw more than one Write call before the interrupt");
+                }
+                if permits.available_permits() != 0 {
+                    return Err("the first upload does not hold the only permit");
+                }
+                Ok(())
+            })();
+            // Interrupts in every case, so that a failed wait above ends the test instead of
+            // leaving the test thread blocked.
+            test_thread.interrupt();
+            ready
+        });
+        let result = upload_blobs(&uploader, &t.context, chunkers);
+        (result, interrupter.join().unwrap())
+    });
+    ready.unwrap_or_else(|message| panic!("{message}"));
+
+    let e = result.expect_err("the wait must end with the interruption");
+    assert_eq!(e.kind(), io::ErrorKind::Interrupted, "{e:?}");
+    assert!(errors::is_interrupted(&e), "{e:?}");
+    assert_eq!(errors::get_message(&e), None, "{e:?}");
+    // The second upload never started its Write call.
+    assert_eq!(*writes.0.lock(), 1);
+    // The cancelled first upload gave its permit back.
+    assert_eq!(permits.available_permits(), 1);
+    // The wait consumed the interrupt.
+    assert!(!thread_interrupt::is_current_interrupted());
 }
 
 #[test]

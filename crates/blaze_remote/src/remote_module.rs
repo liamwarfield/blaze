@@ -8,10 +8,10 @@
 //! Bazel calls `beforeCommand`, [`RemoteActionContextProvider::get_spawn_cache`] /
 //! [`RemoteActionContextProvider::get_remote_spawn_strategy`] where it calls
 //! `registerSpawnCache` / `registerRemoteSpawnStrategy`, and [`RemoteModule::after_command`] at
-//! the end. Not ported from the module (each fails loudly or is a documented no-op): the remote
-//! output service (`--experimental_remote_output_service`), the remote downloader
-//! (`--experimental_remote_downloader`), the BEP artifact uploader, the repository-rule remote
-//! helpers, action rewinding, and the HTTP cache.
+//! the end. The repository-rule remote helpers are set up by the integrator, in
+//! `init_repo_helpers_and_overlay_fs` of blaze_runtime's `commands::build_remote`, from this
+//! module's combined cache, where Java's `RemoteModule.initRepoHelpersAndOverlayFs` sets them up
+//! (RemoteModule.java:358, :367).
 
 use std::collections::HashSet;
 use std::io;

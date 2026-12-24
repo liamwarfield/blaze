@@ -450,7 +450,7 @@ impl BzlLoadFailedException {
 // PORT: skipped (serialization): the token owner is the thread context's bzl key (see above); its codec is serialization (ruling 2026-11-19 (1)): BzlLoadThreadOwner.call, BzlLoadThreadOwner.setBzlLoadValue
 // Bazel's SkyframeExecutor never enables .bzl inlining (`getBzlLoadFunctionForInliningPackageAndWorkspaceNodes`
 // returns null and nothing overrides it), so the inlining machinery does not run at the pin.
-// PORT: skipped (dead-at-pin): inlining is never enabled at the pin: BzlLoadFunction.InliningState.<init>, BzlLoadFunction.InliningAndCachingGetter.<init>, BzlLoadFunction.InlineCacheManager.<init>
+// PORT: skipped (dead-at-pin): inlining is never enabled at the pin: BzlLoadFunction.InliningState.<init>, BzlLoadFunction.InliningAndCachingGetter.<init>, BzlLoadFunction.InlineCacheManager.<init>, BzlLoadFunction.InlineCacheManager.reset
 // PORT: skipped (dead-at-pin): inlining is never enabled at the pin: BzlLoadFunction.createForInlining, BzlLoadFunction.computeInline, BzlLoadFunction.computeInlineCachedData
 // PORT: skipped (dead-at-pin): inlining is never enabled at the pin: BzlLoadFunction.computeInlineForCacheMiss, BzlLoadFunction.resetInliningCache, BzlLoadFunction.computeBzlLoadsWithInlining
 // PORT: skipped (dead-at-pin): inlining is never enabled at the pin: BzlLoadFunction.create, BzlLoadFunction.createChildState, BzlLoadFunction.buildCachedData, BzlLoadFunction.beginLoad

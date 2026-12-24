@@ -184,12 +184,10 @@ fn convert_options_path_fragment(path: &str) -> PathFragment {
 /// `StandardSystemProperty.USER_HOME.value()`: the JVM's `user.home`, as an internal string (the
 /// server decodes system properties with `sun.jnu.encoding`, ISO-8859-1).
 ///
-/// A `-Duser.home=` flag of the server sets the property (server-5's JDK record on the oracle's
-/// embedded JDK: with `-Duser.home=/sp-made-up-home` the JVM prints `user.home =
-/// /sp-made-up-home`; `~/.cache/blaze/work/server-5/jdk-props/flags.out` sha256
-/// a1862dedf0bf678ab0a46bd399566a1b957d1cb88ff03d9b7226348f73ca0841, summary
-/// `~/.cache/blaze/work/server-5/jdk-props/summary.txt` sha256
-/// ecb67479c559a46ca433a73986749f70fe42f02ebfc245a1f3d93037a9b5d43a), so the property map
+/// A `-Duser.home=` flag of the server sets the property (the JDK record on the oracle's
+/// embedded JDK, `~/.cache/blaze/work/server-5/jdk-props/summary.txt` sha256
+/// ecb67479c559a46ca433a73986749f70fe42f02ebfc245a1f3d93037a9b5d43a, line `user.home: takes;
+/// printed with the flag: /sp-made-up-home`), so the property map
 /// ([`blaze_util::system_properties`]) is read first, on every call as `USER_HOME.value()` reads
 /// it. Without the flag the reader supplies the JVM's own value, `jvm_default_user_home`.
 pub fn user_home() -> String {

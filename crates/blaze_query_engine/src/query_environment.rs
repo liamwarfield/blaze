@@ -338,7 +338,7 @@ pub trait CustomFunctionQueryEnvironment<T>: QueryEnvironment<T> {
 /// PORT: `getLabelPrinter()` returns `packages.LabelPrinter`, which this crate cannot name; it is
 /// declared on blaze_query's `AbstractBlazeQueryEnvironment`. No engine code calls it.
 // Java: com/google/devtools/build/lib/query2/engine/QueryEnvironment.java:47 QueryEnvironment
-pub trait QueryEnvironment<T> {
+pub trait QueryEnvironment<T>: Sync {
     /// Returns all of the targets in `target`'s package, in some stable order.
     // Java: com/google/devtools/build/lib/query2/engine/QueryEnvironment.java:243 QueryEnvironment.getSiblingTargetsInPackage
     fn get_sibling_targets_in_package(&self, target: &T) -> Result<Vec<T>, QueryError>;
@@ -530,7 +530,7 @@ pub fn should_visit(max_depth: Option<i32>, current_depth: i32) -> bool {
 /// targeted number of results are reached. So client will call `gracefully_cancel()` to cancel
 /// the underlying `QueryTaskFuture`.
 // Java: com/google/devtools/build/lib/query2/engine/QueryEnvironment.java:325 QueryEnvironment.EvaluateExpression
-pub trait EvaluateExpression<T> {
+pub trait EvaluateExpression<T>: Sync {
     /// Returns a `QueryTaskFuture` representing the asynchronous evaluation of the expression
     /// provided by the constructor of the inherited classes. Results of the asynchronous
     /// evaluation of the expression are passed to the given `callback`.
@@ -558,7 +558,7 @@ pub trait EvaluateExpression<T> {
 /// PORT: Java's `Set<T>` methods take `&self` (the implementations are concurrent collections);
 /// iteration is a snapshot in the set's iteration order (`to_vec`).
 // Java: com/google/devtools/build/lib/query2/engine/QueryEnvironment.java:533 QueryEnvironment.ThreadSafeMutableSet
-pub trait ThreadSafeMutableSet<T> {
+pub trait ThreadSafeMutableSet<T>: Send + Sync {
     /// Java `Set.add`.
     fn add(&self, element: T) -> bool;
 
@@ -633,7 +633,7 @@ pub enum Setting {
 /// rules, package groups, source files, and generated files. Of these, only rules can have
 /// attributes.
 // Java: com/google/devtools/build/lib/query2/engine/QueryEnvironment.java:656 QueryEnvironment.TargetAccessor
-pub trait TargetAccessor<T> {
+pub trait TargetAccessor<T>: Sync {
     /// Returns the target type represented as a string of the form `<type> rule` or
     /// `package group` or `source file` or `generated file`. This is widely used for target
     /// filtering, so implementations must use the Blaze rule class naming scheme.
@@ -703,7 +703,7 @@ pub trait TargetAccessor<T> {
 /// Helper for `transitive_load_files`. Encapsulates the differences between the different
 /// `QueryEnvironment` implementations.
 // Java: com/google/devtools/build/lib/query2/engine/QueryEnvironment.java:566 QueryEnvironment.TransitiveLoadFilesHelper
-pub trait TransitiveLoadFilesHelper<T> {
+pub trait TransitiveLoadFilesHelper<T>: Sync {
     fn get_pkg_id(&self, target: &T) -> PackageIdentifier;
 
     /// `visitor` is Java's `BazelModuleContext.LoadGraphVisitor<QueryException,
@@ -734,7 +734,8 @@ pub trait TransitiveLoadFilesHelper<T> {
 // Java: com/google/devtools/build/lib/query2/engine/QueryEnvironment.java:741 QueryEnvironment.DEFAULT_QUERY_FUNCTIONS
 // PORT: one `add` per function, as Java's ImmutableList.Builder.
 #[allow(clippy::vec_init_then_push)]
-pub fn default_query_functions<T: Clone + 'static>() -> Vec<Arc<dyn QueryFunction<T>>> {
+pub fn default_query_functions<T: Clone + Send + Sync + 'static>() -> Vec<Arc<dyn QueryFunction<T>>>
+{
     let mut functions: Vec<Arc<dyn QueryFunction<T>>> = Vec::new();
     functions.push(Arc::new(AllPathsFunction::new()));
     functions.push(Arc::new(AttrFunction::new()));

@@ -80,7 +80,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use blaze_repo_fetch::downloader::socket_transport::{
-    BodyFraming, BodyStream, ResponseHead, body_framing, read_response_head,
+    BodyFraming, BodyStream, ResponseHead, body_framing, flush_retrying_interrupted_system_calls,
+    read_response_head,
 };
 use blaze_repo_fetch::downloader::streams::InputStream;
 use blaze_repo_fetch::errors::{IoException, IoExceptionKind};
@@ -2102,7 +2103,9 @@ fn write_upload(
 
 fn write_all_flush(stream: &mut Stream, bytes: &[u8]) -> io::Result<()> {
     stream.write_all(bytes)?;
-    stream.flush()
+    // The socket has a send timeout (the connector's `finish`); this call site retries a flush
+    // that fails with an interrupted system call.
+    flush_retrying_interrupted_system_calls(stream)
 }
 
 fn is_timeout(e: &io::Error) -> bool {

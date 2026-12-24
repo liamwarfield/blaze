@@ -1,8 +1,7 @@
 //! Port of `query2/query/output/PackageOutputFormatter.java`.
 
-use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use blaze_events::EventHandler;
 use blaze_optdefs::command::query_options::QueryOptions;
@@ -71,7 +70,7 @@ impl StreamedFormatter for PackageOutputFormatter {
     ) -> Box<dyn OutputFormatterCallback<Target>> {
         Box::new(PackageCallback {
             writer: TextWriter::new(out),
-            package_names: RefCell::new(BTreeSet::new()),
+            package_names: Mutex::new(BTreeSet::new()),
             line_term: get_line_terminator(options),
             label_printer: label_printer.clone(),
             io_exception: IoExceptionSlot::new(),
@@ -83,7 +82,12 @@ struct PackageCallback {
     writer: TextWriter,
     /// Java `Sets.newTreeSet()` of internal strings: `String.compareTo` on Latin-1 characters
     /// (one UTF-16 unit each) is `str` order.
-    package_names: RefCell<BTreeSet<String>>,
+    ///
+    /// PORT: Java's `packageNames` (PackageOutputFormatter.java:43) is a plain set; Java calls
+    /// this callback under the synchronized wrapper made in `createStreamCallback`
+    /// (PackageOutputFormatter.java:74). The lock is there because the callback is `Sync` in Rust;
+    /// `close` copies the names out before writing them.
+    package_names: Mutex<BTreeSet<String>>,
     line_term: &'static str,
     label_printer: LabelPrinter,
     io_exception: IoExceptionSlot,
@@ -105,7 +109,7 @@ impl OutputFormatterCallback<Target> for PackageCallback {
             if let Some(rest) = package_label.strip_prefix("//") {
                 package_label = rest.to_owned();
             }
-            self.package_names.borrow_mut().insert(package_label);
+            self.package_names.lock().unwrap().insert(package_label);
         }
         Ok(())
     }
@@ -113,7 +117,9 @@ impl OutputFormatterCallback<Target> for PackageCallback {
     // Java: com/google/devtools/build/lib/query2/query/output/PackageOutputFormatter.java:59 PackageOutputFormatter.close
     fn close(&self, fail_fast: bool) -> Result<(), OutputFormatterError> {
         if !fail_fast {
-            for package_name in self.package_names.borrow().iter() {
+            let package_names: Vec<String> =
+                self.package_names.lock().unwrap().iter().cloned().collect();
+            for package_name in &package_names {
                 self.writer.append(package_name)?.append(self.line_term)?;
             }
         }
