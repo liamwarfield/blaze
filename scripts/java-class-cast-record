@@ -1,0 +1,141 @@
+#!/bin/bash
+# Usage: scripts/java-class-cast-record run
+#        scripts/java-class-cast-record help
+#
+# Records two kinds of JDK- and library-made exception text that Blaze must not write from a
+# source file: the message of java.lang.Class.cast (not the JVM checkcast form, which
+# blaze_util::java_class already has records for), and the exception of reading past the end of
+# a Starlark tuple (Tuple.get on an empty and on a one-element tuple).
+#
+# Cases (one output line each: case name, then the throwable's class name and getMessage(), or
+# "no-throw" and the class of the result):
+#   cast-app-to-app               CastTo.class.cast(new CastFrom())  (the probe's own classes)
+#   cast-member-to-app            CastTo.class.cast(new CastFrom.Inner())
+#   cast-bootstrap-to-app         CastTo.class.cast("s")
+#   cast-app-to-member            CastTo.Inner.class.cast(new CastFrom())
+#   cast-app-to-bootstrap         String.class.cast(new CastFrom())
+#   cast-starlark-int-to-artifact Artifact.class.cast(StarlarkInt.of(1))   (the pin's classes)
+#   cast-string-to-artifact       Artifact.class.cast("s")
+#   cast-string-to-derived        Artifact.DerivedArtifact.class.cast("s")
+#   cast-string-to-special        Artifact.SpecialArtifact.class.cast("s")
+#   tuple-class-0, tuple-class-1  the class of Tuple.of() and of Tuple.of("a")
+#   tuple-empty-get-0             Tuple.of().get(0)
+#   tuple-singleton-get-1         Tuple.of("a").get(1)
+# The pin's classes come from the oracle's A-server.jar (Artifact, StarlarkInt, Tuple and the
+# pin's Guava); Class.cast and isInstance do not initialize Artifact.
+#
+# Compiles the program with the compiler module of the system `java` (javac's own heap capped at
+# 512 MiB) against A-server.jar, and runs it with the oracle's embedded JDK (java.version is the
+# first line of the record). Works in a new directory,
+# ~/.cache/blaze/work/debugger-fix/r1-class-cast-v2/, which must not exist yet: the tool writes
+# nothing over an existing file. Runs java from inside that directory with a relative class path,
+# and passes A-server.jar by its path, which is not printed. Refuses to keep a record that
+# contains the home directory's path (the text stays in record.txt.tmp).
+#
+# Starts no Bazel or Blaze server, fetches nothing, runs no Cargo. Refuses to run while a root-*
+# user unit is active. The compile and the run go in one systemd-run --user job
+# (MemoryMax=2G, MemorySwapMax=0, RuntimeMaxSec=120). Writes
+# ~/.cache/blaze/work/debugger-fix/r1-class-cast-v2/record.txt and prints it and its sha256.
+# (`inner` is the part that runs inside the systemd-run job; do not call it yourself.)
+set -euo pipefail
+case "${1:-help}" in
+  help|-h|--help) sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  run) ;;
+  inner) ;;
+  *) echo "java-class-cast-record: unknown command $1; see help" >&2; exit 2 ;;
+esac
+base="$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9"
+java_bin="$base/embedded_tools/jdk/bin/java"
+jar="$base/A-server.jar"
+dir="$HOME/.cache/blaze/work/debugger-fix/r1-class-cast-v2"
+
+if [[ "$1" == run ]]; then
+  [[ -x "$java_bin" ]] || { echo "java-class-cast-record: no embedded java" >&2; exit 2; }
+  [[ -f "$jar" ]] || { echo "java-class-cast-record: no A-server.jar" >&2; exit 2; }
+  active=$(systemctl --user list-units --state=active --plain --no-legend 'root-*' | awk '{print $1}')
+  if [[ -n "$active" ]]; then echo "root unit(s) active: $active; try again later" >&2; exit 2; fi
+  if [[ -e "$dir" ]]; then echo "java-class-cast-record: $dir is already there; not run" >&2; exit 1; fi
+  mkdir -p "$dir"
+  rc=0
+  systemd-run --user --collect --wait -q -p MemoryMax=2G -p MemorySwapMax=0 \
+    -p RuntimeMaxSec=120 "$(readlink -f "$0")" inner || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    echo "java-class-cast-record: the systemd-run job failed (status $rc); see journalctl --user" >&2
+    exit 1
+  fi
+  if grep -qF "$HOME" "$dir/record.txt.tmp"; then
+    echo "java-class-cast-record: $dir/record.txt.tmp contains the home path; not kept" >&2
+    exit 1
+  fi
+  [[ -e "$dir/record.txt" ]] && { echo "java-class-cast-record: record.txt appeared; not kept" >&2; exit 1; }
+  mv "$dir/record.txt.tmp" "$dir/record.txt"
+  cat "$dir/record.txt"
+  sha256sum "$dir/record.txt" | sed "s|$HOME|~|"
+  exit 0
+fi
+
+# inner: runs inside the systemd-run job.
+mkdir -p "$dir/blazeprobe" "$dir/classes"
+cat > "$dir/blazeprobe/ClassCastRecord.java" <<'JAVA'
+package blazeprobe;
+
+import com.google.devtools.build.lib.actions.Artifact;
+import net.starlark.java.eval.StarlarkInt;
+import net.starlark.java.eval.Tuple;
+
+class CastFrom {
+  static class Inner {}
+}
+
+class CastTo {
+  static class Inner {}
+}
+
+public class ClassCastRecord {
+  interface Case {
+    Object run() throws Exception;
+  }
+
+  static void run(String name, Case c) {
+    try {
+      Object r = c.run();
+      System.out.println(
+          "case=" + name + "\tno-throw\tresult-class=" + (r == null ? "null" : r.getClass().getName()));
+    } catch (Throwable e) {
+      System.out.println(
+          "case=" + name + "\tclass=" + e.getClass().getName() + "\tmessage=" + e.getMessage());
+    }
+  }
+
+  public static void main(String[] args) {
+    Object from = new CastFrom();
+    Object inner = new CastFrom.Inner();
+    Object str = "s";
+    run("cast-app-to-app", () -> CastTo.class.cast(from));
+    run("cast-member-to-app", () -> CastTo.class.cast(inner));
+    run("cast-bootstrap-to-app", () -> CastTo.class.cast(str));
+    run("cast-app-to-member", () -> CastTo.Inner.class.cast(from));
+    run("cast-app-to-bootstrap", () -> String.class.cast(from));
+    run("cast-starlark-int-to-artifact", () -> Artifact.class.cast(StarlarkInt.of(1)));
+    run("cast-string-to-artifact", () -> Artifact.class.cast(str));
+    run("cast-string-to-derived", () -> Artifact.DerivedArtifact.class.cast(str));
+    run("cast-string-to-special", () -> Artifact.SpecialArtifact.class.cast(str));
+    run("tuple-class-0", () -> Tuple.of());
+    run("tuple-class-1", () -> Tuple.of("a"));
+    run("tuple-empty-get-0", () -> Tuple.of().get(0));
+    run("tuple-singleton-get-1", () -> Tuple.of("a").get(1));
+  }
+}
+JAVA
+cd "$dir"
+java -Xmx512m -m jdk.compiler/com.sun.tools.javac.Main -nowarn -proc:none -cp "$jar" \
+  -d classes blazeprobe/ClassCastRecord.java
+version=$("$java_bin" -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java.version = //p')
+{
+  echo "# java.version=$version"
+  echo "# made by scripts/java-class-cast-record; program blazeprobe/ClassCastRecord.java sha256 $(sha256sum < blazeprobe/ClassCastRecord.java | awk '{print $1}')"
+  echo "# A-server.jar sha256 $(sha256sum < "$jar" | awk '{print $1}')"
+  rc=0
+  "$java_bin" -Xmx256m -cp "classes:$jar" blazeprobe.ClassCastRecord 2>&1 || rc=$?
+  echo "# exit status $rc"
+} > "$dir/record.txt.tmp"
