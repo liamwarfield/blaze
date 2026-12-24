@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""java-marker-fix: rewrite the line number of `// Java: <path>:<line> <Name>` markers that
+scripts/java-marker-check reports BAD with exactly one candidate line.
+
+usage: scripts/java-marker-fix [--root DIR]... [--write] FILE.rs...
+       scripts/java-marker-fix help
+
+What it does, per marker (the same matching as scripts/java-marker-check, whose functions this
+tool loads, so the two agree on OK, BAD and the candidates):
+  OK       the cited line declares the name: left alone.
+  FIX      BAD with exactly one candidate line, and the cited line is not inside that
+           declaration's body: the digits after the colon become the candidate line.
+  INSIDE   BAD with exactly one candidate, but the cited line lies inside that declaration's
+           body (from the declaration line to its matching closing brace): a statement cited on
+           purpose, or drift small enough to land in the same body. Listed, not changed.
+  SEVERAL  BAD with two or more candidates (overloads, or a statement cited on purpose): listed
+           for the owner's hand, not changed.
+  NONE     BAD with no candidate: listed for the owner's hand, not changed.
+  NOFILE   the path is under none of the roots: listed, not changed.
+  AMBIG    the path exists under two or more roots: listed, not changed.
+
+Default: a dry run. It prints one tab-separated line per marker that is not OK
+(`FIX rust_file:line java_path:old -> new Name`, or the kind, the place and the candidates),
+then a count per file and a total. Nothing is written.
+
+--write: writes the FIX changes, to copies only. It refuses any file whose real path lies under
+the repository this tool belongs to (the directory above scripts/): tree files change only
+through scripts/try-swap-test, which carries the written copies into the tree as one step.
+Every file is computed first; the tool then checks, for each
+file, that the new text differs from the old only in the digits after the colon of `// Java:`
+markers (both texts with those digits blanked must be byte-equal, and the marker count must be
+the same). If any file fails the check, nothing is written and the exit is 1. Each changed file
+goes through a temporary file in its own directory, a non-empty check and a rename; its mode is
+kept.
+
+Roots (`--root`, repeatable; a path is looked up under each, and must exist under exactly one).
+Without --root the tool knows these, under the pinned source ~/.cache/blaze/src/bazel-9.3.2:
+  src/main/java   (com/google/devtools/..., net/starlark/java/...)
+  src/test/java   (test classes cited without the src/test/java prefix)
+  .               (repository-relative paths: src/test/java/..., src/java_tools/..., src/tools/...)
+Paths of other sources (the JDK's java.base/..., java/..., sun/...; protobuf-java, gson, grpc
+from the repository cache) are NOFILE unless a --root for them is given; such roots replace the
+defaults, so give the defaults again when they are wanted too.
+
+Text is read and written as UTF-8 with newline='' (no line-ending translation), so the check
+holds for the bytes of the file, not only for its decoded lines.
+
+Exit: 0 after a dry run or a clean write; 1 when the byte check fails or a --write file is
+under the repository (nothing written); 2 on a usage error.
+"""
+import importlib.machinery
+import importlib.util
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.realpath(os.path.join(HERE, '..'))
+PIN = os.path.expanduser('~/.cache/blaze/src/bazel-9.3.2')
+DEFAULT_ROOTS = [os.path.join(PIN, 'src/main/java'), os.path.join(PIN, 'src/test/java'), PIN]
+
+
+def load_check():
+    path = os.path.join(HERE, 'java-marker-check')
+    loader = importlib.machinery.SourceFileLoader('java_marker_check', path)
+    spec = importlib.util.spec_from_loader('java_marker_check', loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+CHECK = load_check()
+MARKER = CHECK.MARKER
+# The digits of a marker: group 1 is everything before them, group 2 the digits.
+DIGITS = re.compile(r'(// Java: [A-Za-z0-9_/$.-]+\.java:)(\d+)(?= [A-Za-z0-9_$.<>]+)')
+
+
+def candidates(jl, name):
+    parts = name.split('.')
+    if parts[-1] == '<init>' and len(parts) > 1:
+        pat = re.compile(r'^\s*((public|protected|private)\s+)?' + re.escape(parts[-2]) + r'\s*\(')
+        return [k for k, l in enumerate(jl, 1) if pat.search(l)]
+    return CHECK.decl_lines(jl, parts[-1])
+
+
+def body_end(jl, start):
+    """The 1-based line of the brace that closes the declaration at line `start`, or `start`
+    itself when the declaration ends with `;` before any `{`. Line comments, block comments,
+    string and char literals are skipped."""
+    depth = 0
+    seen_open = False
+    in_block = False
+    for k in range(start - 1, len(jl)):
+        line = jl[k]
+        i = 0
+        while i < len(line):
+            c = line[i]
+            if in_block:
+                if line.startswith('*/', i):
+                    in_block = False
+                    i += 2
+                    continue
+                i += 1
+                continue
+            if line.startswith('//', i):
+                break
+            if line.startswith('/*', i):
+                in_block = True
+                i += 2
+                continue
+            if c in ('"', "'"):
+                q = c
+                i += 1
+                while i < len(line) and line[i] != q:
+                    i += 2 if line[i] == '\\' else 1
+                i += 1
+                continue
+            if c == ';' and not seen_open:
+                return k + 1
+            if c == '{':
+                depth += 1
+                seen_open = True
+            elif c == '}':
+                depth -= 1
+                if seen_open and depth == 0:
+                    return k + 1
+            i += 1
+    return len(jl)
+
+
+def blank(text):
+    return DIGITS.sub(lambda m: m.group(1) + '#', text)
+
+
+def main(argv):
+    if not argv or argv[0] in ('help', '-h', '--help'):
+        print(__doc__)
+        return 0
+    roots = []
+    write = False
+    files = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == '--root':
+            if i + 1 >= len(argv):
+                print(__doc__, file=sys.stderr)
+                return 2
+            roots.append(os.path.expanduser(argv[i + 1]))
+            i += 2
+        elif a == '--write':
+            write = True
+            i += 1
+        elif a.startswith('--'):
+            print(f'java-marker-fix: unknown option {a}', file=sys.stderr)
+            return 2
+        else:
+            files.append(a)
+            i += 1
+    if not files:
+        print(__doc__, file=sys.stderr)
+        return 2
+    if not roots:
+        roots = DEFAULT_ROOTS
+    cache = {}
+
+    def java_lines(path):
+        if path not in cache:
+            found = [os.path.join(r, path) for r in roots if os.path.isfile(os.path.join(r, path))]
+            if not found:
+                cache[path] = ('NOFILE', None)
+            elif len(found) > 1:
+                cache[path] = ('AMBIG', found)
+            else:
+                with open(found[0], encoding='utf-8', newline='') as f:
+                    cache[path] = ('OK', f.read().split('\n'))
+        return cache[path]
+
+    total = {'OK': 0, 'FIX': 0, 'INSIDE': 0, 'SEVERAL': 0, 'NONE': 0, 'NOFILE': 0, 'AMBIG': 0}
+    planned = []  # (file, old text, new text)
+    failed = False
+    for rs in files:
+        with open(rs, encoding='utf-8', newline='') as f:
+            old = f.read()
+        counts = dict.fromkeys(total, 0)
+        out_lines = []
+        for ln, text in enumerate(old.split('\n'), 1):
+            edits = []  # (start, end, new digits) of the digit spans on this line
+            for m in DIGITS.finditer(text):
+                full = MARKER.match(text, m.start())
+                if full is None:
+                    continue
+                path, jline, name = full.group(1), int(full.group(2)), full.group(3)
+                state, jl = java_lines(path)
+                if state == 'NOFILE':
+                    counts['NOFILE'] += 1
+                    print(f'NOFILE\t{rs}:{ln}\t{path}:{jline}\t{name}')
+                    continue
+                if state == 'AMBIG':
+                    counts['AMBIG'] += 1
+                    print(f'AMBIG\t{rs}:{ln}\t{path}:{jline}\t{name}\troots: ' + ','.join(jl))
+                    continue
+                cands = candidates(jl, name)
+                if jline in cands:
+                    counts['OK'] += 1
+                elif len(cands) == 1 and cands[0] < jline <= body_end(jl, cands[0]):
+                    counts['INSIDE'] += 1
+                    print(f'INSIDE\t{rs}:{ln}\t{path}:{jline}\t{name}\tdeclaration: {cands[0]}'
+                          f'-{body_end(jl, cands[0])}')
+                elif len(cands) == 1:
+                    counts['FIX'] += 1
+                    print(f'FIX\t{rs}:{ln}\t{path}:{jline} -> {cands[0]}\t{name}')
+                    edits.append((m.start(2), m.end(2), str(cands[0])))
+                elif cands:
+                    counts['SEVERAL'] += 1
+                    print(f'SEVERAL\t{rs}:{ln}\t{path}:{jline}\t{name}\tcandidates: '
+                          + ','.join(map(str, cands)))
+                else:
+                    counts['NONE'] += 1
+                    print(f'NONE\t{rs}:{ln}\t{path}:{jline}\t{name}')
+            for s, e, d in reversed(edits):
+                text = text[:s] + d + text[e:]
+            out_lines.append(text)
+        new = '\n'.join(out_lines)
+        print(f'# {rs}: ' + ', '.join(f'{k} {v}' for k, v in counts.items()))
+        for k in total:
+            total[k] += counts[k]
+        if new != old:
+            same_shape = (blank(old) == blank(new)
+                          and len(DIGITS.findall(old)) == len(DIGITS.findall(new)))
+            if not same_shape:
+                print(f'java-marker-fix: {rs}: a byte other than marker digits would change',
+                      file=sys.stderr)
+                failed = True
+            planned.append((rs, old, new))
+    print('# total: ' + ', '.join(f'{k} {v}' for k, v in total.items())
+          + f'; files to change: {len(planned)}')
+    if failed:
+        print('java-marker-fix: nothing written', file=sys.stderr)
+        return 1
+    if not write:
+        return 0
+    inside = [rs for rs in files
+              if os.path.commonpath([REPO, os.path.realpath(rs)]) == REPO]
+    if inside:
+        for rs in inside:
+            print(f'java-marker-fix: {rs} is under the repository {REPO}; tree files change only '
+                  'through scripts/try-swap-test (run --write on copies)', file=sys.stderr)
+        print('java-marker-fix: nothing written', file=sys.stderr)
+        return 1
+    for rs, old, new in planned:
+        d = os.path.dirname(os.path.abspath(rs))
+        tmp = os.path.join(d, '.' + os.path.basename(rs) + '.java-marker-fix.tmp')
+        with open(tmp, 'w', encoding='utf-8', newline='') as f:
+            f.write(new)
+        if os.path.getsize(tmp) == 0:
+            os.remove(tmp)
+            print(f'java-marker-fix: {rs}: empty output, nothing written for it', file=sys.stderr)
+            return 1
+        os.chmod(tmp, os.stat(rs).st_mode & 0o7777)
+        os.replace(tmp, rs)
+        print(f'wrote {rs}')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
