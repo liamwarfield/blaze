@@ -42,7 +42,7 @@ struct LabelInner {
     /// The name and repository of the package.
     package_identifier: PackageIdentifier,
     /// The name of the target within the package. Canonical.
-    name: Arc<str>,
+    name: blaze_util::thin_str::ThinStr,
     hash: u64,
 }
 
@@ -371,7 +371,7 @@ impl Label {
         let hash = stable_hash(&(name, package_identifier.cached_hash()));
         let inner = LabelInner {
             package_identifier,
-            name: Arc::from(name),
+            name: blaze_util::thin_str::ThinStr::new(name),
             hash,
         };
         Label(INTERNER.intern(hash, inner))

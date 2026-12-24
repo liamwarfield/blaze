@@ -6,7 +6,7 @@
 //! blaze_packages (`build::unix_glob`), above this crate; blaze_packages implements it for
 //! `dyn SyscallCache` (`readdir` and `statIfFound(path)`, which follows symlinks).
 
-use std::collections::HashMap;
+use blaze_util::FastHashMap as HashMap;
 use std::io;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -448,13 +448,8 @@ struct LoadingCache<K, V> {
 impl<K: Eq + std::hash::Hash + Clone, V: Clone> LoadingCache<K, V> {
     fn new() -> Self {
         Self {
-            map: HashMap::new(),
+            map: HashMap::default(),
         }
-    }
-
-    /// `invalidateAll()`, dropping the map's memory too.
-    fn clear(&mut self) {
-        self.map = HashMap::new();
     }
 
     /// `getIfPresent(key)`: `None` while the key is still being computed.
@@ -492,6 +487,52 @@ impl<K: Eq + std::hash::Hash + Clone, V: Clone> LoadingCache<K, V> {
     }
 }
 
+/// The number of shards of a [`ShardedCache`].
+const CACHE_SHARDS: usize = 64;
+
+/// A [`LoadingCache`] in locked shards.
+///
+/// PORT: no Java counterpart (performance): Caffeine's cache is a `ConcurrentHashMap`; one lock
+/// over the whole map is contended when every evaluator thread stats files.
+struct ShardedCache<K, V>(Box<[Mutex<LoadingCache<K, V>>]>);
+
+impl<K, V> ShardedCache<K, V>
+where
+    K: Eq + std::hash::Hash + Clone + Send + 'static,
+    V: Clone + Send + Sync + 'static,
+{
+    fn new() -> Self {
+        ShardedCache(
+            (0..CACHE_SHARDS)
+                .map(|_| Mutex::new(LoadingCache::new()))
+                .collect(),
+        )
+    }
+
+    fn lock(&self, key: &K) -> std::sync::MutexGuard<'_, LoadingCache<K, V>> {
+        // The high bits: the map uses the low ones (and the top seven) of the same hash.
+        let shard = (blaze_util::fast_hash_one(key) >> 40) as usize % CACHE_SHARDS;
+        self.0[shard].lock().unwrap()
+    }
+
+    /// `invalidateAll()`, dropping the maps' memory too. Many entries are dropped on a thread of
+    /// their own: the caller does not need the memory now (Java leaves it to the collector).
+    fn clear(&self) {
+        let maps: Vec<_> = self
+            .0
+            .iter()
+            .map(|shard| std::mem::take(&mut shard.lock().unwrap().map))
+            .collect();
+        if maps.iter().map(HashMap::len).sum::<usize>() < 4096 {
+            return;
+        }
+        // If the thread cannot be started, the closure (and the maps with it) is dropped here.
+        let _ = std::thread::Builder::new()
+            .name("syscall-cache-clear".to_owned())
+            .spawn(move || drop(maps));
+    }
+}
+
 /// `FileStatus` or `IOException` (`NO_STATUS` is `Ok(None)`).
 type StatResult = Result<Option<FileStatus>, Arc<io::Error>>;
 /// `Collection<Dirent>` or `IOException`.
@@ -508,17 +549,17 @@ type ReaddirResult = Result<Arc<SortedDirents>, Arc<io::Error>>;
 // PORT: skipped (rust-idiom): a sizing hint nobody can observe (its value's source is skipped at blaze_runtime/src/workspace.rs:28): DefaultSyscallCache.Builder.setInitialCapacity
 // PORT: skipped (rust-idiom): the NO_STATUS sentinel is `Ok(None)` (`StatResult`), and the sentinel's methods are never called: DefaultSyscallCache.FakeFileStatus.getLastChangeTime, DefaultSyscallCache.FakeFileStatus.getNodeId, DefaultSyscallCache.FakeFileStatus.getLastModifiedTime, DefaultSyscallCache.FakeFileStatus.getSize, DefaultSyscallCache.FakeFileStatus.isDirectory, DefaultSyscallCache.FakeFileStatus.isFile, DefaultSyscallCache.FakeFileStatus.isSpecialFile, DefaultSyscallCache.FakeFileStatus.isSymbolicLink
 pub struct DefaultSyscallCache {
-    stat_cache: Mutex<LoadingCache<(Path, Symlinks), StatResult>>,
+    stat_cache: ShardedCache<(Path, Symlinks), StatResult>,
     /// Caches the result of `readdir(<path>, Symlinks.NOFOLLOW)` calls.
-    readdir_cache: Mutex<LoadingCache<Path, ReaddirResult>>,
+    readdir_cache: ShardedCache<Path, ReaddirResult>,
 }
 
 // Java: com/google/devtools/build/lib/skyframe/DefaultSyscallCache.java:61 DefaultSyscallCache.<init>
 impl Default for DefaultSyscallCache {
     fn default() -> Self {
         DefaultSyscallCache {
-            stat_cache: Mutex::new(LoadingCache::new()),
-            readdir_cache: Mutex::new(LoadingCache::new()),
+            stat_cache: ShardedCache::new(),
+            readdir_cache: ShardedCache::new(),
         }
     }
 }
@@ -536,7 +577,7 @@ impl DefaultSyscallCache {
     // Java: com/google/devtools/build/lib/skyframe/DefaultSyscallCache.java:319 DefaultSyscallCache.statImpl
     fn stat_get(&self, path: &Path, symlinks: Symlinks) -> StatResult {
         let key = (path.clone(), symlinks);
-        let (lock, owner) = match self.stat_cache.lock().unwrap().start_or_get(&key) {
+        let (lock, owner) = match self.stat_cache.lock(&key).start_or_get(&key) {
             Ok(v) => return v,
             Err(pair) => pair,
         };
@@ -544,26 +585,21 @@ impl DefaultSyscallCache {
             .get_or_init(|| path.stat_if_found(symlinks).map_err(Arc::new))
             .clone();
         if owner {
-            self.stat_cache
-                .lock()
-                .unwrap()
-                .finish(&key, &lock, res.clone());
+            self.stat_cache.lock(&key).finish(&key, &lock, res.clone());
         }
         res
     }
 
     /// `statCache.getIfPresent(key)`.
     fn stat_get_if_present(&self, path: &Path, symlinks: Symlinks) -> Option<StatResult> {
-        self.stat_cache
-            .lock()
-            .unwrap()
-            .get_if_present(&(path.clone(), symlinks))
+        let key = (path.clone(), symlinks);
+        self.stat_cache.lock(&key).get_if_present(&key)
     }
 
     /// `readdirCache.get(path)`.
     // Java: com/google/devtools/build/lib/skyframe/DefaultSyscallCache.java:329 DefaultSyscallCache.readdirImpl
     fn readdir_get(&self, path: &Path) -> ReaddirResult {
-        let (lock, owner) = match self.readdir_cache.lock().unwrap().start_or_get(path) {
+        let (lock, owner) = match self.readdir_cache.lock(path).start_or_get(path) {
             Ok(v) => return v,
             Err(pair) => pair,
         };
@@ -576,8 +612,7 @@ impl DefaultSyscallCache {
             .clone();
         if owner {
             self.readdir_cache
-                .lock()
-                .unwrap()
+                .lock(path)
                 .finish(path, &lock, res.clone());
         }
         res
@@ -585,7 +620,7 @@ impl DefaultSyscallCache {
 
     /// `readdirCache.getIfPresent(path)`.
     fn readdir_get_if_present(&self, path: &Path) -> Option<ReaddirResult> {
-        self.readdir_cache.lock().unwrap().get_if_present(path)
+        self.readdir_cache.lock(path).get_if_present(path)
     }
 
     // Java: com/google/devtools/build/lib/skyframe/DefaultSyscallCache.java:258 DefaultSyscallCache.ofStat
@@ -672,7 +707,7 @@ impl SyscallCache for DefaultSyscallCache {
     // Java: com/google/devtools/build/lib/skyframe/DefaultSyscallCache.java:263 DefaultSyscallCache.clear
     fn clear(&self) {
         // Drop not just the memory of the FileStatus objects but the maps themselves.
-        self.stat_cache.lock().unwrap().clear();
-        self.readdir_cache.lock().unwrap().clear();
+        self.stat_cache.clear();
+        self.readdir_cache.clear();
     }
 }

@@ -3,9 +3,10 @@
 use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
 use blaze_util::string_encoding::internal_to_unicode;
+use blaze_util::thin_str::ThinStr;
 
 use crate::os_path_policy::{HOST_POLICY, NORMALIZED, OsPathPolicy};
 
@@ -23,8 +24,7 @@ fn additional_separator_char() -> u8 {
 }
 
 static EMPTY_FRAGMENT: LazyLock<PathFragment> = LazyLock::new(|| PathFragment {
-    normalized_path: Arc::from(""),
-    drive_str_length: 0,
+    normalized_path: ThinStr::new(""),
 });
 
 /// A normalized path, absolute or relative, using the host (Unix) path style (Java
@@ -33,7 +33,7 @@ static EMPTY_FRAGMENT: LazyLock<PathFragment> = LazyLock::new(|| PathFragment {
 /// Strings are normalized with '.' and '..' removed and resolved (if possible), any multiple
 /// slashes ('/') removed, and any trailing slash also removed. All paths are case-sensitive.
 ///
-/// The value is immutable and cheap to clone (one `Arc<str>`). Equality, hashing and ordering are
+/// The value is immutable and cheap to clone (one [`ThinStr`]). Equality, hashing and ordering are
 /// those of the normalized string; ordering is byte-wise, which equals Java's `String.compareTo`
 /// on Bazel's internal (Latin-1 coded raw UTF-8) strings.
 ///
@@ -46,10 +46,9 @@ static EMPTY_FRAGMENT: LazyLock<PathFragment> = LazyLock::new(|| PathFragment {
 // Java: com/google/devtools/build/lib/vfs/PathFragment.java:209 PathFragment.UnixStyleAbsolutePathFragment.<init>
 // PORT: skipped (platform): Windows only: PathFragment.WindowsStyleAbsolutePathFragment.<init>
 pub struct PathFragment {
-    normalized_path: Arc<str>,
-    /// 0 for relative paths (Java `RelativePathFragment`), 1 for Unix-style absolute paths (Java
-    /// `UnixStyleAbsolutePathFragment`).
-    drive_str_length: u8,
+    /// Its tag is the drive string's length: 0 for relative paths (Java `RelativePathFragment`),
+    /// 1 for Unix-style absolute paths (Java `UnixStyleAbsolutePathFragment`).
+    normalized_path: ThinStr,
 }
 
 /// Indicates that a path fragment's base name had invalid characters.
@@ -107,16 +106,15 @@ impl PathFragment {
             path.to_owned()
         };
         let drive_str_length = os_path_policy.get_drive_str_length(&normalized_path);
-        Self::make_path_fragment(Arc::from(normalized_path), drive_str_length)
+        Self::make_path_fragment(&normalized_path, drive_str_length)
     }
 
     // Java: com/google/devtools/build/lib/vfs/PathFragment.java:146 PathFragment.makePathFragment
     // PORT: skipped (rust-idiom): the subclasses are the `drive_str_length` field (0 RelativePathFragment, 1 UnixStyleAbsolutePathFragment, 3 WindowsStyleAbsolutePathFragment): PathFragment.RelativePathFragment.getDriveStrLength, PathFragment.UnixStyleAbsolutePathFragment.getDriveStrLength, PathFragment.WindowsStyleAbsolutePathFragment.getDriveStrLength
-    fn make_path_fragment(normalized_path: Arc<str>, drive_str_length: usize) -> PathFragment {
+    fn make_path_fragment(normalized_path: &str, drive_str_length: usize) -> PathFragment {
         match drive_str_length {
             0 | 1 | 3 => PathFragment {
-                normalized_path,
-                drive_str_length: drive_str_length as u8,
+                normalized_path: ThinStr::with_tag(normalized_path, drive_str_length as u8),
             },
             _ => panic!(
                 "normalizedPath: {}, driveStrLength: {}",
@@ -129,7 +127,7 @@ impl PathFragment {
         if normalized_path.is_empty() && drive_str_length == 0 {
             return Self::empty_fragment();
         }
-        Self::make_path_fragment(Arc::from(normalized_path), drive_str_length)
+        Self::make_path_fragment(normalized_path, drive_str_length)
     }
 
     /// Creates a new path fragment, where the caller promises that the path is normalized.
@@ -140,21 +138,13 @@ impl PathFragment {
         if normalized_path.is_empty() {
             Self::empty_fragment()
         } else {
-            Self::make_path_fragment(
-                Arc::from(normalized_path),
-                OS.get_drive_str_length(normalized_path),
-            )
+            Self::make_path_fragment(normalized_path, OS.get_drive_str_length(normalized_path))
         }
     }
 
     /// Returns the normalized path string.
     // Java: com/google/devtools/build/lib/vfs/PathFragment.java:175 PathFragment.getPathString
     pub fn get_path_string(&self) -> &str {
-        &self.normalized_path
-    }
-
-    /// Returns the normalized path string as a shared `Arc<str>`.
-    pub fn get_path_arc(&self) -> &Arc<str> {
         &self.normalized_path
     }
 
@@ -167,13 +157,13 @@ impl PathFragment {
     /// Returns 0 for relative paths (e.g. "a/b") and 1 for Unix-style absolute paths (e.g. "/a/b").
     // Java: com/google/devtools/build/lib/vfs/PathFragment.java:187 PathFragment.getDriveStrLength
     pub fn get_drive_str_length(&self) -> usize {
-        self.drive_str_length as usize
+        self.normalized_path.tag() as usize
     }
 
     /// Returns true if both values share the same underlying allocation (Java reference
     /// equality, `isSameInstanceAs`).
     pub fn ptr_eq(a: &PathFragment, b: &PathFragment) -> bool {
-        Arc::ptr_eq(&a.normalized_path, &b.normalized_path)
+        ThinStr::ptr_eq(&a.normalized_path, &b.normalized_path)
     }
 
     fn bytes(&self) -> &[u8] {
@@ -243,7 +233,7 @@ impl PathFragment {
             } else {
                 other.to_owned()
             };
-            return Self::make_path_fragment(Arc::from(normalized_path), other_drive_str_length);
+            return Self::make_path_fragment(&normalized_path, other_drive_str_length);
         }
         let mut new_path = if self.normalized_path.len() == self.get_drive_str_length() {
             format!("{}{}", self.normalized_path, other)
@@ -282,7 +272,7 @@ impl PathFragment {
         } else {
             format!("{}/{}", self.normalized_path, base_name)
         };
-        Self::make_path_fragment(Arc::from(new_path), self.get_drive_str_length())
+        Self::make_path_fragment(&new_path, self.get_drive_str_length())
     }
 
     /// Returns the parent directory. For a single relative segment this is the empty fragment;
@@ -920,7 +910,7 @@ fn check_base_name(base_name: &str) {
 // Java: com/google/devtools/build/lib/vfs/PathFragment.java:493 PathFragment.equals
 impl PartialEq for PathFragment {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.normalized_path, &other.normalized_path)
+        ThinStr::ptr_eq(&self.normalized_path, &other.normalized_path)
             || self.normalized_path == other.normalized_path
     }
 }

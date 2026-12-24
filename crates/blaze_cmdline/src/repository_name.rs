@@ -237,6 +237,14 @@ impl RepositoryName {
         &self.0.name
     }
 
+    /// Whether this canonical name is `<module_name>+` with any suffix: the repository of some
+    /// version of that module (Java writes `getName().startsWith(moduleName + "+")`).
+    pub fn is_of_module(&self, module_name: &str) -> bool {
+        // The separator first: it rules most names out without reading the prefix.
+        let name = self.get_name().as_bytes();
+        name.get(module_name.len()) == Some(&b'+') && name.starts_with(module_name.as_bytes())
+    }
+
     /// Returns the marker file name for this repository.
     // Java: com/google/devtools/build/lib/cmdline/RepositoryName.java:221 RepositoryName.getMarkerFileName
     pub fn get_marker_file_name(&self) -> String {
