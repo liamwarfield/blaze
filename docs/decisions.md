@@ -9362,3 +9362,73 @@ Each entry: date, decision, why, who decided.
   Twentieth clean of the build directory: 84 GB to 120 GB free at 07:21.
   B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
   alone.
+- 2026-12-24, 08:14. **Eighteen landings since 07:29, each checked by root against the tree's sums and its step log; rulings.**
+  Landed (tree file sums as sha256 prefixes; all uncommitted, for checkpoint 63):
+  the patch owner's si1-r1 (blaze_util thread_interrupt.rs 2c462a43, blaze_exec
+  dynamic/branch.rs 2178a852, dynamic_spawn_strategy.rs 2e4eed9c,
+  worker/worker_lifecycle_manager.rs 410554c8, blaze_runtime commands/build.rs 788e8af9; 2, 13,
+  4 passed) and bc1 (blaze_repo_rules starlark/base_external_context.rs dd74ac9e; 6);
+  the config owner's r33 (blaze_sky_loading diff_awareness.rs dcf1ce5d and its test a811e78e,
+  blaze_sky_top incremental.rs 8e4caefe; 12, 21, 4);
+  the engine owner's row 62 (blaze_skyframe evaluator.rs 1523ea08, environment.rs 5713ebf6,
+  deferring_lookup_test.rs e28da789; skyframe 788 passed and 17 ignored, sky_top 2844 passed, 0
+  failed, 12 ignored, rewinding 31 passed and 6 ignored), its graph read
+  (in_memory_graph.rs 425155cc with `get_value_for_diff` and `get_done_value`, its test
+  49ec8d92; 6, then 794 and 17 ignored) and the comment step on top (evaluator.rs 1c14bd99,
+  deferring_lookup_test.rs cc94327c; 1, 794);
+  the execution owner's row 67 site 1 (blaze_exec symlink_tree_helper.rs 44308a23,
+  runfiles_tree_updater.rs c8c6f5d2, symlink_tree_strategy.rs ab60db33, its test 6e06cc10; 8,
+  4) and sites 3 and 6 (blaze_sky_exec skyframe_action_executor.rs 090258db; 51 passed and 1
+  ignored as before, then 1); row 67 is done except two sites behind pto;
+  the blaze_util owner's rc1 (java_regex.rs 9b807823, blaze_bep metrics_collector.rs 655355ac;
+  1, 1), rc3 (java_regex.rs f8d4406d; 1, 1) and rc4 (thread_interrupt.rs 08061e4f; 8): the four
+  "output not saved" comments of row 44 now cite the saved records;
+  the query owner's comment follow-up s1c (12, 4), R26a (blaze_query_engine
+  java_concurrent_hash_map.rs 74b0473e: its own string hash is gone, an alias of blaze_util's one
+  port stays for callers in other crates; blaze_cquery post_analysis_query_environment.rs
+  5dd21176; 12, 51, 4) and row 29 (6eefb556, 23ce87fb; 12, 51, 4);
+  the server owner's row 18 (blaze_runtime commands/build.rs 833f610c, bep.rs 79e1cec8,
+  project_options.rs c64990f3, bugreport.rs a40f996d, new tests/build_crash_stop_request_test.rs
+  fd5512c3; held run red on its own assertion after the injected crash, then 2, 32 passed and 7
+  ignored as before, 6, 1) and row 110 (bugreport.rs 024f1f38: a crash record is no longer taken
+  from any other record when its own is missing; held run 0 passed and 2 failed, then 21 passed
+  and 7 ignored, 2, 1), which also closes the engine owner's matching row;
+  the remote owner's permit step (blaze_remote byte_stream_uploader.rs a53d8f4e and its test
+  c31589b9; twenty single-test runs passed, then 27 and 191);
+  Analysis 2's comment step for three rows (blaze_sky_top skyframe_executor.rs 25f5b068,
+  incremental.rs 66667a75, tests/sync_interrupted_test.rs 0eb8b2f9; 3).
+  Rulings.
+  (1) Execution, row 67 sites 3 and 6: root's ruling that they use JVM cast text from the class
+  record is withdrawn. The owner showed that every producer passes an artifact and that a class
+  map would need guessed names; the sites are `unreachable!` with producer notes.
+  (2) Analysis 2, row 56: not a gap. With complete diff information the first interruptible point
+  of a sync at the pin is FileSystemValueCheckerInferringAncestors.processEntries
+  (SkyframeExecutor.java:3827 to :3935 to :1660), read by root; the test's name and doc were
+  recut to say so, its assertions unchanged.
+  (3) Config: row 24's third cut (r24c.diff 26bd2e75) has root's yes after a compare with the
+  copy root read (two comment lines differ); it waits for the blaze_sky_top owner's own yes.
+  Row 25's plan is accepted (no re-sort; its staged diff goes to a read-only review before it
+  runs).
+  (4) Remote: the EINTR row is one step of five files. An error of kind Interrupted counts as a
+  thread interrupt only when it carries no OS error code; a flush that fails with an interrupted
+  system call is retried. The held run is released. The landing diff comes back with one copy of
+  the retry helper instead of two; root had accepted a second local copy in the plan and
+  withdrew that. The matching request for blaze_repo_fetch errors.rs is routed to its owner.
+  (5) Cast texts in blaze_rules: nine sites that no caller can reach with a wrong value become
+  `unreachable!` with producer notes (cca1.diff b358abb1, released). The Class.cast record tool
+  (scripts/java-class-cast-record) failed in its one run on a compiler flag root's read had
+  missed; version 2 (a483b6c8, three changes, compared by root against the kept first version)
+  is released for one run into a new directory. The class-name probe on the oracle waits for a
+  corrected cache path. A class name for a File or root value may come from the pin's
+  declarations where one Blaze kind maps to exactly one Java class; those texts are listed for
+  the user as texts without a run record.
+  (6) Server: row 19 is closed as already in the tree (checked by root's greps). New row 113:
+  `mod` posts no NoBuildEvent and NoBuildRequestFinishedEvent (ModCommand.java:127, :136).
+  (7) blaze_analysis: Java checks that `transform_func` is a function before the allowlist
+  check; the request is routed to the owner as a plan-note-first row.
+  (8) Several swaps were released ahead on mechanical conditions (the held run red on its own
+  assertion, the tree restored, the staged sums unchanged): rows 18, 110, 68, R26a, 29, s1c.
+  Cleans of the build directory: the twenty-first took 95 GB to 119 GB free; the twenty-second
+  was started at 87 GB and waits for a moment without a running step.
+  B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
+  alone.
