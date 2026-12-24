@@ -7904,3 +7904,66 @@ Each entry: date, decision, why, who decided.
   user's list.
   Disk: clean done 18:41 (84 to 122 GB); another queued 18:52.
   B-4 and pto are with the user, unanswered.
+
+- 2026-12-23, 19:16. **Three reviews of checkpoint 59, all STOP; their routing; landings since
+  18:57; rulings.**
+  (a) Reviews, read-only, each bound to a99b8abe (range 678f764d..a99b8abe); root overrules
+  none.
+  `docs/reviews/2026-12-23-engine-exec-59.md`: STOP on one finding, the second half of B-4
+  (`skyframe_action_executor.rs:1482-1503` against `SkyframeActionExecutor.java:355-357`), open
+  for the fifth checkpoint; lifted by the step in the tree or the user's recorded decision. K-1
+  closed; K-2 carried; concurrency, `java_random`, the process environment and the depth-first
+  include scanner agree with what they cite; seven texts without a record (its list U).
+  `docs/reviews/2026-12-23-runtime-remote-59.md`: STOP on F1 (S1, the output service's
+  start_build, finalize_build and clean turn an interruption into the ordinary failure), F2 (S2,
+  a RejectedExecutionException after release returned as the operation's io::Error), F3 (S2,
+  three refused host JVM arguments without a row), F4 (S1, the in-process server runs with the
+  client's environment, blaze.cc:1328-1402 dropped). se-c holds.
+  `docs/reviews/2026-12-23-loading-analysis-query-59.md`: STOP on A1 (S1, aquery's two dumps
+  panic on an aspect whose base is not a rule; Java checks inside dumpSingleAction,
+  ActionGraphDump.java:166), A2 (S1, the same dumps close the handler only on success;
+  AqueryProcessor.java:88, BuildTool.java:814-818), R1 (S2, the path-resolver factory missing
+  under a stale "skipped"). D3b, the enum class names, the protobuf texts, the thread count's
+  choice and constraint enforcement match.
+  (b) Routing. F1: remote-9's (a2) for clean, and one four-owner step for start_build and
+  finalize_build: exec-6's `AbruptExitOrInterrupted { Abrupt(AbruptExitException), Interrupted }`
+  in blaze_exec (its part read by root, mos.diff 1303d3e7...), remote-9's impl, Analysis 2's
+  forward in blaze_sky_top, server-5's four matches in blaze_runtime build.rs; remote-9 runs it
+  after root has read all four parts. The `unreachable!` Interrupted arm in
+  `prepare_for_execution_with_action_cache` is accepted as an invariant of Blaze's own helper:
+  at the pin prepareForExecution has one caller (BuildTool.java:627) and Java's cquery does not
+  reach it. F2: remote-9's step (b), the crash form, moved up. F3: row texts from server-5 for
+  the trust and key store arguments; `-DBAZEL_TRACK_SOURCE_DIRECTORIES` is not JVM-bound and
+  gets a port plan, no row. F4: server-5's port of PrepareEnvironmentForJvm for all three modes,
+  plan first. A1 and A2: query-6's D step 4, first after lv2. R1: the five pieces already
+  ordered (ArtifactPathResolver in blaze_actions, approved; blaze_bep; blaze_remote; the factory
+  in blaze_sky_top; blaze_runtime bep.rs), now with priority. The non-blocking findings went to
+  their owners as rows for their REMAINING.md.
+  (c) Ruling on the engine review's R-1: the reason for refusing
+  `--experimental_async_execution` does not hold. `docs/not-ported.md`'s row of 2026-12-12 is
+  rewritten as a recorded deviation with the port owed, and the meter row of 2026-12-13 keeps
+  only its first reason (the garbage-collection listener). The flag is ported on OS threads:
+  WorkStealingThreadPoolExecutor with its JUnit test (I3), the meter's two bounds and the
+  dynamic module's branch (exec-6), the include pool (test-port), the executor's choice and the
+  refusal's removal last (server-5). Root read ActionConcurrencyMeter.java:135-164: without a
+  notification the meter admits minActiveAction actions and no more.
+  (d) Landings verified by root from tree sums and logs (next checkpoint): query-6's lv1 (423
+  passed, 0 failed, 0 ignored), config's dtl (1109, 0, 3), exec-6's Part A (189, 0, 6; a first
+  try failed on a guessed expected cause and was restored), Analysis 2's rwst-a (1, 0, 0) and
+  rwsa (6, 0, 0), both comment-only, I3's SynchronousQueue step (115, 0, 0). All focused runs.
+  (e) Record: I3's `record-interrupt.txt` (207a82d3..., the oracle's JDK): of a pool thread's
+  leftover interrupt flag only a forked task sees it; blaze_util agrees as it is; no step. Tool
+  committed (423bd333).
+  (f) Rulings. A marker cites the line holding the method's name; the inner line goes in the
+  prose under it (exec-6's marker step remade for four cites). A new type that arrives with
+  its first tests needs no held-back run: its only red is a check failure, which is not a held
+  result (the patch owner's ArtifactPathResolver step). exec-6's Part B plan (the interrupt
+  path of FilesystemValueChecker: visitTree on its pool, batch_stat's interruption, the fixed
+  pool with interruptibleShutdown) is accepted; ExecutorUtil.interruptibleShutdown gets one
+  port, in blaze_util by I3, and blaze_runtime's copy goes.
+  (g) Correction to the 12:36 entry (the loading review's M1): the sum 7bd7b1f1363e... cited
+  there for ea-8's `probes/hash/RESULTS.md` is the sum of `RESULTS.md.r2`; the file the tests
+  cite has d41ac9dc6b9c38bc....
+  (h) The regression chain on blaze-a99b8ab started 19:03:27 and is running. Cleans: 18:24
+  (84 to 122 GB), 19:08 (86 to 127 GB).
+  B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
