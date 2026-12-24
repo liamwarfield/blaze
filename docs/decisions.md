@@ -8829,3 +8829,55 @@ Each entry: date, decision, why, who decided.
   The eleventh clean ended at 03:09 with 124 GB free.
   B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
   alone.
+- 2026-12-24, 03:40. **Landings since 03:11, DigestMap landed, the item B finding and its review, a record tool's write fault, a flaky test, recuts.**
+  Landed since the 03:11 entry, each read from disk (sums and log), all uncommitted for checkpoint
+  62: r49b (Analysis 2 with the sweep owner's yes: blaze_util java_exception.rs 47e5c3fb,
+  `simple_class_name`), uq2 (patch owner: blaze_actions action.rs d7702450; the uniquifier's two
+  failing inputs panic with the text of record bd3c903e), r28b (config with server-5's yes:
+  blaze_repo_rules exceptions.rs b79be505 and its test 0d7fdd0b; held run red on the class name),
+  rr2 step 3 (test-port: eleven files in blaze_rules, blaze_util, blaze_sky_top, blaze_runtime
+  and blaze_buildtool, the include-scanning pool and its callers), B1 (engine owner:
+  thread_pool_executor.rs 5da4a569 and its test 112e1a1c; 147 passed, one more than planned,
+  which is step 3's new queue-visitor test), dm1 (patch owner: blaze_collect digest_map.rs
+  e93ee69a, Cargo.toml 1ed02531, blaze_collect/Cargo.toml 0d0da579, Cargo.lock 823cfc26).
+  DigestMap: the re-check of the recut gave PASS (report ea67fcec, commit 71ef9454) with eight
+  S4 items; a second recut carried two of them into the tests, and root compared it (the code
+  lines are byte-equal without comments). With dm1 landed the DigestMap DEVIATION row is closed;
+  R-8 (insertKey's digest call, should blaze_util port the three-argument form) stays a row.
+  Item B (a parent blocked at the stop): the instrumented trial showed the cause. The stop
+  interrupted the configured target's thread while it was blocked in a dependency wait; its
+  next permit acquisition read the interrupt, the node was abandoned, and error bubbling chose
+  the outer aspect. The staged fix (fix.diff 392cbea1, evaluator.rs 88afb61c) makes the stop
+  skip threads that are inside a recorded dependency wait; an outside interrupt still reaches
+  every job thread. A Fable review of the staged diff gave PASS (report fb3b3b97, commit
+  6c2e4ade). Its F-1 (S2): the fault is narrowed, not closed; three paths remain (the requester
+  computes a running dep inline, the stack parked before its return to an inline parent, the
+  frame between its wait's end and its post-fetch step) and are MISSING rows for the engine
+  owner, who owes a note on the first two. Its F-3, recorded here: after the stop a skipped
+  configured-target frame may take its CPU permit again and write the INFO wait line, which
+  Java does not write. Root gave GO for the fix after its held run; a comment step follows.
+  Concurrent types: B2+F (4857fa48) and F-4 (66d6df82) have root's yes. F-4 is settled by a
+  record (the engine owner's record-names.txt 8c07264b: a thread-per-task executor's cancelled
+  task): no port, a test and a note. F3+F7 is recut (b94fd1d3) with a held run owed.
+  Fault found by the engine owner in a tool root had read: `scripts/java-concurrent-record/record`
+  wrote record.tmp, stderr.txt and classes/ into its fixed work directory whatever `--out` said.
+  The new version (60793c36) writes only into the `--out` directory and stops if anything is
+  there. Root's read had missed it.
+  A flaky test: rr2 step 3's fourth run failed in an existing blaze_buildtool test that shares
+  the process-wide server-log sink with another module's test. Root refused a narrower judge and
+  allowed the same filter with `--test-threads=1` for that step. The test is the execution
+  owner's row 61 (thread-local records, r61.diff 01c60487) and the like pattern in the skymeld
+  tests its row 62 (a lock held by the three readers, r62.diff f6d80047); both have root's yes
+  and run after its comment-only step (c3f2bff7).
+  Recuts ordered by root: r49 (Analysis 2) was stale against config's landed r29 and carried
+  its own class table for IO errors, which would have printed the wrong class for a missing
+  file; the recut 0b6e3cc1 uses the one table. r6 (server-5) would have left Bazel's check of
+  `--http_max_parallel_downloads` ported twice; the recut 6d23baf8 moves it to the command
+  environment and removes the copy in blaze_repo_rules. Markers on tests, helper types and
+  inner call sites were recut to prose in six steps.
+  server-5 has root's yes on r10 (c96f63d8), r13 (7c68bb60), r6 and r4 (bfc41dec), in that
+  order; config on r12a (both owners' yes files) and r12b. The probe slot went to server-5 for
+  one run of `sysprop-probe run-uq blaze` with the patch owner's binary 1ede9c71.
+  The twelfth clean started at 03:39 with 81 GB free.
+  B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
+  alone.
