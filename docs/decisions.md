@@ -8160,3 +8160,55 @@ Each entry: date, decision, why, who decided.
   unexpanded set; fixed with expandSet as BuildEventStreamer.java:488 does; nothing landed.
   (5) Disk: target cleaned at 20:58 (63 to 126 GB free) and again from 21:21.
   B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
+- 2026-12-23, 22:08. **Nineteen more steps landed; review 59's F2, F4, A1 and A2 closed in the tree; rulings.**
+  (1) Landed and checked from disk (tree sums, summed result lines, no "0 passed" line):
+  I3's K-2 (816 passed), step 3 (121) and step 1b (FutureTask and the thread-per-task
+  executor, 127); the patch owner's e2 (patch 0109, 184), B1 (127), e0 (29) and sf1 (comment
+  lines, 29); exec-6's lsr (27) and bc (10); Analysis 2's lu (411), ctc (1) and the joint bia
+  step with exec-6, server-5 and query-6's cquery file (nine files, 3+2+2); config's r23 (10);
+  remote-9's dc (293) and (a2) (10); server-5's F4-2 (18); sweep's piece (c) (65) and E1
+  (479); query-6's D4 (427). With the thirteen of the two entries before: thirty-two steps
+  since the suite of checkpoint 59.
+  (2) Review 59: F2 is closed in the tree ((b) and dc), F4 (F4-1 and F4-2), A1 and A2 (lv2 and
+  D4). F1: (a2) landed; start and finalize come in the four-owner step, which remote-9 runs
+  after server-5's recut on the build.rs that bia moved. F3: plan and files read; the oracle
+  record (track-dirs-probe 522f67e7, record 1b0bef69, seven cases) shows that the last
+  `-DBAZEL_TRACK_SOURCE_DIRECTORIES` flag wins and that a bare flag is the default; exec-6's
+  hunk (tsf.diff 6481b174) and server-5's six files are approved, the tests-only held run
+  first. R1: piece (c) landed; exec-6's move plan is asked. P1: query-6's row 2 approved
+  (r2.diff e77ba0ba), red run first. B-4 stays with the user.
+  (3) Rulings. One port of AbstractFuture and SettableFuture, in blaze_util
+  concurrent/listenable_future.rs, starting from blaze_remote's body (I3's row 7, with
+  remote-9's yes); one ThreadPoolExecutor (remote-9 removes its copy after I3's setters). An
+  `unreachable!` for a value no caller can pass is accepted only with a note that names every
+  site that could pass it, and no test of the unreachable arm (e0, errno 0). A comment keeps
+  no sentence its owner has evidence against (config's r17). A "left out" note is measured by
+  Bazel's callers at the pin, not Blaze's: Guava's direct executor service reaches `submit`
+  at RecursivePackageProviderBackedTargetPatternResolver.java:311, so I3 carries a MISSING
+  row. A library cite takes the form `// Java (<library> <version>): <path>:<line>
+  Class.method`. A diff fixes the line cites of the items it touches (exec-6's
+  TrackSourceDirectoriesFlag markers were two lines off). Java's Error and RuntimeException
+  split on a caught panic uses blaze_util's Throwable; where no payload carries a cause the
+  throwable is rethrown unchanged, with a note and a TEXT row (exec-6's h23, approved).
+  ThreadPerTaskExecutor.submit(Runnable) (RemoteExecutionCache.java:269) goes into I3's step
+  4b with ThreadPoolExecutor's submit, one body. New rows: server-5's 65 (the Critical Path
+  part printed after a failed sandbox setup: ExecutionTool.java:170-183 runs the modules in
+  order and SandboxModule throws before BuildSummaryStatsModule.executorInit) and a table of
+  the system properties Bazel's own code reads that `--host_jvm_args` can set.
+  (4) Faults. remote-9's dc failed once on its own test's expectation (the message lacked
+  ": " and the cause's message, ExecException.java:69-70); nothing landed until the test was
+  right. query-6's D4 step was refused by the stale-copy guard after its red run restored the
+  tree; staged copies are now written after the red run. config's r16 step ran no test (two
+  filters before `--`); the tree was restored and the script fixed. Root's faults: an
+  environment variable placed before `systemd-run` in a probe line (the unit does not inherit
+  it; exec-6 used --setenv), a wrong help range asked of server-5's probe tool (server-5
+  kept the right one) and a time in a message to exec-6 that was not a date read
+  (corrected). I3 counted ten callers of newThreadPerTaskExecutor; there are eleven
+  (WorkerSkyKeyComputeState.java:160), and its landing report carries the table of all.
+  (5) Probes: exec-6's Windows-sandbox Blaze record (8e948732) matches the oracle's on exit
+  codes and messages but for row 65. The slot went to server-5 for two oracle runs and is
+  now with exec-6 for the negative `--cache_computed_file_digests` run.
+  (6) Disk: 126 GB free after the clean that ended 21:34, 74 GB at 22:08; a third clean
+  waits for the tree lock. Commits: 72a5fedf, d149f268 (missing-features, 319 rows),
+  f2098ca6.
+  B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
