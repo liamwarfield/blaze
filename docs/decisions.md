@@ -7793,3 +7793,61 @@ Each entry: date, decision, why, who decided.
   line cites by I3; the machine had only 33.2.1.
   Disk: clean at 17:09 (95 to 127 GB); the next one started 17:25.
   B-4 and pto are with the user, unanswered.
+- 2026-12-23, 18:14. **Landings since 17:29, se-c's refusals, the order on one sky_top file, rulings.**
+  Landed and verified by root (tree sha256 and summed result lines; none committed as code):
+  the patch owner's ep1 (blaze_shell java_process.rs 2a1e0964, java_process_spawn_test.rs
+  c94e4c7d; log 20261223-174750-2151636: 23/0/0; its first run failed on its own test, bash
+  supplying a default PATH, so the test now reads the child's environment through
+  /usr/bin/env); sweep's ecn (47 files equal to stage-ecn/new-sums.txt 03d1600c; held log
+  20261223-172754-51202 0/1; step log 20261223-174114-2043543: 629/0/5;
+  `scripts/check-enum-class-names`: 70 declarations, 0 not ok); remote-9's G4e (log
+  20261223-173853-874219: 22/0/0); config's gte (held and step 43/0/2 each; step log
+  20261223-173653-606141); exec-6's rwd (13 files, comment rewords; log
+  20261223-173509-269926: 164/0/9); Analysis 2's dtc (`default_thread_count()` in
+  blaze_sky_top skyframe_executor.rs 47b468d7, SkyframeExecutor.java:381-385; red log
+  20261223-174631-2074161 0/2; landing log 20261223-180532-2839187: 2823/0/12); I3's rr2
+  step 1 (nine files in blaze_util concurrent: ExecutorUtil's shutdown helpers,
+  `shutdown_now` on the ExecutorService trait; held log 20261223-175018-2323941 and real log
+  20261223-180855-3211724: 885/0/17 each).
+  Commit cf6a0593: `scripts/jdk-thread-per-task-probe` (remote-9's); its record
+  `~/.cache/blaze/work/remote-9/jdk-thread-per-task/record.txt` 74dcfa7e (JDK 25.0.2).
+  se-c (server-5) has not landed. Run 1 failed on the crash test: Java's early-return
+  `afterCommand` sits in the `finally` outside `catch (Throwable)`
+  (BlazeCommandDispatcher.java:869-899), so `leave_command_try()` was added (an S1 found by
+  the step's own test). Run 2 failed on a second fixture without CredentialModule. Run 3 was
+  refused by its own base check after dtc moved skyframe_executor.rs; regenerated (staged
+  copy 5e08b77d, sec.diff f7fbcebb, swap.sh 84af822a), root compared (old staged to new
+  staged differs by dtc's lines only) and carried Analysis 2's yes over. config's gpc was
+  stopped by the same move before it swapped; regenerated (gpc_sky_top.diff b425176e),
+  compared the same way.
+  Order on blaze_sky_top skyframe_executor.rs: se-c, then gpc, then Analysis 2's rewords
+  (rwst-b); each later owner regenerates after root's "landed" line and sends sums first.
+  Approved, not yet landed: I3's rr2 step 2 (SynchronousQueue, results ported, step2.diff
+  51419b74); config's dtl (the one port of `DEFAULT_THREAD_COUNT`'s choice, in
+  blaze_sky_loading, dtl.diff 3b2bd645); Analysis 2's ect, rwan, rwst-a; query-6's
+  thread-count switch (24669dd3) after D3b; exec-6's Part A (pa.diff 97386817); remote-9's
+  4(a) (4a.diff 9a131321); test-port's rr2 step 2 (rr2s2.diff 58d51257); sweep's java_random;
+  the patch owner's b6p-hb and b6'.
+  Rulings: (a) One port of the thread-per-task executor, in blaze_util (I3's step 1b), for
+  the four synchronous users (SandboxHelpers.java:93-96, DynamicExecutionModule.java:83-85,
+  IncludeScanningModule.java:331-333, StarlarkBaseExternalContext.java:206-209);
+  blaze_remote keeps its async form (4(a)). Per-crate executors and name-bookkeeping schemes
+  were turned down. (b) Dynamic execution's pool is `Executors.newCachedThreadPool` with
+  "dynamic-execution-thread-%d" (DynamicExecutionModule.java:83-89), ported in blaze_util
+  (I3's step 4). (c) `LocalFileType`'s de-dup is three single-owner steps later; it is not a
+  route around pto. (d) A regeneration after the stale-copy guard that gives files
+  byte-identical to the approved sums needs no wait for root: one line, then the rerun.
+  (e) query-6's LabelVisitor plan (plan.md 5cb8237a) accepted with rulings D1-D5; exec-6's
+  logging batch in parts A, B, C (C behind pto). (f) The probe slot is with the patch owner
+  for two oracle-side probes (the environment order, X5 (a)); each tool comes to root with
+  its sum first. The next starlark-rust patch number is 0109. (g) A JDK text with no record:
+  I3 writes `scripts/java-concurrent-record/` (the allowCoreThreadTimeOut and AbortPolicy
+  texts, SynchronousQueue's match order), tool to root first. (h) server-5's in-process mode
+  gives the server the client's raw environment (Bazel's client adds LC_ALL and drops
+  LD_PRELOAD, LD_ASSUME_KERNEL, _JAVA_OPTIONS, JDK_JAVA_OPTIONS, JAVA_TOOL_OPTIONS): MISSING,
+  server-5 writes a plan after se-c2. (i) Possibly MISSING, exec-6 looks:
+  `SkyframeExecutor.PathResolverFactoryImpl.createPathResolverForArtifactValues`
+  (SkyframeExecutor.java:655-665), skipped at blaze_sky_top skyframe_executor.rs:202 for a
+  reason that no longer holds.
+  Disk: cleans done 17:39 (93 to 128 GB) and 18:12 (88 to 128 GB).
+  B-4 and pto are with the user, unanswered.
