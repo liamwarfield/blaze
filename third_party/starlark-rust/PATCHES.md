@@ -92,7 +92,7 @@ by adding.
 | 0085 | applied | Java's `StarlarkThread.push`/`pop` observation points (a push that overflows the stack is not seen) for the CPU profiler: `Evaluator::set_call_stack_hook` (`CallStackEvent::BeforePush`/`BeforePop`), `Evaluator::java_call_stack` (`JavaFrame`: function and Java's `fr.loc`), `Value::callable_name` |
 | 0086 | applied | Java's argument-check order also for builtins that are types (`as_type`: `range`, ...): a positional argument's type error before the arity |
 | 0087 | applied | with a call-stack hook installed, `len` and `type` (compiled to instructions) are call-stack entries, as every Java call is (`StarlarkThread.push`) |
-| 0088 | applied | with `--internal_starlark_utf_8_byte_strings=false`, an operation whose result counts UTF-16 code units (`len`, index, slice, `elems`, `find`/`index` family, `start`/`end` positions, `capitalize`/`title` of letters) fails loudly on a string holding a character outside the BMP; free with the flag true |
+| 0088 | applied | with `--internal_starlark_utf_8_byte_strings=false`, an operation whose result counts UTF-16 code units (`len`, index, slice, `elems`, `find`/`index` family, `start`/`end` positions, `capitalize`/`title` of letters) fails loudly on a string holding a character outside the BMP; free with the flag true; the loud check replaced by 0108 |
 | 0089 | applied | Java's `evalCall` order: the function expression (a method's `getattr`) and the callable check before the arguments; a builtin's argument errors as Java's `ArgumentProcessor` raises them while adding each argument (positional, named, `*`, `**`), raised before a later argument with effects is evaluated (also a `def`'s repeated parameter) |
 | 0090 | applied | `Evaluator::debugger_statement_heaps` and `FrozenHeap::referenced_heaps`: the heaps owning what a debugger statement can reach (K-1's table references them) |
 | 0091 | applied | with a debugger's statement marks, the frame's location is set to each statement's start (Java `Eval.exec` with `fr.dbg`), for "not callable" and the call-stack hook |
@@ -107,6 +107,7 @@ by adding.
 | 0100 | applied | `values::function::java_builtin_key`: the `(receiver, name)` of a builtin function or bound method, the key of Java's `MethodDescriptor` whose `getStarlarkType` `BuiltinFunction.getStarlarkType` returns (BuiltinFunction.java:59), as `java_param_types.tsv` keys it |
 | 0101 | applied | `NativeFunction` carries its Java receiver class name (`GlobalsBuilder::java_receiver`, `GlobalsBuilder::namespace`); `java_builtin_key` gives `(Some(receiver), name)` for it, as Java's one `BuiltinFunction` for BUILD `glob` and `native.glob` (StarlarkNativeModule.java:88) |
 | 0107 | applied | a type application with three or more arguments inside a type expression (Java `parseTypeApplication`, Parser.java:1213): new node `ExprP::IndexN` and `TypeExprUnpackP::IndexN`; `Index`/`Index2` and patch 0080 unchanged |
+| 0108 | applied | with `--internal_starlark_utf_8_byte_strings=false`, `len`, index, slice, `elems`, the `find`/`index`/`count`/`startswith`/`endswith` family and `strip` with characters compute in UTF-16 code units on a string holding a character outside the BMP (replaces 0088's loud check); a result holding an unpaired surrogate fails loudly at one site |
 
 Conformance (Bazel ScriptTest, `starlark_conformance run`; strict = Java ScriptTest semantics,
 resilient = aborted chunks re-run statement by statement):
@@ -474,6 +475,9 @@ the native stack; Blaze runs evaluation on threads with large stacks
 - Users: blaze_starlark `FileKind::dialect_with_options` / `eval::compile_with_options`
   (BZL_COMPILE's `shouldUseTypeSyntax`).
 - Test: `patch_0020_bazel_type_syntax`.
+- Amendment (with patch 0108's step): the constant `grammar_util::BLAZE_TYPE_SYNTAX_NOT_PORTED`
+  (a prefix for type syntax not ported yet) is removed: since patch 0030 nothing produces it, and
+  a name search over `crates/`, `third_party/` and `scripts/` found no user.
 
 ## 0021 — every binding of a frozen module
 
@@ -645,7 +649,8 @@ the native stack; Blaze runs evaluation on threads with large stacks
   never assigned (reads fail "referenced before assignment" until assigned). `validate.rs`
   allows it at top level. A non-identifier target fails with Java's "type annotations must have
   a single identifier on the left-hand side" (Parser.java:1586).
-  `grammar_util::BLAZE_TYPE_SYNTAX_NOT_PORTED` is no longer produced (kept: consumers name it).
+  `grammar_util::BLAZE_TYPE_SYNTAX_NOT_PORTED` is no longer produced (removed with patch 0108's
+  step: no consumer named it any more).
 - Users: blaze_starlark `syntax/resolver.rs` binds it (top-level rebinding, Java's "type
   annotation on 'x' may only appear at its first declaration").
 - Test: `patch_0030_var_statement`.
@@ -1715,7 +1720,12 @@ of Bazel's Starlark environments, so no BUILD or `.bzl` file can call it.
   can match by a surrogate, so those fail loudly too. O88-2: no `len` runs at compile time
   (patch 0083 removed the folds); a `len` of a constant in a function that never runs does not
   fail (test row).
-- Test: `patch_0088_utf16_units_outside_the_bmp`.
+- Test: `patch_0088_utf16_units_outside_the_bmp` (replaced by patch 0108's test).
+- Amendment (patch 0108): the loud check `java_utf16_check` and its callers are replaced by code
+  that computes in UTF-16 code units; the folds stay off. Two corrections to the list above:
+  `upper` and `lower` are ASCII only in Java (`Ascii.toUpperCase`, StringModule.java:175, :183),
+  as in Blaze, so they map nothing outside ASCII; and `count` without `start`/`end` counts units
+  as well (`"a😹b".count("")` is 5 in Java; 0088 gave 4 without a failure).
 
 ## 0089 — the callable check and the argument checks in Java's order
 
@@ -2239,3 +2249,41 @@ of Bazel's Starlark environments, so no BUILD or `.bzl` file can call it.
   `blaze_only_type_application_trailing_comma_error` and
   `blaze_only_type_application_of_three_without_type_checking`, and the Java-reading
   `blaze_only_dict_of_three_type_arguments_java_reading` (TypeResolver.java:164, :275).
+
+## 0108 — UTF-16 code units outside the BMP without byte strings
+
+- Gap: with `--internal_starlark_utf_8_byte_strings=false` Java's strings are UTF-16 and a
+  character outside the BMP is two code units; patch 0088 made every operation whose result
+  counts units fail loudly on such a string. In Bazel such a character gets into a string only
+  through `json.decode` of `\u` escapes with the flag false: files are read one char per byte in
+  both modes, and the flag is read only at StringModule.java:332 (the strip matcher) and
+  Json.java:353, :563, :571 (the decoder).
+- Ruling (root, 2026-12-23, option B): compute in code units now; a result that holds an unpaired
+  surrogate fails loudly at one site; a string form that keeps code units (option A) is listed
+  for the user.
+- Fix: `values/types/string/str_type.rs`: `java_utf16_mode(eval, s)` (the flag false and a
+  4-byte UTF-8 sequence in `s`; with the flag true one test of the evaluator's flag) and helpers
+  over `encode_utf16` units: `java_substring_indices` (StringModule.java:111, EvalUtils.java:63
+  `toIndex`), `java_utf16_find` / `java_utf16_string_find` (:568 `stringFind`),
+  `java_utf16_count` (:906; an empty `sub` counts `end - start + 1`), `java_utf16_affix`
+  (:1071, :988), `java_utf16_len`, `java_utf16_index` (EvalUtils.java:494-497 with
+  `getSequenceIndex`, :45: the error text counts units), `java_utf16_slice` (`apply_slice` over
+  the units; steps and reversal included), `java_utf16_elems` (:932) and `java_utf16_strip`
+  (:213, :222 with `CharMatcher.anyOf`). `java_utf16_string(units, java)` turns units back into
+  a string; when they hold an unpaired surrogate it panics with `unported!`'s text, `blaze: not
+  ported yet: <Java method>: a result that holds an unpaired surrogate (UTF-16) with
+  --internal_starlark_utf_8_byte_strings=false`, the one failure site, with a `PORT: not ported
+  yet:` note naming what a string form with code units would also cover: everything done with
+  such a value afterwards, including its `json.encode` (U+FFFD, Json.java:306) and its printing
+  (`?`). Callers: `InstrLen` and the `len` builtin, `InstrArrayIndex`, `InstrSlice`, `elems`,
+  `find`, `rfind`, `index`, `rindex`, `count`, `startswith`, `endswith` (whenever the receiver
+  holds such a character, with or without `start`/`end`), and `strip`/`lstrip`/`rstrip` when
+  `chars` holds one too. `capitalize` and `title` lose 0088's checks: `java_to_upper_case` and
+  `java_is_letter` already treat a character outside the BMP as Java treats its surrogates.
+- Folds: `eval/compiler/expr.rs` still does not index or slice such a string at compile time; the
+  compiler does not know the evaluator's flag.
+- Rows (`~/.cache/blaze/work/debugger-fix/x3-probe/out/oracle-x3.txt`, sha256 5da09add…, the
+  oracle with the flag false, strings made by `json.decode`; each value fingerprinted as
+  `[len, hash]`, Java's `String.hashCode`): every value row equals the record; each row whose
+  result holds an unpaired surrogate fails at the one site.
+- Test: `patch_0108_utf16_code_units_outside_the_bmp`.
