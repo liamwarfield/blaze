@@ -8354,3 +8354,39 @@ Each entry: date, decision, why, who decided.
   (7) The re-check by review 59's three roles waits for checkpoint 61, which is to hold
   R1's two steps and 13b; a re-check now would stop on R1 again. Disk: 101 GB at 00:04.
   B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
+- 2026-12-24, 00:33. **Four more landings (58 steps since checkpoint 59's suite); R1's move half is in; rulings and one fault of root's.**
+  Each landing was verified by root from disk: the sha256 of every changed tree file against the
+  approved staged copy, and the `test result:` lines of the try-swap log.
+  - I3, row 37 (ThreadLocalRandom, one port): `blaze_util/src/concurrent.rs` c4e0c26d,
+    `concurrent/thread_local_random.rs` 4230fc71 (new), `concurrent/thread_local_random_test.rs`
+    95f385ca (new), `java_random.rs` 125d8d53, `blaze_remote/src/remote_retrier.rs` a25f067e; log
+    20261224-001431-3049630, 156 passed. The first cut repeated Random's bodies and root's first
+    reading missed it (root's fault); the landed form shares them through one trait.
+  - server-5, system properties parts A and B (rows 67-77): `blaze_util/src/lib.rs` 6a8fd990,
+    `system_properties.rs` e1676aac (new), `blaze_runtime/src/runtime.rs` f5776f5e,
+    `blaze_sky_exec/src/recursive_filesystem_traversal_function.rs` ecbe7d09 and its test ee913bf0,
+    `blaze_buildtool_testing/tests/directory_artifact_warning_test.rs` e133861c; log
+    20261224-001736-3056969: 3; 3 and 1 ignored; 20 and 9 ignored; 4; 2.
+  - exec-6, review 59's R1, the move half: one ActionInputMap and one CompletionContext, both in
+    blaze_exec (`actions/action_input_map.rs` 62c5241b, `actions/completion_context.rs` 68643730),
+    sixteen tree files in all; log 20261224-002238-3069170: 161 passed, 0 failed, 13 ignored. The
+    fill half (the resolver from the factory, CompletionFunction.java:238-240; three owners) is
+    ordered next and R1 stays open until it lands.
+  - Analysis 2, 13b (bug reports of SkyframeErrorProcessor through the runtime's reporter): five
+    files of blaze_sky_top (e5389892, f8e99518, 95aff5e1, ae523c36, d9a751cb) and three of
+    blaze_runtime with server-5's own yes (4fceef7f, 00f0078d, 8005f9fa); log
+    20261224-003239-3193133: whole blaze_sky_top lib 2827 passed, 0 failed, 12 ignored, peak RSS
+    3299364 kB; then 12, 5, 3, 1, 2. Root's finding on the first cut (the call at Java :1010 goes
+    through the reporter, not the static) was fixed by sweep's trait step first.
+  Rulings: remote-9's item 6 has a conditional go (land if the held run fails only in the interrupt
+  test in the recorded way); test-port's rr2 step 3 takes the lifetime-only transmute with its guard
+  and is not split; the include-scanning pool stays with test-port (root had routed it to two
+  owners: root's fault), the patch owner took es1 instead (yes on es1.diff c99e47ba, with the
+  `blaze_only_` prefix). query-6 found that the package semaphore of SkyQueryEnvironment is always
+  the unbounded one at the pin (SkyQueryEnvironment.java:322-323; MultisetSemaphore.java:122-128);
+  root's ruling of 12-23 that it was a missing part is withdrawn, the row moves to
+  `docs/not-ported.md`, and row 5's corrected diff d4e2798f has root's yes. server-5's
+  `scripts/server/sysprop-probe` (9283034d, read whole) may run its oracle side; it holds the slot.
+  Owners now write every answer to a file and name its path and sum; root reads it from disk.
+  Disk: 125 GB free after the fifth clean (00:23:44), 118 GB at 00:33.
+  B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
