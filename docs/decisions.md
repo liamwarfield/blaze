@@ -7741,3 +7741,55 @@ Each entry: date, decision, why, who decided.
   at `~/.cache/blaze/src/jdk-25.0.2-procbuilder/`.
   Disk: clean at 16:43 (91 to 128 GB); it had waited from 16:27 for the tree lock.
   B-4 and pto are with the user, unanswered.
+- 2026-12-23, 17:29. **Landings since 16:44, rulings, two fetches.**
+  Landed in the tree, each verified by root (tree sha256 and the summed result lines of the
+  full log), none committed as code yet: the patch owner's mv1 (param_file_write_action_test.rs
+  4b8756ff, log 20261223-164611-1756850, 5/0/0) and b15 (blaze_shell java_process.rs c9090248,
+  java_process_spawn_test.rs 968ca0b8, log 20261223-170123-3284213, 20/0/0); config's slc
+  (13 files of blaze_sky_loading, log 20261223-164702-2044692, 1072/0/1); test-port's codec
+  stub (cc_toolchain_features_test.rs e2bae901, log 20261223-165123-2798669, 79/0/0);
+  query-6's D step 3 (seven files, log 20261223-165421-2840513, 325/0/14); sweep's pde
+  (blaze_protos descriptors.rs e60d509b, its test 9f75cfc5 and record afb9553d, log
+  20261223-170236-3341790, 104/0/9; held-back run 0/1); remote-9's G4d (six files of
+  blaze_remote and blaze_bes grpc_client.rs 34c11f62, log 20261223-171834-3780604, 258/0/0);
+  Analysis 2's cta (build_view_test_case.rs dd70d848, alias_test.rs 9a63dcf2, log
+  20261223-172448-3808711, 2839/0/12; red run 0/2); I3's item 6, ForkJoinPool::shutdown_now
+  (fork_join_pool.rs f6efcded and three more, log 20261223-172650-4108087, 879/0/17).
+  Commits: 7cc036a8 (probe and record tools) and c4dec29b (`blaze_sky_exec` on the
+  TEST_TMPDIR list after exec-6's trial of the whole crate: 265/0/21 with and without the
+  variable, per-test lines identical, compared by root).
+  Approved and queued or running: se-c, gte, gpc, ecn, java_random, ep1, b6', G4e, rr2 step 2
+  (with a 256-header chain test on a 2 MiB test thread; an overflow stops the step), D3b (the
+  patch owner's own yes on d3b-actions.diff b6b2e945), exec-6's rwd (rewords, 13 files,
+  04c729d3), Analysis 2's dtc (`default_thread_count()`, 5 in a test and 200 outside,
+  SkyframeExecutor.java:381-385).
+  Rulings. (a) ep1: a helper test marked `#[ignore]` is not accepted; a test that needs a
+  child process re-runs itself. The process environment is read as the JDK's C code splits it
+  (ProcessEnvironment_md.c:55-80), not through `std::env`. (b) b6: the clone-based spawn
+  (option A of b6-plan.md b421d834) is deferred as a redesign of the central spawn path for a
+  text; b6' maps only EAGAIN. The user may reverse this. (c) The order of the environment
+  block (Java's HashMap order against insertion order, java_process.rs:559) is MISSING, with
+  the patch owner. (d) rr2 step 1: the header that "illegal absolute path to include file"
+  names when two qualify differs from Java's (ConcurrentHashMap order of Artifact.hashCode);
+  a PORT line in step 2, a fixed choice (smallest exec path) with a test in step 3; listed
+  for the user as text-only. (e) A comment states no fact nobody recorded (the chain test's
+  "depth at which a compiler gives up" was removed). (f) aquery's jsonproto `close` drops a
+  failed write and does not flush, as Java's PrintStream without autoflush
+  (MonolithicOutputHandler.java:81-84). (g) xml_stream_reader.rs:1008 gets Blaze's own text:
+  the error is dropped at test_strategy.rs, so no output holds it, and the old wording had no
+  record. (h) I3's rr2 plan (five steps in blaze_util concurrent) accepted; ThreadPoolExecutor's
+  execute order is ported whole, with no `unreachable!` arm for a worker above the core size.
+  (i) One Java field, one port: after dtc lands, `DEFAULT_THREAD_COUNT`'s choice moves to
+  blaze_sky_loading (config) and blaze_sky_top re-exports it; blaze_runtime (9 uses),
+  blaze_cquery (2) and blaze_build_config's test (1) switch, then the const goes. (j) Two
+  copies of `LocalFileType` (blaze_buildtool build_result.rs:400-405, blaze_bep
+  build_event.rs:31): exec-6 writes a plan.
+  Fetches by root, generic client, nothing about the project in the request, nothing of
+  either in the repository: ProcessEnvironment_md.c of OpenJDK tag jdk-25.0.2-ga (6374ee33,
+  `~/.cache/blaze/src/jdk-25.0.2-procbuilder/`), fetched after the 16:44 entry; and
+  `https://repo1.maven.org/maven2/com/google/guava/guava/33.5.0-jre/guava-33.5.0-jre-sources.jar`
+  with its `.sha1` (sha256 79423ae8, sha1 equal to the published one,
+  `~/.cache/blaze/src/guava-33.5.0-jre-sources/`): the pin's Guava (MODULE.bazel:175), for
+  line cites by I3; the machine had only 33.2.1.
+  Disk: clean at 17:09 (95 to 127 GB); the next one started 17:25.
+  B-4 and pto are with the user, unanswered.
