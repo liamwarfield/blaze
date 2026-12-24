@@ -8556,3 +8556,64 @@ Each entry: date, decision, why, who decided.
   The probe slot: server-5 (held run) returned it at 01:17; remote-9 has it for the guard's "after"
   run with binary blaze-after 5159a7b3.
   B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
+- 2026-12-24, 01:27. **Remote guard clean; sh1 and F8 landed; F1's first plan refused by the engine's owner and its new shape; n3 traced; probe slot.**
+  (1) Remote guard for the fill step (remote-9, report `answers-2026-12-24-e.md` f30421b8,
+  read whole): three cold brotli `build //...` runs through `scripts/remote/oracle-run`
+  80fbe5d6, each exit 0, 53 actions, 71 BEP lines. BEP URIs: oracle against the binary before
+  the step 115/116, oracle against the binary after 115/116, before against after 115/116;
+  the one differing key in every pair is `command.profile.gz` (same key, other bytes), and
+  every action output's URI is equal. With the fill step landed (01:18) review 59's R1 is
+  closed on root's side. A limit the report names and root lists as an open check: no probe
+  reads a path through the resolver itself (a remote-only tree artifact). The guard's
+  binaries and run directories stay until the re-review of checkpoint 61.
+  (2) Landed, each verified from disk. sh1 (patch owner, report c7dd1102): `blaze_shell`
+  reads `blaze.os` then `os.name`, `os.arch`, and `java.io.tmpdir`; `util/os.rs` 66c922ed,
+  `util/cpu.rs` 87987364, `util/command_builder.rs` fa9161e0, new tests d89c9c11 and eac915c0;
+  held run 20261224-012255-1420569 had exactly the five new tests red; landing log
+  20261224-012410-1457563: 3, 2, 3 and 17 passed. Its fourth judge became `--lib` because the
+  planned filter matched nothing; accepted. F8 of the include-scanner review (exec-6, report
+  b1e6c4a8): a one-line skip reason at `blaze_exec` `action_execution_context.rs` 80f237a0;
+  log 20261224-012256-1439833, 5 passed. Seventy-three steps since checkpoint 59's suite.
+  (3) F1 of the include-scanner review. I3, as owner of `blaze_skyframe`, answered root's
+  three questions (file `rr2s3-f1-env-2026-12-24.md` 2b587cf6): an Environment call made on
+  an include-scanner thread is not sound (a dep read earlier and rewound since is evaluated
+  or waited for on the calling thread, which reads the evaluator's thread-locals), so
+  exec-6's lent-pointer plan gets no go. Root first ordered I3's option (A), a slot the
+  function's thread serves while it waits; test-port's note (8672b68e) showed what that
+  costs (two waits, one of them on unwind, a wake hook in the queue visitor). Root then read
+  `SkyframeInputMetadataProvider.java:65-98` again: the lookup reads `getExistingValue`
+  first, calls the environment only when that is null, and after the first missing value
+  sets `env` to null so that every later lookup throws `MissingDepExecException` without an
+  edge. Ruling: the preferred shape has no blocking. A miss on a thread that is not the
+  function's records the key, closes the slot and returns the exception; the function's
+  thread requests the key after the scan, before `valuesMissing` is read, and runs the
+  second pass. Its one difference (a value that became done between the two Java calls
+  costs one more pass) is a DEVIATION row. exec-6 confirms or falls back in its plan; I3
+  reads the hunks that call the engine. exec-6's `blaze_buildtool` hunk for F3 is final
+  (`f3.diff` b734d768; root had it drop a second marker for a method that already has one).
+  test-port's re-cut for F2 and F4 to F14 is drafted (`step3.diff` 1841c825); nothing ran.
+  (4) The two untraced differences of the N3 probe are traced (Analysis 2, report
+  `n3-trace-0122.md` 545d2892): the probe's oracle workspace already held a
+  `MODULE.bazel.lock` and Blaze's was new, so the second command reloaded on one side only
+  (the oracle does the same from the same start); the doubled "Computing main repo mapping:"
+  is the status line's refresh on a slow first command. No Blaze fault; both leave the list
+  for the user, and server-5's row 79 closes. A fault in how it was traced: Analysis 2
+  started servers without asking for the probe slot and without bringing its driver to root.
+  No overlap came of it; the rule was restated.
+  (5) Probe slot: remote-9 returned it at 01:18:56; root gave it to server-5 at 01:22 for
+  S5-C's swap (nine judges, the last starts servers).
+  (6) Orders and rulings in passing. Analysis 2: rows 49 and 18 as one function with a
+  table of Java class names, no silent skip for a type outside the table (the call is made
+  with the value's own text, listed as a TEXT row); row 50 by a trial of the whole
+  `blaze_sky_top` crate with TEST_TMPDIR set by the caller, then the crate joins
+  `scripts/test-tmpdir-crates.txt` and 13a's two tests come back. remote-9: a comment-only
+  step citing record f1e14977 approved (its prepare gains the output's sum first); server-5's
+  row 62 re-read, the real differences are the service's creation point with Skymeld off and
+  its registration point in both modes; remote-9's part (registration at creation,
+  `RemoteActionContextProvider.java:189`) goes first, the build-command part becomes
+  server-5's row. Patch owner: next the non-Latin-1 print test, then the test-only copies of
+  `java.util.Random` in other crates, then the pe1 test.
+  (7) Counts. `unported!`, `unimplemented!` and `todo!` sites in `crates/`: 0 by grep at
+  01:24. The owners' lists hold 306 rows (90 MISSING, 36 LOG, 41 TEST, 40 DEDUP, 37 TEXT,
+  42 DEVIATION, 15 STEP; `scripts/remaining-list check`).
+  B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
