@@ -1,0 +1,142 @@
+#!/bin/bash
+# Usage: scripts/server/thread-join-record run
+#        scripts/server/thread-join-record help
+#
+# Records how the oracle's embedded JDK (25.0.2) behaves when a platform thread joins a virtual
+# thread with an interrupt, the shape of BazelLockFileModule.afterCommand's two joins.
+# Three cases, one JVM each:
+#   a  a virtual thread blocked on a CountDownLatch; the caller's interrupt is set, then join();
+#   b  the same, but the interrupt arrives while join() waits (a second platform thread
+#      interrupts the caller once the caller's state is WAITING);
+#   c  a virtual thread that has ended (joined once first); the caller's interrupt is set, then
+#      join().
+# Each case prints whether join() threw, the exception's class, getMessage() and toString(),
+# String.format("Interrupted while updating MODULE.bazel.lock file: %s", getMessage()) (the
+# module's log format), and the caller's interrupt status after the catch (or after join()
+# returned). The program is compiled with the on-disk javac 25.0.1 (`--release 25`) and runs on
+# the embedded JDK's java.
+# Starts no Bazel or Blaze server and fetches nothing. One systemd-run --user job
+# (MemoryMax=12G, MemorySwapMax=0, RuntimeMaxSec=120). Refuses to run while a root-* user unit is
+# active, and stops if its output directory exists already (new names only; a later version uses
+# a new directory name). Writes ~/.cache/blaze/work/server-5/thread-join-v1/: the program's
+# source, its class, each case's output and exit code, and summary.txt (path-free; refused if it
+# holds the home path). Prints summary.txt and its sha256.
+set -euo pipefail
+case "${1:-help}" in
+  help|-h|--help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  run) ;;
+  *) echo "thread-join-record: unknown command $1; see help" >&2; exit 2 ;;
+esac
+java=$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9/embedded_tools/jdk/bin/java
+javac=$HOME/.cache/blaze/repo-cache/contents/0ecee34fedf78e3d45c0c1433cd58782a2cf8f19083801f5618e47d614d6a65f/1e12b3f6-5e09-4e7d-a329-8638c87f2028/bin/javac
+[ -x "$java" ] || { echo "thread-join-record: the embedded java is not executable" >&2; exit 2; }
+[ -x "$javac" ] || { echo "thread-join-record: the javac 25.0.1 is not executable" >&2; exit 2; }
+active=$(systemctl --user list-units --state=active --plain --no-legend 'root-*' | awk '{print $1}')
+if [ -n "$active" ]; then echo "root unit(s) active: $active; try again later" >&2; exit 2; fi
+dir=$HOME/.cache/blaze/work/server-5/thread-join-v1
+if [ -e "$dir" ]; then echo "thread-join-record: $dir exists; not overwriting" >&2; exit 2; fi
+mkdir -p "$dir/classes"
+cat > "$dir/ThreadJoinRecord.java" <<'EOF'
+import java.util.concurrent.CountDownLatch;
+
+public class ThreadJoinRecord {
+  private static void print(String key, Object value) {
+    System.out.println(key + ": " + value);
+  }
+
+  // join() on `v` from the calling thread; prints what happened and the status afterwards.
+  private static void joinAndReport(Thread v) {
+    try {
+      v.join();
+      print("threw", "no");
+    } catch (InterruptedException e) {
+      print("threw", "yes");
+      print("class", e.getClass().getName());
+      print("getMessage", e.getMessage());
+      print("toString", e.toString());
+      print(
+          "formatted",
+          String.format("Interrupted while updating MODULE.bazel.lock file: %s", e.getMessage()));
+    }
+    print("interrupted after", Thread.currentThread().isInterrupted());
+  }
+
+  public static void main(String[] args) throws Exception {
+    print("java.version", System.getProperty("java.version"));
+    print("case", args[0]);
+    Thread caller = Thread.currentThread();
+    switch (args[0]) {
+      case "a" -> {
+        CountDownLatch latch = new CountDownLatch(1);
+        Thread v = Thread.startVirtualThread(() -> awaitQuietly(latch));
+        caller.interrupt();
+        joinAndReport(v);
+        latch.countDown();
+        Thread.interrupted();
+        v.join();
+      }
+      case "b" -> {
+        CountDownLatch latch = new CountDownLatch(1);
+        Thread v = Thread.startVirtualThread(() -> awaitQuietly(latch));
+        Thread interrupter =
+            new Thread(
+                () -> {
+                  while (caller.getState() != Thread.State.WAITING) {
+                    Thread.onSpinWait();
+                  }
+                  caller.interrupt();
+                });
+        interrupter.start();
+        joinAndReport(v);
+        latch.countDown();
+        Thread.interrupted();
+        v.join();
+        interrupter.join();
+      }
+      case "c" -> {
+        Thread v = Thread.startVirtualThread(() -> {});
+        v.join();
+        print("alive before", v.isAlive());
+        caller.interrupt();
+        joinAndReport(v);
+        Thread.interrupted();
+      }
+      default -> throw new IllegalArgumentException(args[0]);
+    }
+  }
+
+  private static void awaitQuietly(CountDownLatch latch) {
+    try {
+      latch.await();
+    } catch (InterruptedException e) {
+      // Not reached: nothing interrupts the virtual thread.
+    }
+  }
+}
+EOF
+runner=$dir/runner.sh
+{
+  echo '#!/bin/bash'
+  echo '# Made by scripts/server/thread-join-record.'
+  printf 'j=%q\n' "$java"
+  printf 'c=%q\n' "$javac"
+  printf 'd=%q\n' "$dir"
+  echo '"$c" --release 25 -d "$d/classes" "$d/ThreadJoinRecord.java" > "$d/javac.out" 2>&1; echo $? > "$d/javac.rc"'
+  echo 'for k in a b c; do "$j" -cp "$d/classes" ThreadJoinRecord "$k" > "$d/case-$k.out" 2>&1; echo $? > "$d/case-$k.rc"; done'
+} > "$runner"
+systemd-run --user --collect --wait -q -p MemoryMax=12G -p MemorySwapMax=0 -p RuntimeMaxSec=120 \
+  --setenv=HOME="$HOME" --setenv=PATH="$PATH" bash "$runner"
+summary=$dir/summary.txt
+{
+  echo "== thread-join-record v1, embedded JDK of the oracle's install base 58cf1ecb, compiled by javac 25.0.1 --release 25"
+  echo "== javac exit=$(cat "$dir/javac.rc")"
+  for k in a b c; do
+    echo "== case $k exit=$(cat "$dir/case-$k.rc")"
+    cat "$dir/case-$k.out"
+  done
+} > "$summary.tmp"
+[ -s "$summary.tmp" ] || { echo "thread-join-record: empty summary" >&2; exit 1; }
+if grep -q -F -- "$HOME" "$summary.tmp"; then echo "thread-join-record: home path in the summary; left as $summary.tmp" >&2; exit 1; fi
+mv "$summary.tmp" "$summary"
+cat "$summary"
+sha256sum "$summary" | sed "s|$HOME|~|"

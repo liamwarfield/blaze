@@ -2,24 +2,32 @@
 # Usage: scripts/server/jdk-props-record run
 #        scripts/server/jdk-props-record help
 #
-# Records whether the oracle's embedded JDK lets a `-D` flag override five standard system
-# properties that Bazel's own code reads (REMAINING rows 73-77 of server-5, section D of
-# plans/sysprop-plan.md): user.name, user.home, java.io.tmpdir, os.name, os.arch.
-# Runs the embedded JDK's `java` twice with `-XshowSettings:properties -version`: once without
-# flags, once with made-up values for the five keys:
-#   -Duser.name=sp-made-up-user -Duser.home=/sp-made-up-home -Djava.io.tmpdir=/sp-made-up-tmp
-#   -Dos.name=SpMadeUpOS -Dos.arch=spmadeuparch
-# For each key it prints "takes" (the second run prints the made-up value) or "does not take",
-# and the value the second run printed for it. The first run's values (home paths among them)
-# are never printed or summarised; both full outputs stay under
+# Records whether the oracle's embedded JDK lets a `-D` flag override standard system properties
+# that Bazel's own code reads (server-5's REMAINING rows 73-77 and, since v2, rows 86-88).
+# Runs the embedded JDK's `java -XshowSettings:properties -version`:
+#   plain   without flags (its values, home paths among them, are never printed or summarised);
+#   flags   with made-up values for the first five keys together:
+#             -Duser.name=sp-made-up-user -Duser.home=/sp-made-up-home
+#             -Djava.io.tmpdir=/sp-made-up-tmp -Dos.name=SpMadeUpOS -Dos.arch=spmadeuparch
+#   k-<key> one run per further key, with one made-up value (a key whose flag breaks the JVM
+#           cannot hide the others): java.home, java.runtime.name, java.runtime.version,
+#           java.vendor, java.vm.name, java.vm.version, java.vm.info, java.vm.vendor, os.version,
+#           user.dir, sun.jnu.encoding;
+#   k-file.encoding  -Dfile.encoding=ISO-8859-1 -Dfile.encoding=UTF-8 (the client's flag, then a
+#           user's): "takes" when the last one is printed;
+#   compat  -Dfile.encoding=COMPAT alone: prints what file.encoding and native.encoding become.
+# For each key it prints "takes" (the run prints the made-up value) or "does not take", the value
+# printed when it takes, and each run's exit code. Full outputs stay under
 # ~/.cache/blaze/work/server-5/jdk-props/ and out of the repository.
 # Starts no Bazel or Blaze server and fetches nothing. One systemd-run --user job
 # (MemoryMax=12G, MemorySwapMax=0, RuntimeMaxSec=300). Refuses to run while a root-* user unit is
-# active. Writes ~/.cache/blaze/work/server-5/jdk-props/summary.txt (path-free) and prints it and
-# its sha256.
+# active. Writes, in ~/.cache/blaze/work/server-5/jdk-props/, summary.txt in its first form (the
+# header, the exit codes and the five keys user.name to os.arch) and summary-v2.txt with every
+# case (both path-free; refused if one holds the home path), and prints summary-v2.txt and both
+# sha256 sums.
 set -euo pipefail
 case "${1:-help}" in
-  help|-h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  help|-h|--help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   run) ;;
   *) echo "jdk-props-record: unknown command $1; see help" >&2; exit 2 ;;
 esac
@@ -31,34 +39,63 @@ dir=$HOME/.cache/blaze/work/server-5/jdk-props
 mkdir -p "$dir"
 flags=(-Duser.name=sp-made-up-user -Duser.home=/sp-made-up-home -Djava.io.tmpdir=/sp-made-up-tmp
   -Dos.name=SpMadeUpOS -Dos.arch=spmadeuparch)
+# One run each: key=made-up value.
+single=(java.home=/sp-made-up-java-home java.runtime.name=SpMadeUpRuntime
+  java.runtime.version=0.0.0-spmadeup java.vendor=SpMadeUpVendor java.vm.name=SpMadeUpVM
+  java.vm.version=0.0.0-spmadeupvm java.vm.info=spmadeupinfo java.vm.vendor=SpMadeUpVmVendor
+  os.version=0.0.0-spmadeup user.dir=/sp-made-up-dir sun.jnu.encoding=UTF-16)
 runner=$dir/runner.sh
 {
   echo '#!/bin/bash'
   echo '# Made by scripts/server/jdk-props-record.'
   printf 'j=%q\n' "$java"
   printf 'd=%q\n' "$dir"
-  echo '"$j" -XshowSettings:properties -version > "$d/plain.out" 2>&1; echo $? > "$d/plain.rc"'
-  printf '"$j"'; printf ' %q' "${flags[@]}"
-  echo ' -XshowSettings:properties -version > "$d/flags.out" 2>&1; echo $? > "$d/flags.rc"'
+  echo 'run() { local n=$1; shift; "$j" "$@" -XshowSettings:properties -version > "$d/$n.out" 2>&1; echo $? > "$d/$n.rc"; }'
+  echo 'run plain'
+  printf 'run flags'; printf ' %q' "${flags[@]}"; echo
+  for pair in "${single[@]}"; do printf 'run %q %q\n' "k-${pair%%=*}" "-D$pair"; done
+  echo 'run k-file.encoding -Dfile.encoding=ISO-8859-1 -Dfile.encoding=UTF-8'
+  echo 'run compat -Dfile.encoding=COMPAT'
 } > "$runner"
 systemd-run --user --collect --wait -q -p MemoryMax=12G -p MemorySwapMax=0 -p RuntimeMaxSec=300 \
   --setenv=HOME="$HOME" --setenv=PATH="$PATH" bash "$runner"
 # The value printed for a key: the line `    <key> = <value>` of -XshowSettings:properties.
 value_of() { sed -n "s/^    $(printf '%s' "$1" | sed 's/\./\\./g') = //p" "$2" | head -n 1; }
-summary=$dir/summary.txt
+# One summary line: key, verdict, the value when it takes.
+verdict() {
+  local key=$1 made_up=$2 out=$3 got shown v
+  got=$(value_of "$key" "$out")
+  if [ "$got" = "$made_up" ]; then v=takes; shown=$got; else v="does not take"; shown="(not the made-up value; not shown)"; fi
+  echo "$key: $v; printed with the flag: $shown"
+}
+summary=$dir/summary-v2.txt
+first=$dir/summary.txt
 {
-  echo "== jdk-props-record, embedded JDK of the oracle's install base 58cf1ecb"
+  echo "== jdk-props-record v2, embedded JDK of the oracle's install base 58cf1ecb"
   echo "== exit codes: plain=$(cat "$dir/plain.rc") flags=$(cat "$dir/flags.rc")"
   for pair in user.name=sp-made-up-user user.home=/sp-made-up-home java.io.tmpdir=/sp-made-up-tmp \
       os.name=SpMadeUpOS os.arch=spmadeuparch; do
-    key=${pair%%=*} made_up=${pair#*=}
-    got=$(value_of "$key" "$dir/flags.out")
-    if [ "$got" = "$made_up" ]; then verdict=takes; else verdict="does not take"; fi
-    if [ "$verdict" = takes ]; then shown=$got; else shown="(not the made-up value; not shown)"; fi
-    echo "$key: $verdict; printed with the flag: $shown"
+    verdict "${pair%%=*}" "${pair#*=}" "$dir/flags.out"
   done
+  for pair in "${single[@]}"; do
+    key=${pair%%=*}
+    echo "== run k-$key exit=$(cat "$dir/k-$key.rc")"
+    verdict "$key" "${pair#*=}" "$dir/k-$key.out"
+  done
+  echo "== run k-file.encoding (ISO-8859-1 then UTF-8) exit=$(cat "$dir/k-file.encoding.rc")"
+  verdict file.encoding UTF-8 "$dir/k-file.encoding.out"
+  echo "== run compat (-Dfile.encoding=COMPAT) exit=$(cat "$dir/compat.rc")"
+  echo "compat file.encoding printed: $(value_of file.encoding "$dir/compat.out")"
+  echo "compat native.encoding printed: $(value_of native.encoding "$dir/compat.out")"
 } > "$summary.tmp"
-[ -s "$summary.tmp" ] && mv "$summary.tmp" "$summary"
-if grep -q -F -- "$HOME" "$summary"; then echo "jdk-props-record: home path in $summary" >&2; exit 1; fi
+# The first form: its own header, then lines 2 to 7 of the full summary.
+{
+  echo "== jdk-props-record, embedded JDK of the oracle's install base 58cf1ecb"
+  sed -n '2,7p' "$summary.tmp"
+} > "$first.tmp"
+for f in "$summary" "$first"; do
+  [ -s "$f.tmp" ] && mv "$f.tmp" "$f"
+  if grep -q -F -- "$HOME" "$f"; then echo "jdk-props-record: home path in $f" >&2; exit 1; fi
+done
 cat "$summary"
-sha256sum "$summary" | sed "s|$HOME|~|"
+sha256sum "$first" "$summary" | sed "s|$HOME|~|"

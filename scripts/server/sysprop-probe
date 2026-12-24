@@ -3,6 +3,8 @@
 #        scripts/server/sysprop-probe run blaze <blaze binary>
 #        scripts/server/sysprop-probe run-http oracle
 #        scripts/server/sysprop-probe run-http blaze <blaze binary>
+#        scripts/server/sysprop-probe run-uq oracle
+#        scripts/server/sysprop-probe run-uq blaze <blaze binary>
 #        scripts/server/sysprop-probe help
 #
 # Records, on one side (Bazel 9.3.2 or a Blaze binary), what the JVM system properties of
@@ -14,6 +16,8 @@
 #   base   none: aquery //:g; build //:g //:h (execution log, BEP file, stable-status.txt)
 #   uq1    -DACTION_KEY_UNIQUIFIER=1: aquery //:g
 #   uqx    -DACTION_KEY_UNIQUIFIER=x: aquery //:g (and the server's jvm.out)
+#   uqe    -DACTION_KEY_UNIQUIFIER= (empty): aquery //:g (and the server's jvm.out); run-uq only
+#   uqb    -DACTION_KEY_UNIQUIFIER=99999999999 (out of int range): as uqe; run-uq only
 #   mt1    -DRULE_MEMORY_TRACKER=1: build //:g
 #   mt0    -DRULE_MEMORY_TRACKER=0: build //:g
 #   un     -Duser.name=probe-user: build //:g //:h (BEP file, stable-status.txt, log name)
@@ -26,7 +30,9 @@
 #   dg1    -Dbazel.DigestFunction=SHA1: build //:h (execution log)
 #   dgbad  -Dbazel.DigestFunction=BOGUS: build //:h (and the server's jvm.out)
 #   dgopt  -Dbazel.DigestFunction=SHA1 and --digest_function=SHA256: build //:h, then shutdown
-# `run` runs every case; `run-http` runs only pa, pb, pc and pd. Each fetch is an http_file
+# `run` runs every case but uqe and uqb; `run-http` runs only pa, pb, pc and pd; `run-uq` runs
+# only uqe and uqb (the record's facts give each uq case's first exception lines of jvm.out).
+# Each fetch is an http_file
 # repository of the root module. pe and pf give no checksum. A plain http URL without a
 # checksum is dropped before any request (StarlarkBaseExternalContext.java:484), so pa-pd
 # give a sha256 that cannot match: that of the text "sysprop-probe <case> never matches". The
@@ -52,13 +58,14 @@
 # action key across cases); //:h's command names the case, so it runs again in every case.
 # Refuses to run while a root-* user unit is active or while a server of that output root runs.
 # Writes ~/.cache/blaze/work/server-5/probe-sysprop/<side>-record.txt (`run-http`:
-# <side>-record-http.txt; raw files in <side>/run or <side>/run-http) with every occurrence of
+# <side>-record-http.txt, `run-uq`: <side>-record-uq.txt; raw files in <side>/<command>) with
+# every occurrence of
 # the home directory, the user name, the host name and the two ports replaced by `~`, <user>,
 # <host>, <P> and <O>, and prints its summary lines and sha256.
 set -euo pipefail
 case "${1:-help}" in
-  help|-h|--help) sed -n '2,57p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-  run | run-http) ;;
+  help|-h|--help) sed -n '2,64p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  run | run-http | run-uq) ;;
   *) echo "sysprop-probe: unknown command $1; see help" >&2; exit 2 ;;
 esac
 side=${2:-}
@@ -86,6 +93,7 @@ fi
 cases="base uq1 uqx mt1 mt0 un pa pb pc pd pe pf dg1 dgbad dgopt"
 record=$dir/$side-record.txt
 if [ "$mode" = run-http ]; then cases="pa pb pc pd"; record=$dir/$side-record-http.txt; fi
+if [ "$mode" = run-uq ]; then cases="uqe uqb"; record=$dir/$side-record-uq.txt; fi
 sums=
 for c in pa pb pc pd; do
   h=$(printf 'sysprop-probe %s never matches' "$c" | sha256sum | cut -c1-64)
@@ -239,6 +247,14 @@ if start uqx "${J}ACTION_KEY_UNIQUIFIER=x"; then
 cmd aquery aquery "${o[@]}" "${nd[@]}" //:g
 jvmout
 fi
+if start uqe "${J}ACTION_KEY_UNIQUIFIER="; then
+cmd aquery aquery "${o[@]}" "${nd[@]}" //:g
+jvmout
+fi
+if start uqb "${J}ACTION_KEY_UNIQUIFIER=99999999999"; then
+cmd aquery aquery "${o[@]}" "${nd[@]}" //:g
+jvmout
+fi
 if start mt1 "${J}RULE_MEMORY_TRACKER=1"; then
 cmd build build "${o[@]}" "${nd[@]}" //:g
 fi
@@ -360,6 +376,10 @@ for c in cases:
     if "aquery" in steps:
         keys = [l.strip() for l in read(f"{c}.aquery.out").splitlines() if "ActionKey:" in l]
         facts += keys or ["no ActionKey line"]
+    if c in ("uqe", "uqb"):
+        exc = [l.rstrip() for l in read(f"{c}.jvm").splitlines()
+               if re.search(r"(Exception|Error)\b", l) and not l.lstrip().startswith("at ")]
+        facts += [f"jvm.out {l}" for l in exc[:6]] or ["jvm.out: no exception line"]
     if c.startswith("mt"):
         n = read(f"{c}.build.err").count("Failed to enable memory tracking")
         facts.append(f"memory-tracking error lines={n}")

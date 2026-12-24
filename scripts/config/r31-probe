@@ -1,0 +1,90 @@
+#!/bin/bash
+# REMAINING row 31 (config-cluster): the hash in the toString of an analysis_test_transition whose
+# settings hold an instance of a provider with a schema (StarlarkInfoWithSchema.hashCode, row 12,
+# landed as r12a/r12b), oracle against Blaze.
+# usage: scripts/config/r31-probe <oracle|blaze> <binary> <tag>
+#        scripts/config/r31-probe help
+# One workspace and one output root per side under ~/.cache/blaze/work/config-cluster/probe-r31/
+# <side>/ (reused across runs). The package //r31 instantiates a rule whose string attributes
+# allow 'a' or one object each and passes 'zz', so each error prints the object's toString:
+#   t_empty   analysis_test_transition(settings = {})                         (control, @783f)
+#   t_unset   ... settings = {"//command_line_option:compilation_mode": R31Info(a = "x")}
+#   t_both    ... settings = {"//command_line_option:compilation_mode": R31Info(a = "x", b = 7)}
+#   t_struct  ... settings = {"//command_line_option:compilation_mode": struct(a = "x")}
+#             (StructImpl, row 32: per-run in Java, so its hex may differ between oracle runs)
+# R31Info = provider(fields = ["a", "b"]). Runs `query //r31:all`, then `shutdown`. The raw
+# output goes to <side>/<tag>.txt; it holds the workspace's path, so it stays out of the
+# repository. The lines printed at the end (side, tag, the binary's base name, `t_x <toString>`,
+# the two exit lines, and the count of those lines holding the home path) are also written to
+# <side>/<tag>-summary.txt. Stops without running if either file already exists. Startup
+# options: --max_idle_secs=60 and the side's output root; the workspace's .bazelrc points at
+# the shared repository cache; the Blaze side runs in daemon server mode. The commands run
+# under systemd-run with the agents' memory caps and a 600 s run limit. Refuses to run while a
+# root-* user unit is active.
+set -u
+if [ "${1:-}" = help ] || [ $# -lt 3 ]; then sed -n 2,23p "$0"; exit 0; fi
+side=$1
+bin=$(readlink -f "$2")
+tag=$3
+case $side in oracle|blaze) ;; *) echo "side must be oracle or blaze" >&2; exit 2;; esac
+case $tag in *[!a-z0-9-]*|'') echo "tag: lower-case letters, digits, '-'" >&2; exit 2;; esac
+active=$(systemctl --user list-units --state=active --plain --no-legend 'root-*' | awk '{print $1}')
+if [ -n "$active" ]; then echo "root unit(s) active: $active; try again later" >&2; exit 2; fi
+dir=$HOME/.cache/blaze/work/config-cluster/probe-r31/$side
+ws=$dir/ws
+out=$dir/$tag.txt
+summary=$dir/$tag-summary.txt
+for f in "$out" "$summary"; do
+  if [ -e "$f" ]; then echo "$f exists; a record is never written over" >&2; exit 2; fi
+done
+mkdir -p "$ws/r31" "$dir/out"
+: > "$ws/MODULE.bazel"
+printf 'common --repository_cache=%s\n' "$HOME/.cache/blaze/repo-cache" > "$ws/.bazelrc"
+cat > "$ws/r31/defs.bzl" <<'BZL'
+R31Info = provider(fields = ["a", "b"])
+
+K = "//command_line_option:compilation_mode"
+
+OBJS = {
+    "t_empty": analysis_test_transition(settings = {}),
+    "t_unset": analysis_test_transition(settings = {K: R31Info(a = "x")}),
+    "t_both": analysis_test_transition(settings = {K: R31Info(a = "x", b = 7)}),
+    "t_struct": analysis_test_transition(settings = {K: struct(a = "x")}),
+}
+
+def _impl(ctx):
+    return []
+
+def _objs_rule():
+    attrs = {}
+    for k, v in OBJS.items():
+        attrs["x_" + k] = attr.string(default = "a", values = ["a", v])
+    return rule(implementation = _impl, attrs = attrs)
+
+p = _objs_rule()
+
+def make():
+    p(name = "bad", **{"x_" + k: "zz" for k in OBJS})
+BZL
+printf '%s\n' 'load(":defs.bzl", "make")' '' 'make()' > "$ws/r31/BUILD"
+runner=$dir/runner.sh
+{
+  echo '#!/bin/bash'
+  echo '# Made by scripts/config/r31-probe.'
+  echo 'export BLAZE_SERVER_MODE=daemon'
+  printf 'cd %q\n' "$ws"
+  printf 'b=%q\n' "$bin"
+  printf 's=(--max_idle_secs=60 %q)\n' "--output_user_root=$dir/out"
+  printf 'o=%q\n' "$out"
+  echo '"$b" "${s[@]}" query //r31:all > "$o" 2>&1; echo "exit $?" >> "$o"'
+  echo '"$b" "${s[@]}" shutdown >> "$o" 2>&1; echo "shutdown exit $?" >> "$o"'
+} > "$runner"
+systemd-run --user --collect --wait -q -p MemoryMax=12G -p MemorySwapMax=0 -p RuntimeMaxSec=600 \
+  --setenv=HOME="$HOME" --setenv=PATH="$PATH" --working-directory="$ws" \
+  bash "$runner"
+lines=$(
+  echo "== $side $tag (${bin##*/})"
+  grep -E "x_t_[a-z]+' attribute|^exit|^shutdown exit" "$out" | sed -E "s/.*'x_(t_[a-z]+)' attribute: has to be one of 'a' or '([^']*)'.*/\1 \2/"
+)
+home_lines=$(printf '%s\n' "$lines" | grep -cF "$HOME")
+printf '%s\nlines holding the home path: %s\n' "$lines" "$home_lines" | tee "$summary"
