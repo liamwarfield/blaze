@@ -34,6 +34,7 @@ pub mod thread_dump_analyzer;
 pub mod thread_dumper;
 pub mod thread_interrupt;
 pub mod uncaught_exception;
+pub mod user_utils;
 
 pub use exit_code::DetailedExitCode;
 pub use exit_code::ExitCode;

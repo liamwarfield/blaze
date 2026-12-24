@@ -2,11 +2,21 @@
 //! and `PathExistenceCache`.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use blaze_actions::Artifact;
 use blaze_actions::actions::artifact_factory::ArtifactFactory;
+use blaze_exec::actions::ExecException;
 use blaze_exec::exec::action_execution_context::ActionExecutionContext;
+use blaze_util::concurrent::abstract_queue_visitor::{
+    AbstractQueueVisitor, ExceptionHandlingMode, ExecutorOwnership,
+};
+use blaze_util::concurrent::error_classifier::{ErrorClassification, ErrorClassifier};
+use blaze_util::concurrent::executor::{Executor, ExecutorService};
+use blaze_util::concurrent::quiescing_executor::QuiescingExecutor;
+use blaze_util::concurrent::throwable::Throwable;
+use blaze_util::java_random::{Random, shuffle};
+use blaze_util::thread_interrupt::InterruptedException;
 use blaze_vfs::{Path, PathFragment, Root};
 use indexmap::IndexSet;
 use parking_lot::Mutex;
@@ -125,17 +135,6 @@ impl LocateOnPathResult {
 /// transitively referenced include files.
 ///
 /// Maintains caches for parses and search-matches for performance.
-///
-/// PORT: the traversal runs in the calling thread, as Java's does with
-/// `--experimental_include_scanning_parallelism=0` (a direct executor, on which each `execute`
-/// runs its task in place), and without the shuffling.
-/// At the pin each file's inclusions are shuffled with the static `Random(88)` for any
-/// parallelism, 0 included (`shouldShuffle` is `!useAsyncExecution`,
-/// IncludeScanningModule.java:372-376; LegacyIncludeScanner.java:819-827); Blaze does not
-/// shuffle. The set of visited
-/// `(artifact, contextKind, contextPathPos)` triples, and so the result, is the same in any
-/// order; only the documented "INCORRECT" reuse of a cached lookup (b/150307245) can depend on
-/// which action populated the shared [`InclusionCache`] first, which is unordered in Java too.
 // Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:75 LegacyIncludeScanner
 pub struct LegacyIncludeScanner {
     exec_root: Path,
@@ -163,15 +162,23 @@ pub struct LegacyIncludeScanner {
     /// Scanner-scoped cache of inclusions with their resolved files and include path entries.
     inclusion_cache: Mutex<HashMap<InclusionWithContext, LocateOnPathResult>>,
     path_cache: Arc<PathExistenceCache>,
+    /// The pool the visitor's tasks run on, shared by every scanner of the build.
+    include_pool: Arc<dyn ExecutorService>,
+    should_shuffle: bool,
 }
+
+/// We are using this Random just for shuffling, so keep the order deterministic by hardcoding
+/// the seed.
+// Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:451 LegacyIncludeScanner.CONSTANT_SEED_RANDOM
+static CONSTANT_SEED_RANDOM: LazyLock<Random> = LazyLock::new(|| Random::new(88));
 
 impl LegacyIncludeScanner {
     /// Constructs a new IncludeScanner.
-    ///
-    /// PORT: `includePool` and `shouldShuffle` are not taken (see the type's documentation).
     // Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:462 LegacyIncludeScanner.<init>
     pub fn new(
         parser: Arc<IncludeParser>,
+        include_pool: Arc<dyn ExecutorService>,
+        should_shuffle: bool,
         cache: Arc<Mutex<HashMap<Artifact, Arc<Vec<Inclusion>>>>>,
         path_cache: Arc<PathExistenceCache>,
         quote_include_paths: &[PathFragment],
@@ -187,6 +194,8 @@ impl LegacyIncludeScanner {
         let absolute_root = Root::absolute_root(exec_root.get_file_system());
         LegacyIncludeScanner {
             parser,
+            include_pool,
+            should_shuffle,
             spawn_include_scanner,
             file_parse_cache: cache,
             path_cache,
@@ -594,64 +603,226 @@ fn check_for_interrupt(operation: &str, source: &Artifact) -> Result<(), Include
     Ok(())
 }
 
-/// Implements the traversal over source files (see the PORT note on [`LegacyIncludeScanner`]).
-// Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:675 LegacyIncludeScanner.IncludeVisitor
-struct IncludeVisitor<'a> {
+/// `new UncheckedIOException(e)`: the `IOException` of a task, thrown out of it (with
+/// `std::panic::panic_any`) and unwrapped by [`IncludeVisitor::sync`].
+// PORT: JDK class UncheckedIOException, a holder of its cause; not a port of its source
+struct UncheckedIoException(std::io::Error);
+
+/// The `ExecException` of a task, thrown out of it and unwrapped by [`IncludeVisitor::sync`].
+// Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:968 LegacyIncludeScanner.ExecRuntimeException
+// Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:971 ExecRuntimeException.<init>
+// Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:976 ExecRuntimeException.getRealCause
+struct ExecRuntimeException(ExecException);
+
+/// The `InterruptedException` (its message) of a task, thrown out of it and unwrapped by
+/// [`IncludeVisitor::sync`].
+// Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:981 LegacyIncludeScanner.InterruptedRuntimeException
+// Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:984 InterruptedRuntimeException.<init>
+// Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:989 InterruptedRuntimeException.getRealCause
+struct InterruptedRuntimeException(String);
+
+/// Throws the error of a task as the unchecked exception that wraps it
+/// (LegacyIncludeScanner.java:863-869, :953-959).
+fn throw_unchecked(e: IncludeScanningError) -> ! {
+    match e {
+        IncludeScanningError::Io(e) => std::panic::panic_any(UncheckedIoException(e)),
+        IncludeScanningError::Exec(e) => std::panic::panic_any(ExecRuntimeException(e)),
+        IncludeScanningError::Interrupted(message) => {
+            std::panic::panic_any(InterruptedRuntimeException(message))
+        }
+        // Not reached. This function's one caller is `IncludeVisitor::execute`, which runs the
+        // tasks of `process_async_if_not_extracted` (`process`) and of
+        // `process_file_level_hints_async` (`process_bulk_async`); Java's two declare only
+        // IOException, ExecException and InterruptedException (LegacyIncludeScanner.java:782-783,
+        // :934). The other two kinds are built only in `Hints::get_path_level_hinted_inclusions`
+        // (include_parser.rs:392, :415, :443), which `process_async` calls in the calling thread
+        // before the visitor exists.
+        IncludeScanningError::NoSuchPackage(_) | IncludeScanningError::ValuesMissing => {
+            unreachable!("an include scanning task failed with {e:?}")
+        }
+    }
+}
+
+/// Treats lost inputs (`LostInputsExecException`) with higher priority so that rewinding can be
+/// initiated.
+///
+/// Notably, this allows lost inputs to be prioritized over a missing dependency
+/// (`MissingDepExecException`), which is more likely to resolve on its own (Skyframe evaluation
+/// of the missing dep completes).
+// Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:654 LegacyIncludeScanner.INCLUDE_SCANNING_ERROR_CLASSIFIER
+struct IncludeScanningErrorClassifier;
+
+impl ErrorClassifier for IncludeScanningErrorClassifier {
+    // Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:657 LegacyIncludeScanner.classifyException
+    fn classify_exception(&self, e: &Throwable) -> ErrorClassification {
+        if let Some(ExecRuntimeException(exec)) = e.downcast_ref::<ExecRuntimeException>() {
+            return match exec {
+                ExecException::Environmental(environmental)
+                    if environmental.lost_inputs.is_some() =>
+                {
+                    ErrorClassification::NotCriticalHigherPriority
+                }
+                _ => ErrorClassification::NotCritical,
+            };
+        }
+        if e.downcast_ref::<UncheckedIoException>().is_some()
+            || e.downcast_ref::<InterruptedRuntimeException>().is_some()
+        {
+            return ErrorClassification::NotCritical;
+        }
+        // Every other throwable of a task is a panic, Java's `RuntimeException`: probably a
+        // crash. (Java's `default` arm, a checked exception, has no counterpart: a task throws
+        // only unchecked ones.)
+        ErrorClassification::Critical
+    }
+}
+
+/// A set of visited artifacts that tasks on the pool add to (Java passes the same `Set` to them).
+type VisitedSet = Arc<Mutex<IndexSet<Artifact>>>;
+
+/// What the visitor's tasks share: Java's `IncludeVisitor` object with its outer
+/// `LegacyIncludeScanner`.
+struct VisitorState<'a> {
     scanner: &'a LegacyIncludeScanner,
     action_execution_context: &'a dyn ActionExecutionContext,
     grep_includes: Option<&'a Artifact>,
     header_data: &'a IncludeScanningHeaderData,
     /// The set of all processed inclusions, to avoid processing duplicate inclusions.
-    visited_inclusions: HashSet<ArtifactWithInclusionContext>,
+    visited_inclusions: Mutex<HashSet<ArtifactWithInclusionContext>>,
+    /// The `AbstractQueueVisitor` that `IncludeVisitor` extends.
+    queue_visitor: AbstractQueueVisitor,
 }
 
-impl IncludeVisitor<'_> {
+/// Implements a potentially parallel traversal over source files using a thread pool shared
+/// across different IncludeScanner instances.
+///
+/// PORT: a handle on the shared state, which a task clones; its lifetime is erased (see
+/// [`LegacyIncludeScanner::process_async`] and [`AwaitTasksOnExit`]).
+// Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:675 LegacyIncludeScanner.IncludeVisitor
+// Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:685 IncludeVisitor.<init>
+#[derive(Clone)]
+struct IncludeVisitor {
+    state: Arc<VisitorState<'static>>,
+}
+
+/// Waits, when it is dropped, until no task of the visitor is left: on return, on error and on
+/// unwind of [`LegacyIncludeScanner::process_async`]. Then it checks that no handle on the
+/// shared state is left, and aborts the process if one is: a task that an executor kept, or a
+/// handle copied out of a task, would otherwise read the caller's state after it is gone (see the
+/// SAFETY comment in `process_async`).
+///
+/// PORT: no Java counterpart. A Java task holds the objects it reads by reference, so they live
+/// as long as it runs; here the tasks borrow the caller's state (the scanner, the context, the
+/// header data), so the call that lent it may not return before they have ended. After a
+/// catastrophe (a task the pool refused) Java's `sync` throws at once, before the remaining
+/// tasks have ended (AbstractQueueVisitor.java:611); here `process_async` returns that error only
+/// after them.
+struct AwaitTasksOnExit<'a> {
+    queue_visitor: AbstractQueueVisitor,
+    /// The shared state, not kept alive by the guard.
+    state: std::sync::Weak<VisitorState<'a>>,
+}
+
+impl Drop for AwaitTasksOnExit<'_> {
+    fn drop(&mut self) {
+        self.queue_visitor.await_no_remaining_tasks();
+        let handles = self.state.strong_count();
+        if handles != 0 {
+            eprintln!(
+                "include scanning: {handles} handle(s) on the visitor's state outlive its tasks; \
+                 aborting before they read freed memory"
+            );
+            std::process::abort();
+        }
+    }
+}
+
+impl IncludeVisitor {
     // Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:703 IncludeVisitor.processInternal
     fn process_internal(
-        &mut self,
+        &self,
         main_source: &Artifact,
         sources: &[Artifact],
         cmdline_includes: &[String],
-        includes: &mut IndexSet<Artifact>,
+        includes: &VisitedSet,
         path_hints: &[Artifact],
     ) -> Result<(), IncludeScanningError> {
+        match self.process_internal_body(
+            main_source,
+            sources,
+            cmdline_includes,
+            includes,
+            path_hints,
+        ) {
+            Ok(()) => Ok(()),
+            // An error of `sync` itself: Java's catch calls `sync` again, which waits for no
+            // task (the first one waited for all of them, or threw a catastrophe, which it
+            // throws again) and throws the same saved throwable. PORT: not called again here,
+            // since the visitor throws a task's throwable whose payload cannot be copied only
+            // once (abstract_queue_visitor.rs `Saved::rethrow`); the error is the same.
+            Err(ProcessError::Sync(e)) => Err(e),
+            Err(ProcessError::Frame(e)) => {
+                // Careful: Do not leak visitation threads if we have an exception in the initial
+                // thread.
+                self.sync()?;
+                Err(e)
+            }
+        }
+    }
+
+    /// The `try` block of `processInternal`. PORT: an error says whether `sync` threw it (see
+    /// [`Self::process_internal`]).
+    fn process_internal_body(
+        &self,
+        main_source: &Artifact,
+        sources: &[Artifact],
+        cmdline_includes: &[String],
+        includes: &VisitedSet,
+        path_hints: &[Artifact],
+    ) -> Result<(), ProcessError> {
+        let sync = || self.sync().map_err(ProcessError::Sync);
         // Process cmd line includes, if specified.
         if !cmdline_includes.is_empty() {
-            self.process_cmdline_includes(main_source, cmdline_includes, includes)?;
-            self.sync()?;
+            self.process_cmdline_includes(main_source, cmdline_includes, includes)
+                .map_err(ProcessError::Frame)?;
+            sync()?;
         }
 
-        self.process_bulk_async(sources, includes)?;
-        self.sync()?;
+        self.process_bulk_async(sources, includes)
+            .map_err(ProcessError::Frame)?;
+        sync()?;
 
         // Process include hints
-        let scanner = self.scanner;
+        let scanner = self.state.scanner;
         if let Some(hints) = scanner.parser.get_hints() {
             // Hints.syscallCache: the executor's cache, as the context has it (see Hints::new).
-            let syscall_cache = self.action_execution_context.get_syscall_cache();
+            let syscall_cache = self.state.action_execution_context.get_syscall_cache();
             // Follow "path" hints.
-            self.process_bulk_async(path_hints, includes)?;
+            self.process_bulk_async(path_hints, includes)
+                .map_err(ProcessError::Frame)?;
             // Follow "file" hints for the primary sources.
             for source in sources {
                 self.process_file_level_hints_async(
-                    &hints.get_file_level_hinted_inclusions_legacy(source, &syscall_cache),
+                    hints.get_file_level_hinted_inclusions_legacy(source, &syscall_cache),
                     includes,
-                )?;
+                );
             }
-            self.sync()?;
+            sync()?;
 
             // Follow "file" hints for all included headers, transitively.
-            let mut frontier: Vec<Artifact> = includes.iter().cloned().collect();
+            let mut frontier: Vec<Artifact> = includes.lock().iter().cloned().collect();
             while !frontier.is_empty() {
-                let mut adjacent: IndexSet<Artifact> = IndexSet::new();
+                let adjacent: VisitedSet = Arc::new(Mutex::new(IndexSet::new()));
                 for include in &frontier {
                     self.process_file_level_hints_async(
-                        &hints.get_file_level_hinted_inclusions_legacy(include, &syscall_cache),
-                        &mut adjacent,
-                    )?;
+                        hints.get_file_level_hinted_inclusions_legacy(include, &syscall_cache),
+                        &adjacent,
+                    );
                 }
-                self.sync()?;
+                sync()?;
                 // Keep novel nodes as the next frontier.
+                let mut adjacent = std::mem::take(&mut *adjacent.lock());
+                let mut includes = includes.lock();
                 adjacent.retain(|a| includes.insert(a.clone()));
                 frontier = adjacent.into_iter().collect();
             }
@@ -659,43 +830,85 @@ impl IncludeVisitor<'_> {
         Ok(())
     }
 
-    /// Block for the completion of all outstanding visitations. Every task has already run in
-    /// place (see the PORT note on [`LegacyIncludeScanner`]), so none is outstanding.
-    ///
-    /// PORT: a task's error comes back through `?` at once and ends the walk. Java's FAIL_FAST
-    /// visitor saves the most severe error of a task, refuses the tasks enqueued after it, lets
-    /// the calling frames go on, and throws the saved error here
-    /// (AbstractQueueVisitor.java:343-379, :428-433, :488-491). The two differ only in which
-    /// error is reported when a calling frame raises a second one.
+    /// Block for the completion of all outstanding visitations.
     // Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:757 IncludeVisitor.sync
-    fn sync(&mut self) -> Result<(), IncludeScanningError> {
-        Ok(())
+    fn sync(&self) -> Result<(), IncludeScanningError> {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.state.queue_visitor.await_quiescence(true)
+        }));
+        let payload = match result {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(InterruptedException)) => {
+                return Err(IncludeScanningError::Interrupted(
+                    "Interrupted during include visitation".to_string(),
+                ));
+            }
+            Err(payload) => payload,
+        };
+        let payload = match payload.downcast::<UncheckedIoException>() {
+            Ok(e) => return Err(IncludeScanningError::Io(e.0)),
+            Err(payload) => payload,
+        };
+        let payload = match payload.downcast::<ExecRuntimeException>() {
+            Ok(e) => return Err(IncludeScanningError::Exec(e.0)),
+            Err(payload) => payload,
+        };
+        match payload.downcast::<InterruptedRuntimeException>() {
+            Ok(e) => Err(IncludeScanningError::Interrupted(e.0)),
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
+    }
+
+    /// Hands `task` to the visitor (`super.execute`): its error is thrown as the unchecked
+    /// exception that wraps it.
+    ///
+    /// `actionExecutionContext.getThreadStateReceiverForMetrics().started()` around the task
+    /// (LegacyIncludeScanner.java:858-859, :954-955) is not called: in Bazel the receiver is
+    /// always `ThreadStateReceiver.NULL_INSTANCE` (nothing calls
+    /// `WorkspaceBuilder.setSkyKeyStateReceiver`), whose `started()` does nothing; see the skip
+    /// line at blaze_exec `exec/action_execution_context.rs:101`.
+    fn execute(
+        &self,
+        task: impl FnOnce(&IncludeVisitor) -> Result<(), IncludeScanningError> + Send + 'static,
+    ) {
+        let visitor = self.clone();
+        self.state.queue_visitor.execute(Box::new(move || {
+            if let Err(e) = task(&visitor) {
+                throw_unchecked(e);
+            }
+        }));
     }
 
     /// Processes a given file for includes and populates the provided set with the visited
     /// includes.
     // Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:781 IncludeVisitor.process
     fn process(
-        &mut self,
+        &self,
         source: &Artifact,
         context_path_pos: i32,
         context_kind: Option<Kind>,
-        visited: &mut IndexSet<Artifact>,
+        visited: &VisitedSet,
     ) -> Result<(), IncludeScanningError> {
         check_for_interrupt("processing", source)?;
 
-        let cached = self.scanner.file_parse_cache.lock().get(source).cloned();
+        let scanner = self.state.scanner;
+        // PORT: `fileParseCache` is a map of finished extractions, not Java's map of futures with
+        // put-if-absent, a wait on another thread's extraction, and removal and retry on a
+        // failure (LegacyIncludeScanner.java:786-817): two tasks that reach one file at once both
+        // extract it, with an equal result. Open as docs/missing-features.md, test-port's table,
+        // row 1 (REMAINING item 1); it waits on blaze_util's value-carrying future (I3's row 7).
+        let cached = scanner.file_parse_cache.lock().get(source).cloned();
         let inclusions = match cached {
             Some(inclusions) => inclusions,
             None => {
-                let inclusions = Arc::new(self.scanner.parser.extract_inclusions_from_file(
+                let inclusions = Arc::new(scanner.parser.extract_inclusions_from_file(
                     source,
-                    self.action_execution_context,
-                    self.grep_includes,
-                    Some(&self.scanner.spawn_include_scanner),
-                    self.scanner.is_output_file(source.get_exec_path()),
+                    self.state.action_execution_context,
+                    self.state.grep_includes,
+                    Some(&scanner.spawn_include_scanner),
+                    scanner.is_output_file(source.get_exec_path()),
                 )?);
-                self.scanner
+                scanner
                     .file_parse_cache
                     .lock()
                     .entry(source.clone())
@@ -704,15 +917,17 @@ impl IncludeVisitor<'_> {
             }
         };
 
+        let maybe_shuffled_inclusions =
+            maybe_shuffle(&inclusions, scanner.should_shuffle, &CONSTANT_SEED_RANDOM);
+
         // For each inclusion: get or locate its target file & recursively process
-        let scanner = self.scanner;
         let mut helper =
             IncludeScannerHelper::new(&scanner.include_paths, &scanner.quote_include_paths, source);
         let parent = source
             .get_exec_path()
             .get_parent_directory()
             .unwrap_or_else(|| panic!("NullPointerException: getParentDirectory()"));
-        for inclusion in inclusions.iter() {
+        for inclusion in maybe_shuffled_inclusions.iter() {
             let inclusion =
                 helper.create_inclusion_with_context(inclusion, context_path_pos, context_kind);
             self.find_and_process(&inclusion, source, &parent, visited)?;
@@ -723,20 +938,18 @@ impl IncludeVisitor<'_> {
     /// Visits an inclusion starting from a source file.
     // Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:873 IncludeVisitor.findAndProcess
     fn find_and_process(
-        &mut self,
+        &self,
         inclusion: &InclusionWithContext,
         source: &Artifact,
         parent: &PathFragment,
-        visited: &mut IndexSet<Artifact>,
+        visited: &VisitedSet,
     ) -> Result<(), IncludeScanningError> {
+        let scanner = self.state.scanner;
+        let header_data = self.state.header_data;
         // Try to find the included file relative to the file that contains the inclusion.
         // Relative inclusions are handled like the first entry on the quote include path.
-        let mut include_file = self.scanner.locate_relative(
-            inclusion.get_inclusion(),
-            self.header_data,
-            source,
-            parent,
-        );
+        let mut include_file =
+            scanner.locate_relative(inclusion.get_inclusion(), header_data, source, parent);
         let mut context_path_pos = 0;
         let mut context_kind = None;
 
@@ -745,28 +958,34 @@ impl IncludeVisitor<'_> {
         // If nothing has been found, get an inclusion from the cache. This will automatically
         // search on the include paths and populate the cache if necessary.
         if include_file.is_none() {
-            let result = self.scanner.lookup(inclusion, self.header_data);
+            let result = scanner.lookup(inclusion, header_data);
             include_file = result.path;
             context_path_pos = result.include_position;
             context_kind = inclusion.get_context_kind();
         }
 
         // Recursively process the found file (if not yet done).
-        if let Some(include_file) = include_file
-            && !self
-                .scanner
-                .is_illegal_output_file(include_file.get_exec_path(), self.header_data)
-            && self.header_data.is_legal_header(&include_file)
-            && self
+        let Some(include_file) = include_file else {
+            return Ok(());
+        };
+        if scanner.is_illegal_output_file(include_file.get_exec_path(), header_data)
+            || !header_data.is_legal_header(&include_file)
+        {
+            return Ok(());
+        }
+        // A statement of its own, so that the lock is released before the recursion below.
+        let first_visit =
+            self.state
                 .visited_inclusions
+                .lock()
                 .insert(ArtifactWithInclusionContext {
                     artifact: include_file.clone(),
                     context_kind,
                     context_path_pos,
-                })
-        {
-            visited.insert(include_file.clone());
-            if self.header_data.is_modular_header(&include_file) {
+                });
+        if first_visit {
+            visited.lock().insert(include_file.clone());
+            if header_data.is_modular_header(&include_file) {
                 return Ok(());
             }
             self.process_async_if_not_extracted(
@@ -779,28 +998,47 @@ impl IncludeVisitor<'_> {
         Ok(())
     }
 
-    /// Same as [`Self::process`], but in Java it runs on the pool when the `#include` lines of
-    /// `source` have not been extracted yet. On the direct executor both branches run `process`
-    /// in place, in this frame.
+    /// Same as [`Self::process`], but executes asynchronously if the #include lines of `source`
+    /// haven't been extracted yet. For sources that have already been extracted, just continue
+    /// walking them in the current thread. The overhead of scheduling this on other threads is
+    /// larger than the gain in concurrency. The only really slow operation is the (possibly
+    /// remote) extraction of includes.
     // Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:849 IncludeVisitor.processAsyncIfNotExtracted
     fn process_async_if_not_extracted(
-        &mut self,
+        &self,
         source: &Artifact,
         context_path_pos: i32,
         context_kind: Option<Kind>,
-        visited: &mut IndexSet<Artifact>,
+        visited: &VisitedSet,
     ) -> Result<(), IncludeScanningError> {
-        self.process(source, context_path_pos, context_kind, visited)
+        // `cacheResult != null && cacheResult.isDone()`: an entry of the cache is a finished
+        // extraction.
+        let extracted = self
+            .state
+            .scanner
+            .file_parse_cache
+            .lock()
+            .contains_key(source);
+        if extracted {
+            self.process(source, context_path_pos, context_kind, visited)
+        } else {
+            let source = source.clone();
+            let visited = visited.clone();
+            self.execute(move |visitor| {
+                visitor.process(&source, context_path_pos, context_kind, &visited)
+            });
+            Ok(())
+        }
     }
 
     /// Processes a given list of includes for a given base file and populates the provided set
     /// with the visited includes.
     // Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:916 IncludeVisitor.processCmdlineIncludes
     fn process_cmdline_includes(
-        &mut self,
+        &self,
         source: &Artifact,
         includes: &[String],
-        visited: &mut IndexSet<Artifact>,
+        visited: &VisitedSet,
     ) -> Result<(), IncludeScanningError> {
         let parent = source
             .get_exec_path()
@@ -813,17 +1051,18 @@ impl IncludeVisitor<'_> {
         Ok(())
     }
 
-    /// Processes a bunch sources and adds them and their included files to the provided set.
+    /// Processes a bunch sources asynchronously and adds them and their included files to the
+    /// provided set.
     // Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:933 IncludeVisitor.processBulkAsync
     fn process_bulk_async(
-        &mut self,
+        &self,
         sources: &[Artifact],
-        visited: &mut IndexSet<Artifact>,
+        visited: &VisitedSet,
     ) -> Result<(), IncludeScanningError> {
         for source in sources {
             // TODO(djasper): This looks suspicious. We should only stop based on
             // visitedInclusions.
-            if !visited.insert(source.clone()) {
+            if !visited.lock().insert(source.clone()) {
                 continue;
             }
             self.process_async_if_not_extracted(
@@ -833,18 +1072,42 @@ impl IncludeVisitor<'_> {
         Ok(())
     }
 
+    /// PORT: takes the hinted inclusions of the include, which the caller has read
+    /// (`hints.getFileLevelHintedInclusionsLegacy(include)`, the method's first statement).
     // Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:945 IncludeVisitor.processFileLevelHintsAsync
-    fn process_file_level_hints_async(
-        &mut self,
-        sources: &[Artifact],
-        also_visited: &mut IndexSet<Artifact>,
-    ) -> Result<(), IncludeScanningError> {
+    fn process_file_level_hints_async(&self, sources: Vec<Artifact>, also_visited: &VisitedSet) {
         // Early-out if there's nothing to do to avoid enqueuing a closure
         if sources.is_empty() {
-            return Ok(());
+            return;
         }
-        // `execute` on the direct executor: the task runs in place.
-        self.process_bulk_async(sources, also_visited)
+        let also_visited = also_visited.clone();
+        self.execute(move |visitor| visitor.process_bulk_async(&sources, &also_visited));
+    }
+}
+
+/// Which part of `processInternal` an error came from (see [`IncludeVisitor::process_internal`]).
+enum ProcessError {
+    /// Thrown by `sync`.
+    Sync(IncludeScanningError),
+    /// Thrown by the calling thread's own visit.
+    Frame(IncludeScanningError),
+}
+
+/// The shuffle of `process` (LegacyIncludeScanner.java:819-827): with `shouldShuffle`, the
+/// inclusions in the order `Collections.shuffle(list, random)` gives them; otherwise in their
+/// own order.
+fn maybe_shuffle<'i>(
+    inclusions: &'i [Inclusion],
+    should_shuffle: bool,
+    random: &Random,
+) -> std::borrow::Cow<'i, [Inclusion]> {
+    if should_shuffle {
+        // Shuffle the inclusions to get better parallelism. See b/62200470.
+        let mut shuffled_inclusions = inclusions.to_vec();
+        shuffle(&mut shuffled_inclusions, random);
+        std::borrow::Cow::Owned(shuffled_inclusions)
+    } else {
+        std::borrow::Cow::Borrowed(inclusions)
     }
 }
 
@@ -877,20 +1140,67 @@ impl IncludeScanner for LegacyIncludeScanner {
             }
         };
 
-        let mut visitor = IncludeVisitor {
+        let queue_visitor = AbstractQueueVisitor::with_executor_service(
+            self.include_pool.clone(),
+            ExecutorOwnership::Shared,
+            ExceptionHandlingMode::FailFast,
+            Arc::new(IncludeScanningErrorClassifier),
+        );
+        let state: Arc<VisitorState<'_>> = Arc::new(VisitorState {
             scanner: self,
             action_execution_context,
             grep_includes,
             header_data: include_scanning_header_data,
-            visited_inclusions: HashSet::new(),
+            visited_inclusions: Mutex::new(HashSet::new()),
+            queue_visitor: queue_visitor.clone(),
+        });
+        // Declared before the visitor, so that it is dropped after it, last of all.
+        let await_tasks = AwaitTasksOnExit {
+            queue_visitor,
+            state: Arc::downgrade(&state),
         };
-        visitor.process_internal(
+        // SAFETY: only the lifetime changes; the borrowed state (`self`, the context, the
+        // header data, `grep_includes`) outlives every use of the 'static handle, by this count
+        // protocol of the visitor: the count of remaining tasks goes up before a task is handed
+        // to the pool (abstract_queue_visitor.rs `execute_with_executor_service`), and down only
+        // after the task's closure has run and been dropped (`WrappedRunnable::run` calls the
+        // boxed closure by value, which drops its captures, among them its clone of the handle,
+        // before `decrement_remaining_tasks`); a task the pool refuses must have been dropped
+        // unrun before `record_error` takes it off the count. `await_tasks` waits on the
+        // visitor's zero-remaining-tasks monitor when it is dropped, which is when this call
+        // returns, by a value, an error or an unwind; `visitor` below, the frame's own handle, is
+        // dropped before it. So when this call returns no clone of the handle is left and no task
+        // runs.
+        //
+        // Preconditions, which the compiler does not check:
+        // - An executor whose `execute` panics must not keep the runnable (it must drop it before
+        //   the panic leaves `execute`). The four pools of IncludeScanningModule.java:326-351
+        //   meet it: the thread-per-task executor, the reuse pool and the slack pool (both a
+        //   `ThreadPoolExecutor` over a `SynchronousQueue` with at least one core thread, whose
+        //   refusal hands the runnable to the caller-runs handler or drops it), and the direct
+        //   executor (which refuses before it takes the runnable). A `ThreadPoolExecutor` over a
+        //   queue that holds tasks would not: it queues the runnable and then panics when it
+        //   cannot start a worker for it (thread_pool_executor.rs:695-699).
+        // - No reference may be copied out of the 'static state into anything that outlives the
+        //   task or this call.
+        // `await_tasks` checks the result: it aborts the process if a handle is left after the
+        // wait.
+        let state: Arc<VisitorState<'static>> = unsafe {
+            std::mem::transmute::<Arc<VisitorState<'_>>, Arc<VisitorState<'static>>>(state)
+        };
+        let visitor = IncludeVisitor { state };
+        let shared_includes: VisitedSet = Arc::new(Mutex::new(std::mem::take(includes)));
+        let result = visitor.process_internal(
             main_source,
             sources,
             cmdline_includes,
-            includes,
+            &shared_includes,
             &path_hints,
-        )
+        );
+        drop(visitor);
+        drop(await_tasks);
+        *includes = std::mem::take(&mut *shared_includes.lock());
+        result
     }
 }
 
@@ -900,12 +1210,20 @@ mod tests {
     use blaze_actions::actions::artifact_factory::PackageRootLookup;
     use blaze_cmdline::PackageIdentifier;
     use blaze_events::{Clock, ExtendedEventHandler};
-    use blaze_exec::actions::{ActionExecutionMetadata, InputMetadataProvider, Spawn};
+    use blaze_exec::actions::{
+        ActionExecutionMetadata, EnvironmentalExecException, InputMetadataProvider, Spawn,
+    };
     use blaze_exec::exec::action_execution_context::ActionContextRegistry;
     use blaze_exec::exec::spawn_runner::ProgressStatus;
     use blaze_exec::util::FileOutErr;
+    use blaze_protos::failure_details::FailureDetail;
+    use blaze_util::concurrent::direct_executor_service::new_direct_executor_service;
+    use blaze_util::concurrent::executor::{RejectedExecutionException, Runnable};
+    use blaze_util::concurrent::executor_util::new_slack_pool;
     use blaze_vfs::{DigestHashFunction, FileSystemExt, FileSystemRef, InMemoryFileSystem};
     use indexmap::IndexMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
 
     /// No package has a root: every source path resolves below the exec root, and an absolute
     /// path stays itself.
@@ -951,9 +1269,9 @@ mod tests {
         }
     }
 
-    /// Scans `/src/main.cc` with the include path `/inc` over an in-memory file system that
-    /// holds `files` (path, content), and returns the exec paths of `includes` in their order.
-    fn scan_main(files: &[(String, String)]) -> Vec<String> {
+    /// An in-memory file system that holds `files` (path, content); a path listed in
+    /// `unreadable` is made unreadable.
+    fn file_system(files: &[(String, String)], unreadable: &[&str]) -> FileSystemRef {
         let fs: FileSystemRef = Arc::new(InMemoryFileSystem::new(DigestHashFunction::Sha256));
         for (path, content) in files {
             let path = fs.get_path_fragment(&PathFragment::create(path));
@@ -963,6 +1281,33 @@ mod tests {
                 .unwrap();
             blaze_vfs::file_system_utils::write_content_as_latin1(&path, content).unwrap();
         }
+        for path in unreadable {
+            fs.get_path_fragment(&PathFragment::create(path))
+                .set_readable(false)
+                .unwrap();
+        }
+        fs
+    }
+
+    /// Scans `/src/main.cc` with the include path `/inc` over `fs`, on `include_pool`, and
+    /// returns what `processAsync` returned with the exec paths of `includes` in their order.
+    fn scan_main_on(
+        fs: &FileSystemRef,
+        include_pool: Arc<dyn ExecutorService>,
+        should_shuffle: bool,
+    ) -> (Result<(), IncludeScanningError>, Vec<String>) {
+        scan_on(fs, include_pool, should_shuffle, &["/src/main.cc"])
+    }
+
+    /// Scans `sources` (the first is the main source) with the include path `/inc` over `fs`, on
+    /// `include_pool`, and returns what `processAsync` returned with the exec paths of
+    /// `includes` in their order.
+    fn scan_on(
+        fs: &FileSystemRef,
+        include_pool: Arc<dyn ExecutorService>,
+        should_shuffle: bool,
+        sources: &[&str],
+    ) -> (Result<(), IncludeScanningError>, Vec<String>) {
         let exec_root_parent = fs.get_path_fragment(&PathFragment::create("/e/execroot"));
         let exec_root = exec_root_parent.get_relative(&PathFragment::create("_main"));
         exec_root.create_directory_and_parents().unwrap();
@@ -970,6 +1315,8 @@ mod tests {
         artifact_factory.set_package_roots(Arc::new(NoPackageRoots));
         let scanner = LegacyIncludeScanner::new(
             Arc::new(IncludeParser::new(None)),
+            include_pool,
+            should_shuffle,
             Arc::new(Mutex::new(HashMap::new())),
             Arc::new(PathExistenceCache::new(
                 exec_root.clone(),
@@ -983,9 +1330,13 @@ mod tests {
             artifact_factory.clone(),
             Arc::new(SpawnIncludeScanner::new(0)),
         );
-        let absolute_root = Root::absolute_root(&fs);
-        let main = artifact_factory
-            .get_source_artifact(&PathFragment::create("/src/main.cc"), &absolute_root);
+        let absolute_root = Root::absolute_root(fs);
+        let sources: Vec<Artifact> = sources
+            .iter()
+            .map(|path| {
+                artifact_factory.get_source_artifact(&PathFragment::create(path), &absolute_root)
+            })
+            .collect();
         let header_data = IncludeScanningHeaderData::new(
             HashMap::new(),
             HashSet::new(),
@@ -994,21 +1345,33 @@ mod tests {
             None,
         );
         let mut includes = IndexSet::new();
-        scanner
-            .process_async(
-                &main,
-                std::slice::from_ref(&main),
-                &header_data,
-                &[],
-                &mut includes,
-                &ExecRootOnly { exec_root },
-                None,
-            )
-            .unwrap();
-        includes
+        let result = scanner.process_async(
+            &sources[0],
+            &sources,
+            &header_data,
+            &[],
+            &mut includes,
+            &ExecRootOnly { exec_root },
+            None,
+        );
+        let includes = includes
             .iter()
             .map(|a| a.get_exec_path_string().to_string())
-            .collect()
+            .collect();
+        (result, includes)
+    }
+
+    /// [`scan_main_on`] on a direct executor (`--experimental_include_scanning_parallelism=0`),
+    /// with the shuffle on (Bazel's default, `shouldShuffle` is `!useAsyncExecution`), which
+    /// must succeed.
+    fn scan_main(files: &[(String, String)]) -> Vec<String> {
+        let (result, includes) = scan_main_on(
+            &file_system(files, &[]),
+            Arc::new(new_direct_executor_service()),
+            /* should_shuffle= */ true,
+        );
+        result.unwrap();
+        includes
     }
 
     fn file(path: &str, content: &str) -> (String, String) {
@@ -1051,7 +1414,8 @@ mod tests {
     }
 
     /// A chain of 256 headers, each including the next, is walked to its end on the test's own
-    /// thread: the recursion in place of a work list holds three frames per level.
+    /// thread: on the direct executor every level runs its task in place, nested in the frames
+    /// of the level that handed it over.
     #[test]
     fn blaze_only_a_deep_include_chain_is_walked() {
         const DEPTH: usize = 256;
@@ -1067,5 +1431,403 @@ mod tests {
         let visited = scan_main(&files);
         assert_eq!(visited.len(), DEPTH + 1, "{visited:?}");
         assert_eq!(visited.last().map(String::as_str), Some("/inc/h256.h"));
+    }
+
+    /// A diamond (`main.cc` → `a.h`, `b.h` → `d.h`) with a cycle (`d.h` → `a.h`) and a header
+    /// reached twice (`c.h` from `a.h` and `d.h`).
+    fn diamond_with_cycle() -> Vec<(String, String)> {
+        vec![
+            file("/src/main.cc", "#include <a.h>\n#include <b.h>\n"),
+            file("/inc/a.h", "#include <c.h>\n#include <d.h>\n"),
+            file("/inc/b.h", "#include <d.h>\n"),
+            file("/inc/c.h", ""),
+            file("/inc/d.h", "#include <a.h>\n#include <c.h>\n"),
+        ]
+    }
+
+    /// Not oracle-checked. The set of visited files on a slack pool of four threads
+    /// (`--experimental_include_scanning_parallelism=4`, ExecutorUtil.java:104) equals the set
+    /// on the direct executor: the visitor's tasks share `visitedInclusions` and the set of
+    /// includes (LegacyIncludeScanner.java:683, :897-899), so each file is visited once
+    /// whichever thread reaches it first. Only the set is compared; the order differs between
+    /// runs on a pool.
+    #[test]
+    fn blaze_only_a_slack_pool_visits_the_same_files_as_the_direct_executor() {
+        let files = diamond_with_cycle();
+        let mut direct = scan_main(&files);
+        direct.sort();
+        assert_eq!(
+            direct,
+            [
+                "/inc/a.h",
+                "/inc/b.h",
+                "/inc/c.h",
+                "/inc/d.h",
+                "/src/main.cc"
+            ]
+        );
+        let pool: Arc<dyn ExecutorService> = Arc::new(new_slack_pool(4, "Include scanner"));
+        for _ in 0..20 {
+            let (result, mut pooled) =
+                scan_main_on(&file_system(&files, &[]), Arc::clone(&pool), true);
+            result.unwrap();
+            pooled.sort();
+            assert_eq!(pooled, direct);
+        }
+        pool.shutdown();
+    }
+
+    /// Not oracle-checked. The shuffle changes the order of the walk only: the set of visited
+    /// files is the same with it and without it (the visited `(artifact, contextKind,
+    /// contextPathPos)` triples do not depend on the order, LegacyIncludeScanner.java:897-899).
+    /// Without the shuffle the direct executor walks each file's inclusions in the file's order,
+    /// depth first (`process` iterates `inclusions` as extracted, :833-839, and every task runs
+    /// in place): `main.cc`, `a.h` with `c.h` and `d.h` (whose `a.h` and `c.h` are visited
+    /// already), then `b.h` (whose `d.h` is).
+    #[test]
+    fn blaze_only_the_shuffle_changes_no_visited_file() {
+        let files = diamond_with_cycle();
+        let all = [
+            "/inc/a.h",
+            "/inc/b.h",
+            "/inc/c.h",
+            "/inc/d.h",
+            "/src/main.cc",
+        ];
+        let mut shuffled = scan_main(&files);
+        let (result, in_order) = scan_main_on(
+            &file_system(&files, &[]),
+            Arc::new(new_direct_executor_service()),
+            /* should_shuffle= */ false,
+        );
+        result.unwrap();
+        assert_eq!(
+            in_order,
+            [
+                "/src/main.cc",
+                "/inc/a.h",
+                "/inc/c.h",
+                "/inc/d.h",
+                "/inc/b.h"
+            ]
+        );
+        let mut in_order = in_order;
+        shuffled.sort();
+        in_order.sort();
+        assert_eq!(shuffled, all);
+        assert_eq!(in_order, all);
+    }
+
+    /// Not oracle-checked. A file that cannot be read in a task on the pool fails the scan with
+    /// its `IOException`: the task throws it as an `UncheckedIOException`
+    /// (LegacyIncludeScanner.java:863-864), the fail-fast visitor keeps it
+    /// (AbstractQueueVisitor.java:428-433) and `sync` throws its cause
+    /// (LegacyIncludeScanner.java:762-763).
+    #[test]
+    fn blaze_only_an_unreadable_header_on_the_pool_fails_the_scan() {
+        let files = diamond_with_cycle();
+        let pool: Arc<dyn ExecutorService> = Arc::new(new_slack_pool(4, "Include scanner"));
+        let (result, _) =
+            scan_main_on(&file_system(&files, &["/inc/d.h"]), Arc::clone(&pool), true);
+        pool.shutdown();
+        match result {
+            Err(IncludeScanningError::Io(e)) => {
+                assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{e}")
+            }
+            other => panic!("expected the IOException of /inc/d.h, got {other:?}"),
+        }
+    }
+
+    fn exec_runtime_exception(lost_inputs: bool) -> Throwable {
+        let mut environmental = EnvironmentalExecException::new(FailureDetail::default());
+        if lost_inputs {
+            environmental.lost_inputs = Some(Arc::default());
+        }
+        Throwable::from_panic(Box::new(ExecRuntimeException(
+            ExecException::Environmental(environmental),
+        )))
+    }
+
+    /// Not oracle-checked. The classifier ranks a task's lost inputs above its other errors
+    /// (LegacyIncludeScanner.java:658-662), so that the visitor keeps them over an error of
+    /// another task (AbstractQueueVisitor.java:367-371); any other panic is critical
+    /// (LegacyIncludeScanner.java:665).
+    #[test]
+    fn blaze_only_lost_inputs_are_classified_above_other_task_errors() {
+        let classifier = IncludeScanningErrorClassifier;
+        assert_eq!(
+            classifier.classify(&exec_runtime_exception(true)),
+            ErrorClassification::NotCriticalHigherPriority
+        );
+        assert_eq!(
+            classifier.classify(&exec_runtime_exception(false)),
+            ErrorClassification::NotCritical
+        );
+        assert_eq!(
+            classifier.classify(&Throwable::from_panic(Box::new(UncheckedIoException(
+                std::io::Error::other("x")
+            )))),
+            ErrorClassification::NotCritical
+        );
+        assert_eq!(
+            classifier.classify(&Throwable::from_panic(Box::new(
+                InterruptedRuntimeException("x".to_string())
+            ))),
+            ErrorClassification::NotCritical
+        );
+        assert_eq!(
+            classifier.classify(&Throwable::from_panic(Box::new("a crash"))),
+            ErrorClassification::Critical
+        );
+        assert!(ErrorClassification::NotCriticalHigherPriority > ErrorClassification::NotCritical);
+    }
+
+    /// The shuffle of `process` is `Collections.shuffle(list, new Random(88))`
+    /// (LegacyIncludeScanner.java:451, :819-827): ten inclusions come out in the order of the
+    /// row `seed 88 shuffle 10` of crates/blaze_util/tests/data/java_random/expected.txt
+    /// (sha256 78ae2542eed73b6faceef8a13432e7696a9135f5fdf1a8eac13e1d66e160ce28), recorded
+    /// from the JDK. The test uses a fresh `Random(88)`: the scanner's own is shared by every
+    /// scan of the process, so its next order depends on the scans before.
+    #[test]
+    fn blaze_only_inclusions_are_shuffled_as_collections_shuffle_with_seed_88() {
+        let inclusions: Vec<Inclusion> = (0..10)
+            .map(|i| Inclusion::create(&format!("h{i}.h"), Kind::Angle))
+            .collect();
+        let shuffled = maybe_shuffle(&inclusions, true, &Random::new(88));
+        let order: Vec<&str> = shuffled
+            .iter()
+            .map(|i| i.path_fragment.get_path_string())
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "h2.h", "h7.h", "h8.h", "h1.h", "h3.h", "h9.h", "h6.h", "h5.h", "h4.h", "h0.h"
+            ]
+        );
+        let kept = maybe_shuffle(&inclusions, false, &Random::new(88));
+        assert_eq!(&*kept, &inclusions[..]);
+    }
+
+    /// A slack pool of one thread.
+    fn one_thread_pool() -> Arc<dyn ExecutorService> {
+        Arc::new(new_slack_pool(1, "guard test"))
+    }
+
+    /// The guard on a bare visitor, with no shared state to check.
+    fn guard_on(queue_visitor: AbstractQueueVisitor) -> AwaitTasksOnExit<'static> {
+        AwaitTasksOnExit {
+            queue_visitor,
+            state: std::sync::Weak::new(),
+        }
+    }
+
+    /// A task that waits until `release` is set and then sets `ended`; it sets `started` first.
+    fn waiting_task(
+        started: &Arc<AtomicBool>,
+        release: &Arc<AtomicBool>,
+        ended: &Arc<AtomicBool>,
+    ) -> Runnable {
+        let (started, release, ended) = (started.clone(), release.clone(), ended.clone());
+        Box::new(move || {
+            started.store(true, Ordering::SeqCst);
+            while !release.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            ended.store(true, Ordering::SeqCst);
+        })
+    }
+
+    fn wait_until(flag: &AtomicBool) {
+        while !flag.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// When dropped, starts a thread that sets `release` after 50 ms, and keeps its handle.
+    struct ReleaseLaterOnDrop {
+        release: Arc<AtomicBool>,
+        releaser: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
+    }
+
+    impl Drop for ReleaseLaterOnDrop {
+        fn drop(&mut self) {
+            let release = self.release.clone();
+            *self.releaser.lock() = Some(std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                release.store(true, Ordering::SeqCst);
+            }));
+        }
+    }
+
+    /// Not oracle-checked. A task still runs when a critical error is recorded (the second
+    /// task's panic); the guard returns only after the first task has ended, although the
+    /// visitor stops waiting for it at once (`jobsMustBeStopped`,
+    /// AbstractQueueVisitor.java:373-378). The panicking task is handed over only once the first
+    /// one has started, so that the first is not stopped by `blockNewActions` before it runs
+    /// (AbstractQueueVisitor.java:428-433).
+    #[test]
+    fn blaze_only_the_guard_waits_for_a_running_task_after_a_critical_error() {
+        let pool = Arc::new(new_slack_pool(2, "guard test"));
+        let queue_visitor = AbstractQueueVisitor::with_executor_service(
+            pool.clone(),
+            ExecutorOwnership::Shared,
+            ExceptionHandlingMode::FailFast,
+            Arc::new(IncludeScanningErrorClassifier),
+        );
+        let started = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(AtomicBool::new(false));
+        let ended = Arc::new(AtomicBool::new(false));
+        let releaser = Arc::new(Mutex::new(None));
+        {
+            let _guard = guard_on(queue_visitor.clone());
+            queue_visitor.execute(waiting_task(&started, &release, &ended));
+            wait_until(&started);
+            queue_visitor.execute(Box::new(|| panic!("a crash")));
+            // The visitor stops waiting at the critical error, with the first task running.
+            queue_visitor
+                .await_quiescence_without_shutdown(false)
+                .unwrap();
+            assert!(queue_visitor.must_jobs_be_stopped());
+            assert!(!ended.load(Ordering::SeqCst));
+            // Declared after the guard: dropped first, it starts the 50 ms to the release.
+            let _probe = ReleaseLaterOnDrop {
+                release: release.clone(),
+                releaser: releaser.clone(),
+            };
+        }
+        assert!(
+            ended.load(Ordering::SeqCst),
+            "the guard returned before the task ended"
+        );
+        releaser.lock().take().unwrap().join().unwrap();
+        pool.shutdown();
+    }
+
+    /// Not oracle-checked. On an unwind of the calling frame the guard still waits for the
+    /// task that runs on the pool. The 50 ms to the release start when the frame unwinds (a
+    /// probe dropped before the guard), so without the guard the assert fails whatever the
+    /// timing.
+    #[test]
+    fn blaze_only_the_guard_waits_for_a_running_task_on_unwind() {
+        let pool = one_thread_pool();
+        let queue_visitor = AbstractQueueVisitor::with_executor_service(
+            pool.clone(),
+            ExecutorOwnership::Shared,
+            ExceptionHandlingMode::FailFast,
+            Arc::new(IncludeScanningErrorClassifier),
+        );
+        let started = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(AtomicBool::new(false));
+        let ended = Arc::new(AtomicBool::new(false));
+        let releaser = Arc::new(Mutex::new(None));
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = guard_on(queue_visitor.clone());
+            let _probe = ReleaseLaterOnDrop {
+                release: release.clone(),
+                releaser: releaser.clone(),
+            };
+            queue_visitor.execute(waiting_task(&started, &release, &ended));
+            wait_until(&started);
+            panic!("the calling frame unwinds");
+        }));
+        assert!(unwound.is_err());
+        assert!(
+            ended.load(Ordering::SeqCst),
+            "the guard returned before the task ended"
+        );
+        releaser.lock().take().unwrap().join().unwrap();
+        pool.shutdown();
+    }
+
+    /// An executor that runs its first task on a thread of its own after `delay`, and refuses
+    /// every later one with a `RejectedExecutionException` (dropping it at once).
+    struct FirstTaskLateThenRefuse {
+        delay: Duration,
+        calls: std::sync::atomic::AtomicUsize,
+        worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+    }
+
+    impl Executor for FirstTaskLateThenRefuse {
+        fn execute(&self, command: Runnable) {
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                let delay = self.delay;
+                *self.worker.lock() = Some(std::thread::spawn(move || {
+                    std::thread::sleep(delay);
+                    command();
+                }));
+            } else {
+                drop(command);
+                std::panic::panic_any(RejectedExecutionException {
+                    message: "refused by the test".to_string(),
+                });
+            }
+        }
+    }
+
+    impl ExecutorService for FirstTaskLateThenRefuse {
+        fn shutdown(&self) {}
+        fn shutdown_now(&self) -> Vec<Runnable> {
+            Vec::new()
+        }
+        fn is_shutdown(&self) -> bool {
+            false
+        }
+        fn is_terminated(&self) -> bool {
+            false
+        }
+        fn await_termination(
+            &self,
+            _timeout: Option<Duration>,
+        ) -> Result<bool, InterruptedException> {
+            unreachable!("the visitor does not own the test's executor")
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    /// Not oracle-checked. `process_async` returns only after its tasks have ended, also after a
+    /// catastrophe, where Java's `sync` throws at once (AbstractQueueVisitor.java:611; see the
+    /// PORT note on [`AwaitTasksOnExit`]). Two sources: the first one's task is accepted and
+    /// runs 300 ms later; the second one's is refused, which `record_error` keeps as the
+    /// catastrophe (:396-404), so the first `sync` throws it at once. The call unwinds with that
+    /// throwable, and only after the 300 ms. Without the guard in `process_async` it would
+    /// unwind at once and the elapsed-time assert fails.
+    #[test]
+    fn blaze_only_process_async_waits_for_its_tasks_after_a_catastrophe() {
+        let delay = Duration::from_millis(300);
+        let pool = Arc::new(FirstTaskLateThenRefuse {
+            delay,
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            worker: Mutex::new(None),
+        });
+        let files = [
+            file("/src/main.cc", "#include <a.h>\n"),
+            file("/src/other.cc", "#include <a.h>\n"),
+            file("/inc/a.h", ""),
+        ];
+        let fs = file_system(&files, &[]);
+        let start = std::time::Instant::now();
+        let thrown = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            scan_on(
+                &fs,
+                pool.clone(),
+                /* should_shuffle= */ true,
+                &["/src/main.cc", "/src/other.cc"],
+            )
+        }));
+        let elapsed = start.elapsed();
+        let payload = thrown.expect_err("the catastrophe is thrown");
+        assert!(
+            payload
+                .downcast_ref::<RejectedExecutionException>()
+                .is_some(),
+            "not the refusal"
+        );
+        assert!(
+            elapsed >= delay,
+            "process_async returned after {elapsed:?}, before its task ran"
+        );
+        pool.worker.lock().take().unwrap().join().unwrap();
     }
 }

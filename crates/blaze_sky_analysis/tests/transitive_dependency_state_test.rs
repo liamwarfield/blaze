@@ -23,6 +23,7 @@ use blaze_packages::aspect::aspect_parameters::{AspectParameters, AspectParamete
 use blaze_packages::aspect::native_aspect_class::NativeAspectClass;
 use blaze_packages::package::package::{PackageMetadata, PackageSettings};
 use blaze_sky_analysis::producers::errors::TransitiveDependencyState;
+use blaze_util::java_random::{Random, shuffle};
 use blaze_vfs::{
     DigestHashFunction, FileSystemExt, FileSystemRef, InMemoryFileSystem, Root, RootedPath,
 };
@@ -33,56 +34,8 @@ use blaze_vfs::{
 /// shuffles depend on which tests ran before it. Here each test starts its own `Random(0)`. The
 /// expected lists do not depend on the shuffled order: they follow the keys' order.
 // Java: src/test/java/com/google/devtools/build/lib/analysis/TransitiveDependencyStateTest.java:58 TransitiveDependencyStateTest.rng
-struct JavaRandom {
-    seed: u64,
-}
-
-impl JavaRandom {
-    const MULTIPLIER: u64 = 0x5DEECE66D;
-    const ADDEND: u64 = 0xB;
-    const MASK: u64 = (1 << 48) - 1;
-
-    fn new(seed: i64) -> JavaRandom {
-        JavaRandom {
-            seed: (seed as u64 ^ Self::MULTIPLIER) & Self::MASK,
-        }
-    }
-
-    fn next(&mut self, bits: u32) -> i32 {
-        self.seed = self
-            .seed
-            .wrapping_mul(Self::MULTIPLIER)
-            .wrapping_add(Self::ADDEND)
-            & Self::MASK;
-        (self.seed >> (48 - bits)) as i64 as i32
-    }
-
-    fn next_int(&mut self, bound: i32) -> i32 {
-        let mut r = self.next(31);
-        let m = bound - 1;
-        if (bound & m) == 0 {
-            r = ((i64::from(bound) * i64::from(r)) >> 31) as i32;
-        } else {
-            let mut u = r;
-            loop {
-                r = u % bound;
-                if u.wrapping_sub(r).wrapping_add(m) >= 0 {
-                    break;
-                }
-                u = self.next(31);
-            }
-        }
-        r
-    }
-}
-
-/// `Collections.shuffle(list, rnd)` on a random-access list: from the last position down to
-/// the second, each element is swapped with one at a random index at or below it.
-fn shuffle<T>(list: &mut [T], rnd: &mut JavaRandom) {
-    for i in (1..list.len()).rev() {
-        let j = rnd.next_int(i as i32 + 1) as usize;
-        list.swap(i, j);
-    }
+fn new_rng() -> Random {
+    Random::new(0)
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/TransitiveDependencyStateTest.java:59 TransitiveDependencyStateTest.fakeRoot
@@ -94,7 +47,7 @@ static FAKE_ROOT: LazyLock<Root> = LazyLock::new(|| {
 // Java: src/test/java/com/google/devtools/build/lib/analysis/TransitiveDependencyStateTest.java:63 TransitiveDependencyStateTest.singlyAddedPackages_areSorted
 #[test]
 fn singly_added_packages_are_sorted() {
-    let mut rng = JavaRandom::new(0);
+    let rng = new_rng();
     let ordered_packages = vec![
         create_fake_package_metadata(PackageIdentifier::create_in_main_repo_str("package1")),
         create_fake_package_metadata(PackageIdentifier::create_in_main_repo_str("package2")),
@@ -103,7 +56,7 @@ fn singly_added_packages_are_sorted() {
     let mut working_copy = ordered_packages.clone();
     for _ in 0..3 {
         let mut state = new_transitive_state();
-        shuffle(&mut working_copy, &mut rng);
+        shuffle(&mut working_copy, &rng);
         for pkg in &working_copy {
             state.update_transitive_packages(pkg);
         }
@@ -117,10 +70,9 @@ fn singly_added_packages_are_sorted() {
 // Java: src/test/java/com/google/devtools/build/lib/analysis/TransitiveDependencyStateTest.java:84 TransitiveDependencyStateTest.configuredTargetPackages_areSorted
 #[test]
 fn configured_target_packages_are_sorted() {
-    let mut rng = JavaRandom::new(0);
+    let rng = new_rng();
     let ordered_keys = get_ordered_configured_target_keys();
-    let ordered_package_metadata_list =
-        create_fake_package_metadata_list(ordered_keys.len(), &mut rng);
+    let ordered_package_metadata_list = create_fake_package_metadata_list(ordered_keys.len(), &rng);
     let ordered_package_metadata_nested_sets =
         as_singleton_nested_sets(&ordered_package_metadata_list);
 
@@ -128,7 +80,7 @@ fn configured_target_packages_are_sorted() {
     for _ in 0..3 {
         let mut state = new_transitive_state();
         // Adds the entries to `state` in random order.
-        shuffle(&mut shuffled_indices, &mut rng);
+        shuffle(&mut shuffled_indices, &rng);
         for &index in &shuffled_indices {
             state.update_transitive_packages_of_configured_target(
                 &ordered_keys[index],
@@ -146,10 +98,9 @@ fn configured_target_packages_are_sorted() {
 // Java: src/test/java/com/google/devtools/build/lib/analysis/TransitiveDependencyStateTest.java:115 TransitiveDependencyStateTest.aspectPackages_areSorted
 #[test]
 fn aspect_packages_are_sorted() {
-    let mut rng = JavaRandom::new(0);
+    let rng = new_rng();
     let ordered_keys = get_ordered_aspect_keys();
-    let ordered_package_metadata_list =
-        create_fake_package_metadata_list(ordered_keys.len(), &mut rng);
+    let ordered_package_metadata_list = create_fake_package_metadata_list(ordered_keys.len(), &rng);
     let ordered_packag_metadata_nested_sets =
         as_singleton_nested_sets(&ordered_package_metadata_list);
 
@@ -157,7 +108,7 @@ fn aspect_packages_are_sorted() {
     for _ in 0..3 {
         let mut state = new_transitive_state();
         // Adds the entries to `state` in random order.
-        shuffle(&mut shuffled_indices, &mut rng);
+        shuffle(&mut shuffled_indices, &rng);
         for &index in &shuffled_indices {
             state.update_transitive_packages_of_aspect(
                 &ordered_keys[index],
@@ -207,10 +158,7 @@ fn create_fake_package_metadata(id: PackageIdentifier) -> Arc<PackageMetadata> {
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/TransitiveDependencyStateTest.java:162 TransitiveDependencyStateTest.createFakePackageMetadataList
-fn create_fake_package_metadata_list(
-    count: usize,
-    rng: &mut JavaRandom,
-) -> Vec<Arc<PackageMetadata>> {
+fn create_fake_package_metadata_list(count: usize, rng: &Random) -> Vec<Arc<PackageMetadata>> {
     let mut ordered_ids: Vec<PackageIdentifier> = (0..count)
         .map(|i| PackageIdentifier::create_in_main_repo_str(&format!("package{i}")))
         .collect();

@@ -93,7 +93,9 @@ pub struct CommandEnvironment {
     /// `blazeModuleEnvironment`: the module environment, whose `exit` sets the pending
     /// exception (`pendingException`) and interrupts the command thread.
     blaze_module_environment: BlazeModuleEnvironment,
-    has_synced_package_loading: bool,
+    /// Shared with `info`'s configuration supplier, which syncs package loading without the
+    /// environment.
+    has_synced_package_loading: Arc<std::sync::atomic::AtomicBool>,
     /// Java `packageLocator`, from `BlazeWorkspace.getOrCreatePackageLocatorForCommand`.
     package_locator: Option<blaze_sky_loading::pkgcache::PathPackageLocator>,
     /// Java `mergedAnalysisAndExecution`, set by `SkymeldModule.beforeCommand`.
@@ -272,15 +274,34 @@ impl CommandEnvironment {
         let wait_time_millis = wait_time_in_ms + command_options.wait_time;
         let command_start_time = command_start_time - command_options.startup_time;
 
-        // The HttpDownloader and the parallel-download check are made with the command's
-        // executor (crates/blaze_repo_rules `setup.rs` http_downloader_from_options, from
-        // SkyframeExecutor::create); the warning is given here, at Java's place. As in Java,
-        // the new reporter has no handler yet (the dispatcher adds its stored handler
-        // later), so the warning is not shown; the oracle prints none.
+        // The HttpDownloader is made with the command's executor (crates/blaze_repo_rules
+        // `setup.rs` http_downloader_from_options, from SkyframeExecutor::create); the warning
+        // and the parallel-download check are here, at Java's place. As in Java, the new
+        // reporter has no handler yet (the dispatcher adds its stored handler later), so the
+        // warning is not shown; the oracle prints none.
         if command_options.http_timeout_scaling <= 0.0 {
             reporter.handle(&blaze_events::Event::warn(
                 "Ignoring request to scale http timeouts by a non-positive factor",
             ));
+        }
+        // CommandEnvironment.java:308-318.
+        if command_options.http_max_parallel_downloads <= 0 {
+            blaze_module_environment.exit(AbruptExitException::new(DetailedExitCode::of(
+                FailureDetail {
+                    message: "The maximum number of parallel downloads needs to be a positive \
+                              number"
+                        .to_string(),
+                    category: Some(
+                        failure_details::failure_detail::Category::ExternalRepository(
+                            failure_details::ExternalRepository {
+                                code:
+                                    failure_details::external_repository::Code::BadDownloaderConfig
+                                        as i32,
+                            },
+                        ),
+                    ),
+                },
+            )));
         }
 
         let client_options = options
@@ -417,7 +438,7 @@ impl CommandEnvironment {
             visible_action_env,
             visible_test_env,
             blaze_module_environment,
-            has_synced_package_loading: false,
+            has_synced_package_loading: Arc::default(),
             package_locator,
             merged_analysis_and_execution: false,
             config_flag_definitions: Arc::default(),
@@ -894,6 +915,13 @@ impl CommandEnvironment {
     // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:878 CommandEnvironment.hasSyncedPackageLoading
     pub fn has_synced_package_loading(&self) -> bool {
         self.has_synced_package_loading
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The flag behind [`Self::has_synced_package_loading`], for `info`'s configuration
+    /// supplier.
+    pub(crate) fn synced_package_loading(&self) -> &Arc<std::sync::atomic::AtomicBool> {
+        &self.has_synced_package_loading
     }
 
     /// Initializes the package cache (the package path, default visibility, ...).
@@ -907,22 +935,8 @@ impl CommandEnvironment {
         &mut self,
         _options: &OptionsParsingResult,
     ) -> Result<(), AbruptExitException> {
-        // We want to ensure that we're never calling #syncPackageLoading twice in the same build
-        // because it does the very expensive work of diffing the cache between incremental
-        // builds.
-        if self.has_synced_package_loading {
-            panic!(
-                "IllegalStateException: We should never call this method more than once over the \
-                 course of a single command"
-            );
-        }
-        self.has_synced_package_loading = true;
-        // PORT: Java's sync takes the command's executors (CommandEnvironment.java:871,
-        // SkyframeExecutor.java:2989); their one use there is
-        // pkgFactory.setGlobbingThreads(executors.globbingParallelism())
-        // (SkyframeExecutor.java:1730), whose pool of legacy globbing is skipped (blaze_packages
-        // build/package_factory.rs:51). To be threaded after stage 0a's measurements.
-        crate::commands::query::prepare_package_loading(
+        sync_package_loading_with(
+            &self.has_synced_package_loading,
             self.package_locator.as_ref(),
             self.ui_event_handler.as_ref(),
         );
@@ -1227,6 +1241,31 @@ fn compute_build_request_id(
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
 }
 
+/// The body of `CommandEnvironment.syncPackageLoading` (CommandEnvironment.java:851-874) on its
+/// flag, for the environment and for `info`'s configuration supplier, which holds a clone of the
+/// flag instead of the environment.
+pub(crate) fn sync_package_loading_with(
+    synced: &std::sync::atomic::AtomicBool,
+    package_locator: Option<&blaze_sky_loading::pkgcache::PathPackageLocator>,
+    ui_event_handler: Option<&Arc<blaze_events::ui::UiEventHandler>>,
+) {
+    // We want to ensure that we're never calling #syncPackageLoading twice in the same build
+    // because it does the very expensive work of diffing the cache between incremental
+    // builds.
+    if synced.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        panic!(
+            "IllegalStateException: We should never call this method more than once over the \
+             course of a single command"
+        );
+    }
+    // PORT: Java's sync takes the command's executors (CommandEnvironment.java:871,
+    // SkyframeExecutor.java:2989); their one use there is
+    // pkgFactory.setGlobbingThreads(executors.globbingParallelism())
+    // (SkyframeExecutor.java:1730), whose pool of legacy globbing is skipped (blaze_packages
+    // build/package_factory.rs:51). To be threaded after stage 0a's measurements.
+    crate::commands::query::prepare_package_loading(package_locator, ui_event_handler);
+}
+
 #[cfg(test)]
 mod tests {
     use blaze_events::{EventKind, StoredEventHandler};
@@ -1345,6 +1384,29 @@ mod tests {
             )
         );
         assert_eq!(decide(false, false, false, true, false), (false, vec![]));
+    }
+
+    /// CommandEnvironment.syncPackageLoading (CommandEnvironment.java:857-860): a second call in
+    /// one command throws IllegalStateException before any package-loading work, and the flag
+    /// stays set. No JUnit test covers it at the pin.
+    #[test]
+    fn sync_package_loading_twice_throws() {
+        let synced = std::sync::atomic::AtomicBool::new(true);
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            sync_package_loading_with(&synced, None, None)
+        }))
+        .expect_err("a second call must throw");
+        let message = payload
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_owned())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .expect("the payload is text");
+        assert_eq!(
+            message,
+            "IllegalStateException: We should never call this method more than once over the \
+             course of a single command"
+        );
+        assert!(synced.load(std::sync::atomic::Ordering::SeqCst));
     }
 }
 

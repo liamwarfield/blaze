@@ -1855,9 +1855,11 @@ impl CppCompileAction {
                      null"
                 )
             });
-        // PORT: the UncheckedIOException branch ("Find used headers failure",
-        // FIND_USED_HEADERS_IO_EXCEPTION) wraps I/O errors thrown on the include pool's threads;
-        // the scan runs in this thread and reports them as ExecException.
+        // PORT: the UncheckedIOException branch ("Find used headers failure", FIND_USED_HEADERS_IO_EXCEPTION,
+        // CppCompileAction.java:590-594) has no arm here. The scan's two throwers of that exception
+        // (LegacyIncludeScanner.java:862, :958) are inside the visitor's tasks, and the visitor's sync
+        // unwraps a task's to its IOException (:762-763), which findAdditionalInputs reports as an
+        // ExecException (CppIncludeScanningContextImpl.java:123-125).
         match context.find_additional_inputs(self, action_execution_context, header_data) {
             Ok(None) => Ok(None),
             Ok(Some(mut includes)) => {

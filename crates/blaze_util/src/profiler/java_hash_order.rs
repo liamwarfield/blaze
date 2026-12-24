@@ -9,18 +9,9 @@ pub fn long_hash_code(value: i64) -> i32 {
     (value ^ ((value as u64) >> 32) as i64) as i32
 }
 
-/// `String.hashCode()` of a string whose chars are UTF-16 code units (internal strings and the
-/// ASCII names the profiler uses).
-pub fn string_hash_code(value: &str) -> i32 {
-    let mut h: i32 = 0;
-    let mut buf = [0u16; 2];
-    for c in value.chars() {
-        for unit in c.encode_utf16(&mut buf) {
-            h = h.wrapping_mul(31).wrapping_add(*unit as i32);
-        }
-    }
-    h
-}
+// `String.hashCode()`: the port is `crate::hash_codes::string_hash_code`, re-exported here for
+// this module's callers.
+pub use crate::hash_codes::string_hash_code;
 
 /// How the map's entries were added.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -20,9 +20,6 @@
 //! Java futures are eager; where a test starts a transfer and cancels it, the port drives the
 //! future until the server has the call and cancels it by dropping it.
 
-#[allow(dead_code)]
-#[path = "util/java_random.rs"]
-mod java_random;
 mod util;
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -94,7 +91,7 @@ use parking_lot::Mutex;
 use tonic::metadata::MetadataMap;
 use tonic::{Request, Status, Streaming};
 
-use java_random::JavaRandom;
+use blaze_util::java_random::Random;
 use util::fake_action_input_file_cache::FakeActionInputFileCache;
 use util::fake_spawn_execution_context::FakeSpawnExecutionContext;
 use util::grpc_server::{
@@ -705,7 +702,7 @@ impl ActionInput for LargeVirtualActionInput {
 impl VirtualActionInput for LargeVirtualActionInput {
     fn write_to(&self, out: &mut dyn io::Write) -> io::Result<()> {
         // Use a fixed seed to ensure deterministic content across multiple calls.
-        let mut random = JavaRandom::new(123456);
+        let random = Random::new(123456);
         // Use primes to exercise chunking logic. Keeping the full output in memory requires at
         // least 64MB of heap.
         for _ in 0..1031 {

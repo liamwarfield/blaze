@@ -40,6 +40,7 @@ use blaze_analysis::rule::analysis_environment::CachingAnalysisEnvironment;
 use blaze_analysis::rule::configured_target_factory::{
     ConfiguredTargetFactory, ConfiguredTargetFactoryError,
 };
+use blaze_analysis::rule::rule_error_consumer::RuleErrorException;
 use blaze_analysis::starlark::starlark_aspect_factory::StarlarkAspectFactory;
 use blaze_analysis::toolchains::aspect_base_target_resolved_toolchain_context::AspectBaseTargetResolvedToolchainContext;
 use blaze_analysis::toolchains::{
@@ -143,9 +144,9 @@ pub enum AspectFunctionException {
     InvalidExecGroup(String),
     #[error("{0}")]
     ActionConflict(ActionConflictException),
-    /// `RuleErrorException`, carried by its message.
+    /// `RuleErrorException`; its message is `None` (Java's null) for `new RuleErrorException()`.
     #[error("{0}")]
-    RuleError(String),
+    RuleError(RuleErrorException),
 }
 
 fn throw(e: AspectFunctionException) -> ComputeError {
@@ -892,9 +893,7 @@ impl AspectFunction {
                 Err(ConfiguredTargetFactoryError::Create(
                     CreateConfiguredTargetError::RuleError(e),
                 )) => {
-                    return Err(Caught::Thrown(AspectFunctionException::RuleError(
-                        e.to_string(),
-                    )));
+                    return Err(Caught::Thrown(AspectFunctionException::RuleError(e)));
                 }
                 Err(ConfiguredTargetFactoryError::InvalidExecGroup(e)) => {
                     return Err(Caught::Thrown(AspectFunctionException::InvalidExecGroup(

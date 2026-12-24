@@ -490,8 +490,8 @@ fn test_phase_tasks() {
     let f = Fixture::new();
     let p = f.profiler;
     let buffer = f.start(all_tasks());
-    p.mark_phase(ProfilePhase::INIT); // Empty phase.
-    p.mark_phase(ProfilePhase::TARGET_PATTERN_EVAL);
+    p.mark_phase(ProfilePhase::INIT).unwrap(); // Empty phase.
+    p.mark_phase(ProfilePhase::TARGET_PATTERN_EVAL).unwrap();
     std::thread::spawn(|| {
         for _ in 0..100 {
             Profiler::instance().log_event(ProfilerTask::INFO, "thread1");
@@ -500,7 +500,7 @@ fn test_phase_tasks() {
     .join()
     .unwrap();
     f.clock.advance_millis(1);
-    p.mark_phase(ProfilePhase::ANALYZE);
+    p.mark_phase(ProfilePhase::ANALYZE).unwrap();
     std::thread::spawn(|| {
         let p = Profiler::instance();
         {
@@ -509,7 +509,7 @@ fn test_phase_tasks() {
                 p.log_event(ProfilerTask::INFO, "thread2a");
             }
         }
-        p.mark_phase(ProfilePhase::EXECUTE);
+        p.mark_phase(ProfilePhase::EXECUTE).unwrap();
         for _ in 0..100 {
             p.log_event(ProfilerTask::INFO, "thread2b");
         }

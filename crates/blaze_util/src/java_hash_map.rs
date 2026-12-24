@@ -19,7 +19,7 @@
 //! [`JavaHashMap`] is `HashMap<String, String>` over it, shared by the two ports of
 //! `PlatformUtils.getPlatformProto` (`blaze_remote::platform_utils` and `blaze_exec`'s execution
 //! log).
-// Java: java/util/HashMap.java HashMap (JDK 25)
+// Java (JDK 25.0.2): java/util/HashMap.java:139 HashMap
 
 use std::cmp::Ordering;
 
@@ -80,17 +80,25 @@ const TREEIFY_THRESHOLD: usize = 8;
 const UNTREEIFY_THRESHOLD: usize = 6;
 /// `HashMap.MIN_TREEIFY_CAPACITY`.
 const MIN_TREEIFY_CAPACITY: usize = 64;
+/// `HashMap.MAXIMUM_CAPACITY` (HashMap.java:245).
+const MAXIMUM_CAPACITY: usize = 1 << 30;
+/// The threshold of a table that no longer grows: Java's `Integer.MAX_VALUE`.
+const NO_MORE_RESIZE: usize = i32::MAX as usize;
 
 /// `HashMap.hash(key)`: `h ^ (h >>> 16)`.
-// Java: java/util/HashMap.java HashMap.hash
+// Java (JDK 25.0.2): java/util/HashMap.java:336 HashMap.hash
 pub fn spread_hash(hash_code: i32) -> i32 {
     hash_code ^ ((hash_code as u32) >> 16) as i32
 }
 
 /// `HashMap.tableSizeFor(cap)`.
-// Java: java/util/HashMap.java HashMap.tableSizeFor
+// Java (JDK 25.0.2): java/util/HashMap.java:377 HashMap.tableSizeFor
 pub fn table_size_for(cap: usize) -> usize {
-    cap.max(1).next_power_of_two()
+    if cap > MAXIMUM_CAPACITY {
+        MAXIMUM_CAPACITY
+    } else {
+        cap.max(1).next_power_of_two()
+    }
 }
 
 /// Whether two keys are equal; a key of unknown hash code equals no key.
@@ -115,7 +123,7 @@ fn cmp_comparable<K: JavaHashKey>(a: Option<&K>, b: Option<&K>) -> Option<Orderi
 /// ([`JavaHashTable::fresh_identity`]; root's ruling, 2026-12-04: Bazel draws identity hashes
 /// per JVM run, and any consistent value gives an order a real Bazel run could produce). A key
 /// of unknown class (unknown hash code) has no class name to compare: identity decides.
-// Java: java/util/HashMap.java HashMap.TreeNode.tieBreakOrder
+// Java (JDK 25.0.2): java/util/HashMap.java:2059 HashMap.TreeNode.tieBreakOrder
 fn tie_break_order<K: JavaHashKey>(
     a: Option<&K>,
     a_identity: i32,
@@ -123,6 +131,8 @@ fn tie_break_order<K: JavaHashKey>(
     b_identity: i32,
 ) -> i32 {
     let d = match (a, b) {
+        // PORT: deviation: Rust orders the names by code point, Java's String.compareTo by UTF-16
+        // unit; the two differ between a character above U+FFFF and one in U+E000..U+FFFF.
         (Some(a), Some(b)) => a.java_class_name().cmp(b.java_class_name()),
         _ => Ordering::Equal,
     };
@@ -147,7 +157,7 @@ impl<K: JavaHashKey, V> Default for JavaHashTable<K, V> {
 
 impl<K: JavaHashKey, V> JavaHashTable<K, V> {
     /// `new HashMap<>()`.
-    // Java: java/util/HashMap.java HashMap.<init>()
+    // Java (JDK 25.0.2): java/util/HashMap.java:477 HashMap.<init>()
     pub fn new() -> Self {
         JavaHashTable {
             nodes: Vec::new(),
@@ -159,10 +169,11 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
     }
 
     /// `new HashMap<>(initialCapacity)` (load factor 0.75).
-    // Java: java/util/HashMap.java HashMap.<init>(int)
+    // Java (JDK 25.0.2): java/util/HashMap.java:469 HashMap.<init>(int)
     pub fn with_initial_capacity(initial_capacity: usize) -> Self {
         let mut table = JavaHashTable::new();
-        table.threshold = table_size_for(initial_capacity);
+        // HashMap.java:449-450: a capacity above the maximum is lowered to it.
+        table.threshold = table_size_for(initial_capacity.min(MAXIMUM_CAPACITY));
         table
     }
 
@@ -181,32 +192,37 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
     }
 
     /// `putMapEntries` pre-sizing for `putAll(m)` / `new HashMap<>(m)` with `s` entries.
-    // Java: java/util/HashMap.java HashMap.putMapEntries
+    // The pre-size part of java/util/HashMap.java:503 putMapEntries (JDK 25.0.2).
     pub fn presize_for_put_all(&mut self, s: usize) {
         if s == 0 {
             return;
         }
         if self.table.is_empty() {
-            // Math.ceil(s / (double) loadFactor)
-            let t = (s as f64 / 0.75).ceil() as usize;
+            // the capacity the entries need (s / 0.75, rounded up), at most the maximum capacity
+            let dt = (s as f64 / 0.75).ceil();
+            let t = if dt < MAXIMUM_CAPACITY as f64 {
+                dt as usize
+            } else {
+                MAXIMUM_CAPACITY
+            };
             if t > self.threshold {
                 self.threshold = table_size_for(t);
             }
         } else {
-            while s > self.threshold && self.table.len() < (1 << 30) {
+            while s > self.threshold && self.table.len() < MAXIMUM_CAPACITY {
                 self.resize();
             }
         }
     }
 
     /// `put(key, value)`: the previous value of an existing mapping (which keeps its place).
-    // Java: java/util/HashMap.java HashMap.putVal
+    // Java (JDK 25.0.2): java/util/HashMap.java:618 HashMap.put
     pub fn put(&mut self, key: K, value: V) -> Option<V> {
         let hash = spread_hash(key.java_hash_code());
         self.put_val(hash, Some(key), Some(value))
     }
 
-    // Java: java/util/HashMap.java HashMap.putVal
+    // Java (JDK 25.0.2): java/util/HashMap.java:632 HashMap.putVal
     fn put_val(&mut self, hash: i32, key: Option<K>, value: Option<V>) -> Option<V> {
         if self.table.is_empty() {
             self.resize();
@@ -259,7 +275,7 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
     /// whether the key was absent (and is now mapped to `value`). Unlike `put`, a new key of a
     /// list bin goes to the head of the bin, the table resizes before the insertion
     /// (`size > threshold`), not after.
-    // Java: java/util/HashMap.java HashMap.computeIfAbsent
+    // Java (JDK 25.0.2): java/util/HashMap.java:1196 HashMap.computeIfAbsent
     pub fn compute_if_absent(&mut self, key: K, value: V) -> bool {
         let hash = spread_hash(key.java_hash_code());
         let (key, value) = (Some(key), Some(value));
@@ -344,7 +360,7 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
     /// `remove(key)`: whether a mapping was removed. A tree bin is unlinked and rebalanced as
     /// Java does (`removeTreeNode` with `movable`), which may untreeify it or move a new root to
     /// the front of its `next` chain.
-    // Java: java/util/HashMap.java HashMap.removeNode
+    // Java (JDK 25.0.2): java/util/HashMap.java:820 HashMap.removeNode
     pub fn remove(&mut self, key: &K) -> bool {
         if self.table.is_empty() {
             return false;
@@ -394,7 +410,7 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
     }
 
     /// `TreeNode.removeTreeNode(map, tab, movable = true)` of node `p` in bin `index`.
-    // Java: java/util/HashMap.java HashMap.TreeNode.removeTreeNode
+    // Java (JDK 25.0.2): java/util/HashMap.java:2190 HashMap.TreeNode.removeTreeNode
     fn remove_tree_node(&mut self, p: usize, index: usize) {
         let mut first = self.table[index].expect("a tree bin");
         let mut root = first;
@@ -526,7 +542,7 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
         self.move_root_to_front(r);
     }
 
-    // Java: java/util/HashMap.java HashMap.TreeNode.balanceDeletion
+    // Java (JDK 25.0.2): java/util/HashMap.java:2439 HashMap.TreeNode.balanceDeletion
     fn balance_deletion(&mut self, mut root: usize, mut x: Option<usize>) -> usize {
         let red = |nodes: &Vec<Node<K, V>>, n: Option<usize>| n.is_some_and(|n| nodes[n].red);
         loop {
@@ -656,7 +672,7 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
     /// any consistent value gives an order a real Bazel run could produce, as the JVM draws
     /// identity hashes per run). Its class is unknown: [`tie_break_order`] compares it by
     /// identity, and it is never `Comparable`.
-    // Java: java/util/HashMap.java HashMap.putVal
+    // A put through java/util/HashMap.java:632 putVal (JDK 25.0.2), of a key hashed by identity.
     pub fn count_unplaced_put(&mut self) {
         let hash = spread_hash(self.fresh_identity());
         self.put_val(hash, None, None);
@@ -673,7 +689,7 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
 
     /// The entries in Java's iteration order (`HashIterator`: bins in table order, each bin
     /// along its `next` chain).
-    // Java: java/util/HashMap.java HashMap.HashIterator
+    // Java (JDK 25.0.2): java/util/HashMap.java:1582 HashMap.HashIterator
     pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
         self.table
             .iter()
@@ -736,13 +752,18 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
         self.get(key).is_some()
     }
 
-    // Java: java/util/HashMap.java HashMap.resize
+    // Java (JDK 25.0.2): java/util/HashMap.java:684 HashMap.resize
     fn resize(&mut self) {
         let old_cap = self.table.len();
         let old_thr = self.threshold;
         let (new_cap, mut new_thr) = if old_cap > 0 {
+            if old_cap >= MAXIMUM_CAPACITY {
+                // a table of the maximum size no longer grows
+                self.threshold = NO_MORE_RESIZE;
+                return;
+            }
             let new_cap = old_cap << 1;
-            let new_thr = if old_cap >= DEFAULT_INITIAL_CAPACITY {
+            let new_thr = if new_cap < MAXIMUM_CAPACITY && old_cap >= DEFAULT_INITIAL_CAPACITY {
                 // threshold grows by a factor of two
                 old_thr << 1
             } else {
@@ -757,8 +778,14 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
             (DEFAULT_INITIAL_CAPACITY, DEFAULT_INITIAL_CAPACITY * 3 / 4)
         };
         if new_thr == 0 {
-            // (int) ((float) newCap * loadFactor)
-            new_thr = (new_cap as f32 * 0.75) as usize;
+            // the new capacity times the load factor (in f32, cut to an integer), or no more
+            // resizing at the maximum
+            let ft = new_cap as f32 * 0.75;
+            new_thr = if new_cap < MAXIMUM_CAPACITY && ft < MAXIMUM_CAPACITY as f32 {
+                ft as usize
+            } else {
+                NO_MORE_RESIZE
+            };
         }
         self.threshold = new_thr;
         let old_table = std::mem::replace(&mut self.table, vec![None; new_cap]);
@@ -807,7 +834,7 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
         }
     }
 
-    // Java: java/util/HashMap.java HashMap.treeifyBin
+    // Java (JDK 25.0.2): java/util/HashMap.java:762 HashMap.treeifyBin
     fn treeify_bin(&mut self, hash: i32) {
         let n = self.table.len();
         if n < MIN_TREEIFY_CAPACITY {
@@ -831,7 +858,7 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
     }
 
     /// `TreeNode.treeify(tab)` of the list starting at `head`.
-    // Java: java/util/HashMap.java HashMap.TreeNode.treeify
+    // Java (JDK 25.0.2): java/util/HashMap.java:2072 HashMap.TreeNode.treeify
     fn treeify(&mut self, head: usize) {
         let mut root: Option<usize> = None;
         let mut cur = Some(head);
@@ -887,7 +914,7 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
     }
 
     /// `TreeNode.tieBreakOrder(a, b)` of two nodes: class names, then identity hash codes.
-    // Java: java/util/HashMap.java HashMap.TreeNode.tieBreakOrder
+    // Calls the port of java/util/HashMap.java:2059 tieBreakOrder (JDK 25.0.2) on two nodes.
     fn tie_break_order(&self, a: usize, b: usize) -> i32 {
         tie_break_order(
             self.nodes[a].key.as_ref(),
@@ -898,7 +925,7 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
     }
 
     /// `TreeNode.moveRootToFront(tab, root)`.
-    // Java: java/util/HashMap.java HashMap.TreeNode.moveRootToFront
+    // Java (JDK 25.0.2): java/util/HashMap.java:1991 HashMap.TreeNode.moveRootToFront
     fn move_root_to_front(&mut self, root: usize) {
         let n = self.table.len();
         let index = (self.nodes[root].hash as u32 as usize) & (n - 1);
@@ -922,7 +949,7 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
     }
 
     /// The root of the tree containing `x`.
-    // Java: java/util/HashMap.java HashMap.TreeNode.root
+    // Java (JDK 25.0.2): java/util/HashMap.java:1980 HashMap.TreeNode.root
     fn root_of(&self, mut x: usize) -> usize {
         while let Some(p) = self.nodes[x].parent {
             x = p;
@@ -931,7 +958,7 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
     }
 
     /// `TreeNode.find(h, k, kc)` from `p`, for a key not yet in the arena.
-    // Java: java/util/HashMap.java HashMap.TreeNode.find
+    // Java (JDK 25.0.2): java/util/HashMap.java:2018 HashMap.TreeNode.find
     fn find(&self, start: usize, h: i32, k: Option<&K>) -> Option<usize> {
         let mut p = Some(start);
         while let Some(pi) = p {
@@ -965,7 +992,7 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
     }
 
     /// `TreeNode.putTreeVal`: `Err((existing, value))` when the key is present.
-    // Java: java/util/HashMap.java HashMap.TreeNode.putTreeVal
+    // Java (JDK 25.0.2): java/util/HashMap.java:2134 HashMap.TreeNode.putTreeVal
     fn put_tree_val(
         &mut self,
         index: usize,
@@ -1047,7 +1074,7 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
     }
 
     /// `TreeNode.split(map, tab, index, bit)` of the tree bin at old index `index`.
-    // Java: java/util/HashMap.java HashMap.TreeNode.split
+    // Java (JDK 25.0.2): java/util/HashMap.java:2298 HashMap.TreeNode.split
     fn split(&mut self, b: usize, index: usize, bit: usize) {
         let (mut lo_head, mut lo_tail) = (None, None::<usize>);
         let (mut hi_head, mut hi_tail) = (None, None::<usize>);
@@ -1102,7 +1129,7 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
         }
     }
 
-    // Java: java/util/HashMap.java HashMap.TreeNode.rotateLeft
+    // Java (JDK 25.0.2): java/util/HashMap.java:2348 HashMap.TreeNode.rotateLeft
     fn rotate_left(&mut self, mut root: usize, p: usize) -> usize {
         if let Some(r) = self.nodes[p].right {
             let rl = self.nodes[r].left;
@@ -1131,7 +1158,7 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
         root
     }
 
-    // Java: java/util/HashMap.java HashMap.TreeNode.rotateRight
+    // Java (JDK 25.0.2): java/util/HashMap.java:2366 HashMap.TreeNode.rotateRight
     fn rotate_right(&mut self, mut root: usize, p: usize) -> usize {
         if let Some(l) = self.nodes[p].left {
             let lr = self.nodes[l].right;
@@ -1160,7 +1187,7 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
         root
     }
 
-    // Java: java/util/HashMap.java HashMap.TreeNode.balanceInsertion
+    // Java (JDK 25.0.2): java/util/HashMap.java:2384 HashMap.TreeNode.balanceInsertion
     fn balance_insertion(&mut self, mut root: usize, mut x: usize) -> usize {
         self.nodes[x].red = true;
         loop {
@@ -1265,7 +1292,7 @@ impl JavaHashKey for IndexKey {
 /// not `Comparable` (records, most Bazel value classes), given in order with their `hashCode()`.
 /// Two such keys with equal hash codes in a tree bin are ordered by the identity stand-in
 /// ([`JavaHashTable::count_unplaced_put`] has the ruling).
-// Java: java/util/HashMap.java HashMap.putVal, HashMap.HashIterator
+// Puts through java/util/HashMap.java:632 putVal, then iterates as :1582 HashIterator (JDK 25.0.2).
 pub fn java_hash_map_order_distinct<K>(keys: impl IntoIterator<Item = (i32, K)>) -> Vec<K> {
     let mut slots: Vec<Option<K>> = Vec::new();
     let mut table: JavaHashTable<IndexKey, ()> = JavaHashTable::new();
@@ -1315,7 +1342,7 @@ impl JavaHashKey for ClassIndexKey {
 /// [`java_hash_map_order_distinct`] for distinct keys of possibly several classes that are not
 /// `Comparable`, each given with its `hashCode()` and `getClass().getName()` (which
 /// `tieBreakOrder` compares for two keys with equal hash codes in a tree bin).
-// Java: java/util/HashMap.java HashMap.putVal, HashMap.HashIterator
+// Puts through java/util/HashMap.java:632 putVal, then iterates as :1582 HashIterator (JDK 25.0.2).
 pub fn java_hash_map_order_distinct_with_class<K>(
     keys: impl IntoIterator<Item = (i32, &'static str, K)>,
 ) -> Vec<K> {
@@ -1378,7 +1405,7 @@ impl<K: PartialEq> JavaHashKey for ByKey<'_, K> {
 /// `new HashMap<>(c)`); `hash_code` is the key's `hashCode()`; `compare_comparable` is
 /// [`JavaHashKey::compare_comparable`] and `class_name` [`JavaHashKey::java_class_name`] for the
 /// caller's keys (they only matter for keys with equal hash codes in a tree bin).
-// Java: java/util/HashMap.java HashMap.putVal, HashMap.HashIterator
+// Puts through java/util/HashMap.java:632 putVal, then iterates as :1582 HashIterator (JDK 25.0.2).
 pub fn java_hash_map_order_with<K: PartialEq, V>(
     table_size: usize,
     entries: Vec<(K, V)>,
@@ -1425,17 +1452,14 @@ pub fn java_hash_map_order_with<K: PartialEq, V>(
 pub struct JavaStringKey(pub String);
 
 impl JavaHashKey for JavaStringKey {
-    // Java: java/lang/String.java String.hashCode
+    /// `String.hashCode` (String.java:2421, JDK 25.0.2), through its one port,
+    /// [`crate::hash_codes::string_hash_code`], whose doc says when the number is Java's.
     fn java_hash_code(&self) -> i32 {
-        let mut h: i32 = 0;
-        for unit in self.0.encode_utf16() {
-            h = h.wrapping_mul(31).wrapping_add(i32::from(unit));
-        }
-        h
+        crate::hash_codes::string_hash_code(&self.0)
     }
 
     /// `String.compareTo`: UTF-16 code units, lexicographically.
-    // Java: java/lang/String.java String.compareTo
+    // Java (JDK 25.0.2): java/lang/String.java:2103 String.compareTo
     fn compare_comparable(&self, other: &Self) -> Option<Ordering> {
         Some(self.0.encode_utf16().cmp(other.0.encode_utf16()))
     }
@@ -1451,20 +1475,20 @@ impl JavaHashKey for JavaStringKey {
 /// `PlatformUtils.getPlatformProto` iterates its `properties` map before a stable sort by the
 /// Unicode name: two internal names that are both invalid UTF-8 become the same name (U+FFFD)
 /// after `internalToUnicode` and keep the map's order).
-// Java: java/util/HashMap.java HashMap (JDK 25)
+// HashMap<String, String> over JavaHashTable, the port of java/util/HashMap.java:139 (JDK 25.0.2).
 pub struct JavaHashMap {
     table: JavaHashTable<JavaStringKey, String>,
 }
 
 impl JavaHashMap {
-    // Java: java/util/HashMap.java HashMap.<init>()
+    // Calls the port of java/util/HashMap.java:477 HashMap() (JDK 25.0.2).
     pub fn new() -> JavaHashMap {
         JavaHashMap {
             table: JavaHashTable::new(),
         }
     }
 
-    // Java: java/util/HashMap.java HashMap.<init>(Map)
+    // Java (JDK 25.0.2): java/util/HashMap.java:491 HashMap.<init>(Map)
     pub fn from_entries(entries: &[(String, String)]) -> JavaHashMap {
         let mut map = JavaHashMap::new();
         map.put_map_entries(entries);
@@ -1472,13 +1496,13 @@ impl JavaHashMap {
     }
 
     /// `put(key, value)`.
-    // Java: java/util/HashMap.java HashMap.putVal
+    // Calls the port of java/util/HashMap.java:618 put (JDK 25.0.2).
     pub fn put(&mut self, key: String, value: String) {
         self.table.put(JavaStringKey(key), value);
     }
 
     /// `putAll(map)`, `map` given in its own iteration order.
-    // Java: java/util/HashMap.java HashMap.putMapEntries
+    // Java (JDK 25.0.2): java/util/HashMap.java:503 HashMap.putMapEntries
     pub fn put_map_entries(&mut self, entries: &[(String, String)]) {
         self.table.presize_for_put_all(entries.len());
         for (key, value) in entries {
@@ -1487,7 +1511,7 @@ impl JavaHashMap {
     }
 
     /// `entrySet()`, in Java's iteration order.
-    // Java: java/util/HashMap.java HashMap.HashIterator
+    // Iterates as java/util/HashMap.java:1582 HashIterator (JDK 25.0.2), through the table's iter.
     pub fn into_entries(self) -> Vec<(String, String)> {
         self.table
             .iter()
@@ -1499,5 +1523,39 @@ impl JavaHashMap {
 impl Default for JavaHashMap {
     fn default() -> Self {
         JavaHashMap::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A capacity above 2^30 gives 2^30 (HashMap.java:377, the clamp to MAXIMUM_CAPACITY, :245);
+    /// one at or below it, the next power of two.
+    #[test]
+    fn blaze_only_table_size_for_caps_at_the_maximum() {
+        assert_eq!(table_size_for((1 << 29) + 1), 1 << 30);
+        assert_eq!(table_size_for(1 << 30), 1 << 30);
+        assert_eq!(table_size_for((1 << 30) + 1), 1 << 30);
+        assert_eq!(table_size_for(i32::MAX as usize), 1 << 30);
+    }
+
+    /// `new HashMap<>(Integer.MAX_VALUE)`: the capacity is lowered to 2^30 (HashMap.java:445, via
+    /// :469), so the threshold that holds the capacity is 2^30.
+    #[test]
+    fn blaze_only_initial_capacity_above_the_maximum() {
+        let table: JavaHashTable<IndexKey, ()> =
+            JavaHashTable::with_initial_capacity(i32::MAX as usize);
+        assert_eq!(table.threshold, 1 << 30);
+    }
+
+    /// `putAll` of `Integer.MAX_VALUE` entries into an empty map: the pre-size capacity
+    /// (`ceil(s / 0.75)`) is above 2^30 and is lowered to it (HashMap.java:503), so the threshold
+    /// is `tableSizeFor(2^30)`, 2^30.
+    #[test]
+    fn blaze_only_presize_above_the_maximum() {
+        let mut table: JavaHashTable<IndexKey, ()> = JavaHashTable::new();
+        table.presize_for_put_all(i32::MAX as usize);
+        assert_eq!(table.threshold, 1 << 30);
     }
 }

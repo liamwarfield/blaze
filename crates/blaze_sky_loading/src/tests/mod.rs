@@ -53,6 +53,7 @@ mod target_pattern_evaluator_io_test;
 mod target_pattern_function_test;
 mod target_utils_test;
 mod test_starlark_builtin;
+mod transitive_target_function_test;
 mod transitive_traversal_function_test;
 mod values_equal_test;
 

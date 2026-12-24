@@ -34,9 +34,64 @@ pub fn hash_objects(hashes: &[i32]) -> i32 {
         .fold(1i32, |acc, h| MULTIPLIER.wrapping_mul(acc).wrapping_add(*h))
 }
 
+/// `Boolean.hashCode(value)`: 1231 for true, 1237 for false.
+// Java (JDK 25.0.2): java.base java/lang/Boolean.java:243 Boolean.hashCode
+pub fn boolean_hash_code(value: bool) -> i32 {
+    if value { 1231 } else { 1237 }
+}
+
+/// `String.hashCode()`: the string's UTF-16 code units folded as `h = 31 * h + unit` from 0, in
+/// 32-bit wrapping arithmetic.
+///
+/// The number is Java's when the string has the same form here as in Java at the call site. An
+/// internal string (labels, paths, Starlark strings, the command line; see
+/// [`crate::string_encoding`]) holds one char per byte, so its code units are the bytes, as the
+/// Latin-1 chars of Java's internal string are; a Unicode string (protobuf or JSON text) is
+/// Unicode on both sides.
+// Java (JDK 25.0.2): java.base java/lang/String.java:2421 String.hashCode
+pub fn string_hash_code(value: &str) -> i32 {
+    value.encode_utf16().fold(0i32, |h, unit| {
+        h.wrapping_mul(31).wrapping_add(i32::from(unit))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Not a Java test: the two constants of Boolean.hashCode (Boolean.java:243-245, JDK 25.0.2).
+    #[test]
+    fn blaze_only_boolean_hash_code_is_javas() {
+        assert_eq!(boolean_hash_code(true), 1231);
+        assert_eq!(boolean_hash_code(false), 1237);
+    }
+
+    /// Not a Java test: `String.hashCode` by the arithmetic (`h = 31 * h + unit` from 0), for
+    /// ASCII and for internal strings: U+00E9 written in a file in UTF-8 is the internal
+    /// U+00C3 U+00A9, so 195 * 31 + 169. `JavaStringKey` and the `java_hash_order` re-export give
+    /// the same numbers.
+    #[test]
+    fn blaze_only_string_hash_code_of_internal_strings() {
+        use crate::java_hash_map::{JavaHashKey, JavaStringKey};
+        for (s, expected) in [
+            ("", 0),
+            ("abc", 96354),
+            ("\u{c3}\u{a9}", 6214),
+            ("\u{ff}", 255),
+        ] {
+            assert_eq!(string_hash_code(s), expected, "{s:?}");
+            assert_eq!(
+                JavaStringKey(s.to_owned()).java_hash_code(),
+                expected,
+                "{s:?}"
+            );
+            assert_eq!(
+                crate::profiler::java_hash_order::string_hash_code(s),
+                expected,
+                "{s:?}"
+            );
+        }
+    }
 
     /// Not a Java test: the expressions of the 2- and 3-object overloads written out as in Java.
     #[test]
@@ -60,8 +115,6 @@ mod tests {
 
     // Port of the JUnit test HashCodesTest. Its @TestParameter booleans (which arguments are
     // null) are looped over inside each test.
-
-    use crate::profiler::java_hash_order::string_hash_code;
 
     // Java: src/test/java/com/google/devtools/build/lib/util/HashCodesTest.java:26 HashCodesTest.O_1
     const O_1: &str = "one";

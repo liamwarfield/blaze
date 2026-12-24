@@ -262,12 +262,9 @@ pub trait ExternalRepos: Send + Sync + 'static {
     ) -> Result<Option<RepositoryDirectoryValue>, ComputeError>;
 }
 
-/// Java `StarlarkBuiltinsValue.isBuiltinsRepo`.
-// Java: com/google/devtools/build/lib/skyframe/StarlarkBuiltinsValue.java:37 StarlarkBuiltinsValue.isBuiltinsRepo
-pub fn is_builtins_repo(repo: &RepositoryName) -> bool {
-    // Use String.equals(), not RepositoryName.equals(), to force case sensitivity.
-    repo.get_name() == BUILTINS.get_name() && repo.is_visible()
-}
+/// Java `StarlarkBuiltinsValue.isBuiltinsRepo`, ported in blaze_packages (whose exported providers
+/// need it for their hash code).
+pub use blaze_packages::bzl_load_keys::is_builtins_repo;
 
 /// SkyFunction for [`RepositoryMappingValue`]s.
 // Java: com/google/devtools/build/lib/skyframe/RepositoryMappingFunction.java:40 RepositoryMappingFunction

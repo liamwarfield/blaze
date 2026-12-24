@@ -60,6 +60,12 @@ impl BlazeCommand for CqueryCommand {
         // BuildSummaryStatsModule's state for this request: executorInit when the ExecutionTool
         // is constructed, buildComplete in stopRequest.
         let collector = blaze_buildtool::buildtool::execution_tool::ExecutionEventCollector::new();
+        // The constructed ExecutionTool: the `executionTool` of
+        // BuildTool.buildTargetsWithoutMergedAnalysisExecution, whose `finally` shuts it down
+        // (see `stop_request` below).
+        let constructed_execution_tool: std::cell::RefCell<
+            Option<blaze_buildtool::buildtool::execution_tool::PreparedExecution>,
+        > = std::cell::RefCell::new(None);
         let execution_tool = || {
             construct_execution_tool(
                 env,
@@ -72,6 +78,7 @@ impl BlazeCommand for CqueryCommand {
                     .expect("analysis services after analysis")
                     .artifact_factory
                     .clone(),
+                &constructed_execution_tool,
             )
         };
         // BuildRequest.getOptionsDescription(): the command's options.
@@ -151,6 +158,12 @@ impl BlazeCommand for CqueryCommand {
             available_processors: crate::local_resources::available_processors(),
             quiescing_executors: env.get_quiescing_executors(),
             stop_request: &|detailed_exit_code| {
+                // ExecutionTool.shutdown() in the `finally` of
+                // buildTargetsWithoutMergedAnalysisExecution (BuildTool.java:587-590), which
+                // returns before processRequest's stopRequest.
+                if let Some(tool) = constructed_execution_tool.borrow().as_ref() {
+                    tool.shutdown();
+                }
                 crate::commands::build::stop_request_without_execution(
                     env,
                     &build_result,
@@ -259,6 +272,8 @@ fn options_or_default<T: blaze_options::OptionsClass>(options: &OptionsParsingRe
 /// (RemoteActionContextProvider.registerRemoteSpawnStrategy), so the remote options are passed with
 /// the cache, executor, output service and downloader cleared (the placeholder provider) and the
 /// remote-local fallback identifier kept; the validation of strategy names is the same.
+/// The constructed tool is put into `constructed_execution_tool`; an `Err` leaves it empty, as
+/// Java's `executionTool` stays null when the constructor throws.
 // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:151 ExecutionTool.<init>
 // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:520 BuildTool.buildTargetsWithoutMergedAnalysisExecution
 pub(crate) fn construct_execution_tool(
@@ -267,6 +282,9 @@ pub(crate) fn construct_execution_tool(
     collector: &blaze_buildtool::buildtool::execution_tool::ExecutionEventCollector,
     graph: std::sync::Arc<dyn blaze_skyframe::WalkableGraph>,
     artifact_factory: std::sync::Arc<blaze_actions::actions::artifact_factory::ArtifactFactory>,
+    constructed_execution_tool: &std::cell::RefCell<
+        Option<blaze_buildtool::buildtool::execution_tool::PreparedExecution>,
+    >,
 ) -> Result<(), blaze_query_engine::DetailedExitCode> {
     let build_request_options: BuildRequestOptions = options_or_default(options);
     let execution_options: ExecutionOptions = options_or_default(options);
@@ -375,10 +393,12 @@ pub(crate) fn construct_execution_tool(
             include_scanner_lifecycle_manager: std::sync::Arc::new(
                 blaze_rules::includescanning::IncludeScannerLifecycleManager::new(
                     artifact_factory,
-                    options_or_default::<
+                    &options_or_default::<
                         blaze_optdefs::misc::include_scanning_options::IncludeScanningOptions,
-                    >(options)
-                    .experimental_remote_extraction_threshold,
+                    >(options),
+                    blaze_rules::includescanning::use_async_execution(
+                        options.get_options::<BuildRequestOptions>().as_ref(),
+                    ),
                     true,
                 ),
             ),
@@ -434,5 +454,9 @@ pub(crate) fn construct_execution_tool(
             blaze_query_engine::DetailedExitCode::get_exit_code_for(&failure_detail),
             failure_detail,
         )
-    })
+    })?;
+    // `executionTool = new ExecutionTool(env, request)` returned: the tool is kept for the
+    // `finally` that shuts it down (BuildTool.java:520, :587-590).
+    *constructed_execution_tool.borrow_mut() = Some(prepared);
+    Ok(())
 }

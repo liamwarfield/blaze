@@ -664,13 +664,17 @@ pub fn test_action_context_type() -> ContextType {
 /// PORT: `executorCreated` is run by the build command (blaze_runtime `executor_created`), and
 /// `executionPhaseStarting`'s arguments (the action graph, the top-level artifacts, the
 /// ephemeral check) are not passed: IncludeScanningModule's listener, the only one at the pin,
-/// reads none of them.
+/// reads none of them. `executionPhaseEnding` is called by [`PreparedExecution::shutdown`] and
+/// [`PreparedExecution::execution_phase_ending`].
 // Java: com/google/devtools/build/lib/exec/ExecutorLifecycleListener.java:35 ExecutorLifecycleListener
 pub trait ExecutorLifecycleListener: Send + Sync {
     /// `toString()` (the profile task's name).
     fn to_string_java(&self) -> String;
     // Java: com/google/devtools/build/lib/exec/ExecutorLifecycleListener.java ExecutorLifecycleListener.executionPhaseStarting
     fn execution_phase_starting(&self);
+    /// The end of the execution phase.
+    // Java: com/google/devtools/build/lib/exec/ExecutorLifecycleListener.java:55 ExecutorLifecycleListener.executionPhaseEnding
+    fn execution_phase_ending(&self);
 }
 
 pub struct PreparedExecution {
@@ -1345,9 +1349,13 @@ pub fn prepare_for_execution_with_action_cache(
         .prepare_for_execution_phase(config, &*reporter, &|| {}, &|| {}, &|_| {}, true)
         .map_err(|e| match e {
             AbruptExitOrInterrupted::Abrupt(e) => e.failure_detail.message,
-            // Only a module output service's startBuild is interrupted, and both callers of this
-            // helper set up execution without one (`remote: Default::default()`: the cquery
-            // command and blaze-build-replay).
+            // Only a module output service's startBuild is interrupted, and every site that
+            // reaches this helper sets up execution without one (`remote: Default::default()`):
+            // - blaze_runtime src/commands/cquery.rs:407 (its config's `remote` at :363);
+            // - prepare_for_execution in this file (:1307), whose only caller is
+            //   blaze_buildtool src/bin/blaze-build-replay.rs:885 (its config's `remote` at
+            //   :837).
+            // These are all the callers of the two functions by a bare-name grep across crates/.
             AbruptExitOrInterrupted::Interrupted => unreachable!(
                 "InterruptedException: no module output service in prepare_for_execution"
             ),
@@ -1556,6 +1564,34 @@ impl PreparedExecution {
                 listener.to_string_java()
             ));
             listener.execution_phase_starting();
+        }
+    }
+
+    /// The listener loop that `unconditionalExecutionPhaseFinalizations` runs first (:595-597):
+    /// `executionPhaseEnding()` on every listener, with no profile task around it. The rest of
+    /// that method (the `ExecutionFinishedEvent` and the metrics) stays with the build command
+    /// (blaze_runtime `commands/build.rs`), which calls this before it.
+    pub fn execution_phase_ending(&self) {
+        self.tell_listeners_execution_phase_ending();
+    }
+
+    /// `ExecutionTool.shutdown()`: `executionPhaseEnding()` on every listener, the same loop as
+    /// [`PreparedExecution::execution_phase_ending`]; `BuildTool` calls it when the tool was
+    /// constructed and analysis and execution were not merged.
+    // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:243 ExecutionTool.shutdown
+    pub fn shutdown(&self) {
+        self.tell_listeners_execution_phase_ending();
+    }
+
+    /// `for (ExecutorLifecycleListener l : executorLifecycleListeners) {
+    /// l.executionPhaseEnding(); }`, the body of both loops (ExecutionTool.java:244-246,
+    /// :595-597). The list is copied out of the lock first, as in
+    /// [`PreparedExecution::execution_phase_starting`].
+    fn tell_listeners_execution_phase_ending(&self) {
+        let listeners: Vec<Arc<dyn ExecutorLifecycleListener>> =
+            self.executor_lifecycle_listeners.lock().clone();
+        for listener in listeners {
+            listener.execution_phase_ending();
         }
     }
 
@@ -2164,7 +2200,7 @@ mod resource_reset_tests {
 
     use super::{ExecutionToolConfig, PersistentActionCacheHolder, evaluate_build_driver_keys};
 
-    fn config(exec_root: &blaze_vfs::Path) -> ExecutionToolConfig {
+    pub(super) fn config(exec_root: &blaze_vfs::Path) -> ExecutionToolConfig {
         ExecutionToolConfig {
             persistent_action_cache: Arc::new(PersistentActionCacheHolder::new()),
             file_system: exec_root.get_file_system().clone(),
@@ -2257,8 +2293,8 @@ mod resource_reset_tests {
 
 #[cfg(test)]
 mod io_exception_text_tests {
+    use std::cell::RefCell;
     use std::io;
-    use std::sync::Mutex;
 
     use blaze_util::server_logger::Level;
     use blaze_vfs::{DigestHashFunction, FileSystemExt, UnixFileSystem};
@@ -2287,16 +2323,23 @@ mod io_exception_text_tests {
     }
 
     type Record = (Level, String, String, String, Option<String>);
-    static RECORDS: Mutex<Vec<Record>> = Mutex::new(Vec::new());
+    thread_local! {
+        /// The records logged on this thread. The server_logger sink is set once per process
+        /// and every test of the crate shares it; a test of another module that logs at the
+        /// same moment does so on its own thread, so its records never reach this list.
+        static RECORDS: RefCell<Vec<Record>> = const { RefCell::new(Vec::new()) };
+    }
 
     fn capture(level: Level, class: &str, method: &str, message: &str, cause: Option<&str>) {
-        RECORDS.lock().unwrap().push((
-            level,
-            class.to_owned(),
-            method.to_owned(),
-            message.to_owned(),
-            cause.map(str::to_owned),
-        ));
+        RECORDS.with_borrow_mut(|records| {
+            records.push((
+                level,
+                class.to_owned(),
+                method.to_owned(),
+                message.to_owned(),
+                cause.map(str::to_owned),
+            ))
+        });
     }
 
     /// `logger.atWarning().withCause(deleteTreeFailure)`: the trace starts with the exception's
@@ -2317,7 +2360,8 @@ mod io_exception_text_tests {
                  denied)",
             ),
         );
-        let records = RECORDS.lock().unwrap().clone();
+        // log_delete_tree_failure logs on the calling thread.
+        let records = RECORDS.with_borrow(|records| records.clone());
         let class = "com.google.devtools.build.lib.buildtool.ExecutionTool".to_owned();
         let method = "logDeleteTreeFailure".to_owned();
         assert_eq!(
@@ -2346,5 +2390,87 @@ mod io_exception_text_tests {
                 ),
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod executor_lifecycle_listener_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use blaze_vfs::{DigestHashFunction, FileSystemExt, UnixFileSystem};
+
+    use super::{
+        ActionCacheOptions, ExecutorLifecycleListener, PreparedExecution, create_execution,
+    };
+
+    /// Counts the calls of each method.
+    #[derive(Default)]
+    struct RecordingListener {
+        starting: AtomicUsize,
+        ending: AtomicUsize,
+    }
+
+    impl ExecutorLifecycleListener for RecordingListener {
+        fn to_string_java(&self) -> String {
+            "RecordingListener".to_owned()
+        }
+        fn execution_phase_starting(&self) {
+            self.starting.fetch_add(1, Ordering::SeqCst);
+        }
+        fn execution_phase_ending(&self) {
+            self.ending.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// The execution of a command, with two recording listeners added.
+    fn prepared_with_listeners(
+        dir: &tempfile::TempDir,
+    ) -> (PreparedExecution, [Arc<RecordingListener>; 2]) {
+        let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
+        let exec_root = fs.get_path(dir.path().to_str().unwrap());
+        let config = super::resource_reset_tests::config(&exec_root);
+        let prepared = create_execution(
+            &config,
+            Arc::new(blaze_events::StoredEventHandler::default()),
+            None,
+            Vec::new(),
+            ActionCacheOptions::default(),
+        )
+        .unwrap();
+        let listeners = [
+            Arc::new(RecordingListener::default()),
+            Arc::new(RecordingListener::default()),
+        ];
+        for listener in &listeners {
+            prepared.add_executor_lifecycle_listener(listener.clone());
+        }
+        (prepared, listeners)
+    }
+
+    /// The loop of `unconditionalExecutionPhaseFinalizations` (ExecutionTool.java:595-597) tells
+    /// every listener the phase ends, once each, and nothing else.
+    #[test]
+    fn blaze_only_execution_phase_ending_tells_each_listener_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (prepared, listeners) = prepared_with_listeners(&dir);
+        prepared.execution_phase_ending();
+        for listener in &listeners {
+            assert_eq!(listener.ending.load(Ordering::SeqCst), 1);
+            assert_eq!(listener.starting.load(Ordering::SeqCst), 0);
+        }
+    }
+
+    /// `ExecutionTool.shutdown()` (ExecutionTool.java:243-247) tells every listener the phase
+    /// ends, once each, and nothing else.
+    #[test]
+    fn blaze_only_shutdown_tells_each_listener_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (prepared, listeners) = prepared_with_listeners(&dir);
+        prepared.shutdown();
+        for listener in &listeners {
+            assert_eq!(listener.ending.load(Ordering::SeqCst), 1);
+            assert_eq!(listener.starting.load(Ordering::SeqCst), 0);
+        }
     }
 }

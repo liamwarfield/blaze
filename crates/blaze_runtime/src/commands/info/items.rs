@@ -902,27 +902,18 @@ impl CharacterEncodingInfoItem {
             .map_or("UTF-8", |(name, _)| name)
     }
 
-    /// `System.getProperty("file.encoding")` of the server JVM: the last `-Dfile.encoding=`
-    /// among its arguments, the client's [`CLIENT_FILE_ENCODING`] then the user's
-    /// `--host_jvm_args` (which follow it); `COMPAT` becomes the native encoding
-    /// (`native.encoding`, the same as `sun.jnu.encoding` on Linux), as the JDK's
-    /// `System.initPhase1` does.
-    fn file_encoding(env: &CommandEnvironment) -> String {
-        let host_jvm_args = env
-            .get_runtime()
-            .get_startup_options_provider()
-            .get_options::<HostJvmStartupOptions>()
-            .map(|o| o.host_jvm_args)
-            .unwrap_or_default();
-        let value = host_jvm_args
-            .iter()
-            .filter_map(|a| a.strip_prefix("-Dfile.encoding="))
-            .next_back()
-            .unwrap_or(CLIENT_FILE_ENCODING);
+    /// `System.getProperty("file.encoding")` of the server: the system property as the
+    /// server's JVM flags set it (blaze_util's map; the last `-Dfile.encoding=` wins, the
+    /// client's [`CLIENT_FILE_ENCODING`] then the user's `--host_jvm_args`, which follow it),
+    /// [`CLIENT_FILE_ENCODING`] when no flag set it (a process started without the client's
+    /// flags); `COMPAT` becomes the native encoding (`native.encoding`, the same as
+    /// `sun.jnu.encoding` on Linux), as the JDK's `System.initPhase1` does.
+    fn file_encoding() -> String {
+        let value = blaze_util::system_properties::get_or("file.encoding", CLIENT_FILE_ENCODING);
         if value == "COMPAT" {
             Self::sun_jnu_encoding()
         } else {
-            value.to_owned()
+            value
         }
     }
 
@@ -980,12 +971,12 @@ impl InfoItem for CharacterEncodingInfoItem {
     fn get(
         &self,
         _configuration_supplier: &mut dyn ConfigurationSupplier,
-        env: &mut CommandEnvironment,
+        _env: &mut CommandEnvironment,
     ) -> Result<Vec<u8>, AbruptExitException> {
         // PORT: Blaze has no JVM; the three values are those of Bazel's server JVM, derived from
         // the flags and locale Bazel's client gives it (see file_encoding and
         // sun_jnu_encoding).
-        let file_encoding = Self::file_encoding(env);
+        let file_encoding = Self::file_encoding();
         Ok(print(format!(
             "file.encoding = {}, defaultCharset = {}, sun.jnu.encoding = {}",
             file_encoding,
@@ -1342,6 +1333,69 @@ impl WorkerMetricsInfoItem {
             hidden: true,
         }
     }
+
+    /// The text of `get` when workers are alive (the loop at WorkerMetricsInfoItem.java:44-87): one
+    /// line per worker, in the collector's order. `clock` is `env.getClock()`, read once per worker
+    /// that has stats.
+    pub fn format(
+        proto: &[blaze_protos::build_event_stream::build_metrics::WorkerMetrics],
+        clock: &dyn blaze_events::Clock,
+    ) -> String {
+        let mut string_builder = String::new();
+        for worker_metrics in proto {
+            // getProcessId() is a uint32 field, read as a Java int.
+            string_builder.push_str(&format!(
+                "- pid {}, {} (hash: {:x}), ",
+                worker_metrics.process_id as i32,
+                worker_metrics.mnemonic,
+                worker_metrics.worker_key_hash
+            ));
+            if let Some(last_worker_stats) = worker_metrics.worker_stats.last() {
+                let current_time_millis = clock.current_time_millis();
+                let diff_seconds =
+                    (current_time_millis - last_worker_stats.last_action_start_time_in_ms) / 1000;
+                let minutes_ago = diff_seconds / 60;
+                let remaining_seconds = diff_seconds - 60 * minutes_ago;
+                string_builder.push_str(&format!(
+                    "{}MB, last action ",
+                    last_worker_stats.worker_memory_in_kb / 1024
+                ));
+                if minutes_ago > 0 {
+                    string_builder.push_str(&format!("{minutes_ago}m "));
+                }
+                string_builder.push_str(&format!("{remaining_seconds}s ago, "));
+            }
+            string_builder.push_str(&format!(
+                "executed {} actions, ",
+                worker_metrics.actions_executed
+            ));
+            if worker_metrics.is_sandbox {
+                string_builder.push_str("sandboxed, ");
+            }
+            if worker_metrics.is_multiplex {
+                string_builder.push_str("multiplexed, ");
+            }
+            // getWorkerIdsList() is a uint32 field, read as Java Integers and sorted as such.
+            let mut ids: Vec<i32> = worker_metrics
+                .worker_ids
+                .iter()
+                .map(|i| *i as i32)
+                .collect();
+            ids.sort();
+            let worker_ids = ids
+                .iter()
+                .map(|e| e.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            if worker_metrics.worker_ids.len() == 1 {
+                string_builder.push_str(&format!("id {worker_ids}"));
+            } else {
+                string_builder.push_str(&format!("ids [{worker_ids}]"));
+            }
+            string_builder.push('\n');
+        }
+        string_builder
+    }
 }
 
 impl InfoItem for WorkerMetricsInfoItem {
@@ -1353,10 +1407,18 @@ impl InfoItem for WorkerMetricsInfoItem {
         _configuration_supplier: &mut dyn ConfigurationSupplier,
         _env: &mut CommandEnvironment,
     ) -> Result<Vec<u8>, AbruptExitException> {
-        // PORT: WorkerProcessMetricsCollector.getLiveWorkerMetrics() lists the worker processes
-        // this server started; Blaze has no worker strategy, so it never starts one and the list
-        // is empty. The non-empty formatting is not ported.
-        Ok(print("No persistent workers active."))
+        let proto =
+            blaze_exec::worker::worker_process_metrics::WorkerProcessMetricsCollector::instance()
+                .get_live_worker_metrics();
+        if proto.is_empty() {
+            Ok(print("No persistent workers active."))
+        } else {
+            // env.getClock(): the runtime's clock, BlazeClock.instance().
+            Ok(print(Self::format(
+                &proto,
+                &*blaze_events::blaze_clock::instance(),
+            )))
+        }
     }
 }
 
@@ -1451,6 +1513,106 @@ impl InfoItem for MakeInfoItem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn worker(
+        process_id: u32,
+        mnemonic: &str,
+        worker_key_hash: i64,
+        stats: Option<(i32, i64)>,
+        actions_executed: i64,
+        is_sandbox: bool,
+        is_multiplex: bool,
+        worker_ids: &[u32],
+    ) -> blaze_protos::build_event_stream::build_metrics::WorkerMetrics {
+        use blaze_protos::build_event_stream::build_metrics::worker_metrics::WorkerStats;
+        blaze_protos::build_event_stream::build_metrics::WorkerMetrics {
+            process_id,
+            mnemonic: mnemonic.to_string(),
+            worker_key_hash,
+            worker_stats: stats
+                .map(
+                    |(worker_memory_in_kb, last_action_start_time_in_ms)| WorkerStats {
+                        worker_memory_in_kb,
+                        last_action_start_time_in_ms,
+                        ..Default::default()
+                    },
+                )
+                .into_iter()
+                .collect(),
+            actions_executed,
+            is_sandbox,
+            is_multiplex,
+            worker_ids: worker_ids.to_vec(),
+            ..Default::default()
+        }
+    }
+
+    struct FixedClock(i64);
+
+    impl blaze_events::Clock for FixedClock {
+        fn current_time_millis(&self) -> i64 {
+            self.0
+        }
+        fn nano_time(&self) -> i64 {
+            self.0 * 1_000_000
+        }
+    }
+
+    /// One sandboxed singleplex worker with stats: memory in whole MB (KB / 1024), the time since
+    /// its last action in minutes and seconds, and the key hash as `Long.toHexString`
+    /// (WorkerMetricsInfoItem.java:44-87).
+    #[test]
+    fn blaze_only_worker_metrics_format_singleplex_with_stats() {
+        let now = 1_000_000_000;
+        let proto = [worker(
+            42,
+            "Javac",
+            -1,
+            Some((2048, now - 125_500)),
+            7,
+            true,
+            false,
+            &[3],
+        )];
+        assert_eq!(
+            WorkerMetricsInfoItem::format(&proto, &FixedClock(now)),
+            "- pid 42, Javac (hash: ffffffffffffffff), 2MB, last action 2m 5s ago, executed 7 \
+             actions, sandboxed, id 3\n"
+        );
+    }
+
+    /// A multiplex worker under a minute since its last action prints no minutes, and several
+    /// ids are sorted inside brackets; a worker without stats prints no memory or time
+    /// (WorkerMetricsInfoItem.java:57-86).
+    #[test]
+    fn blaze_only_worker_metrics_format_multiplex_and_without_stats() {
+        let now = 5_000_000;
+        let proto = [
+            worker(
+                7,
+                "Work",
+                31,
+                Some((500, now - 30_999)),
+                0,
+                false,
+                true,
+                &[5, 2, 9],
+            ),
+            worker(8, "Work", 31, None, 1, false, false, &[]),
+        ];
+        assert_eq!(
+            WorkerMetricsInfoItem::format(&proto, &FixedClock(now)),
+            "- pid 7, Work (hash: 1f), 0MB, last action 30s ago, executed 0 actions, \
+             multiplexed, ids [2, 5, 9]\n- pid 8, Work (hash: 1f), executed 1 actions, ids []\n"
+        );
+    }
+
+    /// With no worker the loop adds nothing; `get` prints its fixed text before the loop
+    /// (WorkerMetricsInfoItem.java:42-43).
+    #[test]
+    fn blaze_only_worker_metrics_format_of_no_worker_is_empty() {
+        assert_eq!(WorkerMetricsInfoItem::format(&[], &FixedClock(0)), "");
+    }
 
     #[test]
     fn local_resources_format_matches_oracle() {

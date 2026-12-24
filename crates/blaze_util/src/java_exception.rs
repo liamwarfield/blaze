@@ -81,9 +81,35 @@ pub fn qualified_class(simple: &str) -> Option<&'static str> {
 /// - anything else (an unknown simple name, a qualified name, no class prefix): `None`.
 pub fn throwable_to_string(house_message: &str) -> Option<String> {
     match house_message.split_once(": ") {
-        Some((simple, rest)) => qualified_class(simple).map(|q| format!("{q}: {rest}")),
-        None => qualified_class(house_message).map(str::to_owned),
+        Some((simple, rest)) => qualified_class(simple).map(|q| throwable_text(q, Some(rest))),
+        None => qualified_class(house_message).map(|q| throwable_text(q, None)),
     }
+}
+
+/// `Throwable.toString()` of an exception whose `getClass().getName()` is `class` and whose
+/// `getMessage()` is `message` (`None` is Java's null): the class alone for a null message,
+/// otherwise the class, `": "` and the message, also when the message is empty (the three forms
+/// the probe in the module doc shows).
+// Java (JDK 25.0.1): java/lang/Throwable.java:521 Throwable.toString
+pub fn throwable_text(class: &str, message: Option<&str>) -> String {
+    match message {
+        None => class.to_owned(),
+        Some(message) => format!("{class}: {message}"),
+    }
+}
+
+/// `Class.getSimpleName()` of a top-level or member class given by its binary name
+/// (`Class.getName()`): the part after the last `.`, then the part after the last `$`, as the
+/// record of the probe's `simple-names` cases shows for top-level classes and members one and two
+/// deep (sweep-2/probe-simple-names-installed/simple-names-output.txt). Not covered: an anonymous
+/// or local class, whose simple name is another, and a top-level class whose own name holds `$`,
+/// which this function would cut.
+// Java (JDK 25.0.1): java/lang/Class.java:1668 Class.getSimpleName
+pub fn simple_class_name(binary_name: &str) -> &str {
+    let class = binary_name
+        .rsplit_once('.')
+        .map_or(binary_name, |(_, class)| class);
+    class.rsplit_once('$').map_or(class, |(_, simple)| simple)
 }
 
 #[cfg(test)]
@@ -133,5 +159,41 @@ mod tests {
         );
         assert_eq!(throwable_to_string("some text"), None);
         assert_eq!(throwable_to_string(""), None);
+    }
+
+    /// The three forms of `Throwable.toString()` from a class and a message: a null message,
+    /// an empty one and any other (the probe in the module doc).
+    #[test]
+    fn blaze_only_throwable_text_forms() {
+        assert_eq!(throwable_text("a.B", None), "a.B");
+        assert_eq!(throwable_text("a.B", Some("")), "a.B: ");
+        assert_eq!(throwable_text("a.B", Some("m")), "a.B: m");
+    }
+
+    /// `getName` and `getSimpleName` of the six classes in the record
+    /// ~/.cache/blaze/work/sweep-2/probe-simple-names-installed/simple-names-output.txt (sha256
+    /// 507a8a1332f5f55e81e07a9dee3781e747db1c7e9049e4f3b4f12a02324ebf25; scripts/java-exception-probe
+    /// `simple-names` on the oracle's runtime, java.version=25.0.2): two top-level classes, two
+    /// members one deep and two members two deep.
+    #[test]
+    fn blaze_only_simple_class_name_of_nested_class() {
+        for (name, simple) in [
+            ("java.lang.String", "String"),
+            ("java.lang.IllegalStateException", "IllegalStateException"),
+            ("java.util.Map$Entry", "Entry"),
+            ("java.lang.Character$UnicodeBlock", "UnicodeBlock"),
+            ("java.lang.ProcessBuilder$Redirect$Type", "Type"),
+            ("java.lang.Thread$Builder$OfVirtual", "OfVirtual"),
+        ] {
+            assert_eq!(simple_class_name(name), simple, "{name}");
+        }
+        // Not in the record: a Bazel member class two deep, whose simple name is derived by the
+        // rule the recorded two-deep lines show.
+        assert_eq!(
+            simple_class_name(
+                "com.google.devtools.build.lib.packages.RuleClass$ConfiguredTargetFactory$RuleErrorException"
+            ),
+            "RuleErrorException"
+        );
     }
 }

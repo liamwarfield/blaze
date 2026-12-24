@@ -8,15 +8,14 @@ use std::sync::Arc;
 
 use blaze_cmdline::{Label, PackageIdentifier};
 use blaze_events::{Event, EventHandler};
-use blaze_packages::attribute::dependency_filter::DependencyFilter;
 use blaze_packages::exceptions::{
     NoSuchPackageException, NoSuchPackageKind, NoSuchTargetException, NoSuchThingException,
 };
-use blaze_packages::target::label_visitation_utils;
+use blaze_packages::rule_class::advertised_provider_set::AdvertisedProviderSet;
 use blaze_packages::target::{Target, target_utils};
 use blaze_skyframe::{
-    ComputeError, Environment, FunctionHermeticity, Key, SkyFunctionException, SkyFunctionName,
-    SkyKey, SkyframeLookupResult,
+    ComputeError, Environment, FunctionHermeticity, Interrupted, Key, SkyFunctionException,
+    SkyFunctionName, SkyKey, SkyframeLookupResult,
 };
 use blaze_vfs::PathFragment;
 use indexmap::IndexSet;
@@ -24,6 +23,7 @@ use indexmap::IndexSet;
 use crate::containing_package_lookup::ContainingPackageLookupKey;
 use crate::io::IOException;
 use crate::package_function::PackageKey;
+use crate::transitive_base_traversal;
 
 /// Function name of TRANSITIVE_TARGET.
 // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:72 SkyFunctions.TRANSITIVE_TARGET
@@ -283,6 +283,7 @@ fn maybe_report_error_about_missing_edge(
 
 /// TRANSITIVE_TARGET (Java `TransitiveTargetFunction` over `TransitiveBaseTraversalFunction`).
 // Java: com/google/devtools/build/lib/skyframe/TransitiveBaseTraversalFunction.java:91 TransitiveBaseTraversalFunction.compute
+// Java: com/google/devtools/build/lib/skyframe/TransitiveBaseTraversalFunction.java:150 TransitiveBaseTraversalFunction.getStrictLabelAspectDepKeys
 // (`argumentFromKey` is `key.get_label()`, `getKey` is `TransitiveTargetKey::of`, and the
 // builder's state is the locals `transitive` and `successful_transitive_loading`.)
 // Java: com/google/devtools/build/lib/skyframe/TransitiveTargetFunction.java:43 TransitiveTargetFunction.argumentFromKey
@@ -310,19 +311,34 @@ pub fn transitive_target_function(
     };
 
     // Process deps from attributes.
-    let label_dep_keys = get_label_dep_keys(&target_and_error_if_any);
+    let label_dep_keys = transitive_base_traversal::get_label_dep_keys(
+        &target_and_error_if_any,
+        TransitiveTargetKey::of,
+    );
     let sky_keys: Vec<SkyKey> = label_dep_keys.iter().cloned().map(SkyKey::new).collect();
     let dep_map = env.get_values_and_exceptions(&sky_keys)?;
     if env.values_missing() {
         return Ok(None);
     }
 
-    // Process deps from aspects.
-    // PORT: skipped, TransitiveTargetFunction.getAdvertisedProviderSet: the aspect deps (below).
-    // PORT: Java also visits the label deps of the aspects of the rule's attributes
-    // (getStrictLabelAspectDepKeys: Attribute.getAspects, AspectDefinition.satisfies,
-    // forEachLabelDepFromAllAttributesOfAspect); those APIs are not ported in blaze_packages
-    // yet, so aspect deps are not preloaded.
+    // Process deps from aspects. It is essential that the second-to-last getValue(s) call we
+    // made to skyframe for building this node was for the corresponding PackageValue.
+    let label_aspect_keys = transitive_base_traversal::get_strict_label_aspect_keys(
+        &target_and_error_if_any.target,
+        &dep_map,
+        env,
+        &TransitiveTargetKey::of,
+        &mut get_advertised_provider_set,
+    )?;
+    if env.values_missing() {
+        return Ok(None);
+    }
+    let label_aspect_sky_keys: Vec<SkyKey> =
+        label_aspect_keys.iter().cloned().map(SkyKey::new).collect();
+    let label_aspect_entries = env.get_values_and_exceptions(&label_aspect_sky_keys)?;
+    if env.values_missing() {
+        return Ok(None);
+    }
 
     let target = &target_and_error_if_any.target;
     let mut transitive: Vec<Arc<LabelNestedSet>> = Vec::new();
@@ -332,6 +348,14 @@ pub fn transitive_target_function(
         env.listener(),
         &dep_map,
         &label_dep_keys,
+        &mut transitive,
+        &mut successful_transitive_loading,
+    );
+    process_deps(
+        target,
+        env.listener(),
+        &label_aspect_entries,
+        &label_aspect_keys,
         &mut transitive,
         &mut successful_transitive_loading,
     );
@@ -362,17 +386,42 @@ pub fn transitive_target_function(
     }))
 }
 
-// Java: com/google/devtools/build/lib/skyframe/TransitiveBaseTraversalFunction.java:142 TransitiveBaseTraversalFunction.getLabelDepKeys
-fn get_label_dep_keys(target_and_error_if_any: &TargetAndErrorIfAny) -> Vec<TransitiveTargetKey> {
-    let mut deps: IndexSet<TransitiveTargetKey> = IndexSet::new();
-    label_visitation_utils::visit_target(
-        &target_and_error_if_any.target,
-        &DependencyFilter::no_nodep_attributes_except_visibility(),
-        &mut |_from_target, _attribute, to_label| {
-            deps.insert(TransitiveTargetKey::of(to_label.clone()));
-        },
-    );
-    deps.into_iter().collect()
+/// The providers the rule `to_label` advertises, read from its package (the dep's value is not
+/// read); `None` when the package is missing or in error, the target is missing, or it is not a
+/// rule.
+// Java: com/google/devtools/build/lib/skyframe/TransitiveTargetFunction.java:113 TransitiveTargetFunction.getAdvertisedProviderSet
+fn get_advertised_provider_set(
+    to_label: &Label,
+    _to_val: Option<&TransitiveTargetValue>,
+    env: &mut Environment<'_>,
+) -> Result<Option<AdvertisedProviderSet>, Interrupted> {
+    let package_key = PackageKey::key(to_label.get_package_identifier().clone());
+    let pkg_value =
+        match env.get_value_or_throw::<PackageKey, NoSuchPackageException>(package_key)? {
+            Err(_) | Ok(None) => return Ok(None),
+            Ok(Some(v)) => v,
+        };
+    let pkg = pkg_value.get_package();
+    if pkg.contains_errors() {
+        // Do nothing interesting. This error was handled when we computed the corresponding
+        // TransitiveTargetValue.
+        return Ok(None);
+    }
+    let to_target = match pkg.get_target(to_label.get_name()) {
+        Ok(t) => t,
+        // Do nothing interesting. This error was handled when we computed the corresponding
+        // TransitiveTargetValue.
+        Err(_) => return Ok(None),
+    };
+    let Some(rule) = to_target.as_rule() else {
+        // Aspect can be declared only for Rules.
+        return Ok(None);
+    };
+    Ok(Some(
+        rule.get_rule_class_object()
+            .get_advertised_providers()
+            .clone(),
+    ))
 }
 
 // Java: com/google/devtools/build/lib/skyframe/TransitiveTargetFunction.java:58 TransitiveTargetFunction.processDeps

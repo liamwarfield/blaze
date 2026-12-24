@@ -438,10 +438,11 @@ fn test_loading_scl_requires_experimental_flag() {
 /// check, which crashes the server.
 ///
 /// PORT: Blaze-only test. Expected lines from the oracle (Bazel 9.3.2, 2026-12-23, the same three
-/// files, `build //:t`: ~/.cache/blaze/work/sweep-2/probe35/oracle/build.stderr lines 9, 17, 18
-/// and 19; exit code 37). Blaze's crash text names no class before the first line's message, and
-/// writes the cause's simple class name (`IllegalArgumentException`, Java prints
-/// `java.lang.IllegalArgumentException`); Java's JVM frames are not ported.
+/// files, `build //:t`: ~/.cache/blaze/work/sweep-2/probe35/oracle/build.stderr, sha256
+/// 7a905950…, lines 8, 16, 17 and 18; exit code 37). Blaze's crash text names no class before the
+/// first line's message, and the panic payload keeps the cause's house form (the simple class
+/// name); the last cause is compared as Java's whole line through `Throwable.toString` of that
+/// form. Java's JVM frames are not ported.
 // Java: com/google/devtools/build/lib/packages/StarlarkProvider.java:480 StarlarkProvider.export
 #[test]
 fn blaze_only_provider_exported_by_another_file_crashes_with_the_owner_check() {
@@ -473,7 +474,7 @@ fn blaze_only_provider_exported_by_another_file_crashes_with_the_owner_check() {
         .or_else(|| crash.downcast_ref::<&str>().map(|s| (*s).to_owned()))
         .expect("a crash message");
     let lines: Vec<&str> = text.lines().collect();
-    // build.stderr:9, after Java's `java.lang.RuntimeException: `.
+    // build.stderr:8, after Java's `java.lang.RuntimeException: `.
     assert_eq!(
         lines.first().copied(),
         Some(
@@ -482,7 +483,7 @@ fn blaze_only_provider_exported_by_another_file_crashes_with_the_owner_check() {
         ),
         "{text}"
     );
-    // build.stderr:17
+    // build.stderr:16
     assert!(
         lines.contains(
             &"Caused by: net.starlark.java.eval.Starlark$UncheckedEvalException: \
@@ -490,17 +491,25 @@ fn blaze_only_provider_exported_by_another_file_crashes_with_the_owner_check() {
         ),
         "{text}"
     );
-    // build.stderr:18
+    // build.stderr:17
     let toplevel = format!(
         "\tat <starlark>.<toplevel>({}:1)",
         t.workspace_path("main.bzl")
     );
     assert!(lines.contains(&toplevel.as_str()), "{text}");
-    // build.stderr:19, with the simple class name.
-    assert!(
-        lines.contains(
-            &"Caused by: IllegalArgumentException: export extensionLabel=//:main.bzl, but \
-              owner=KeyForBuild{label=//:lib.bzl, isBuildPrelude=false}"
+    // build.stderr:18, the whole line: the last cause's house form through Throwable.toString.
+    let last_cause = lines
+        .iter()
+        .rev()
+        .find_map(|line| line.strip_prefix("Caused by: "))
+        .expect("a cause");
+    assert_eq!(
+        blaze_util::java_exception::throwable_to_string(last_cause)
+            .map(|cause| format!("Caused by: {cause}")),
+        Some(
+            "Caused by: java.lang.IllegalArgumentException: export extensionLabel=//:main.bzl, \
+             but owner=KeyForBuild{label=//:lib.bzl, isBuildPrelude=false}"
+                .to_owned()
         ),
         "{text}"
     );
@@ -515,6 +524,63 @@ fn blaze_only_provider_exported_by_its_own_file_passes_the_owner_check() {
     t.scratch_file("pkg/BUILD", &[]);
     t.scratch_file("pkg/lib.bzl", &["P = provider(fields = ['x'])"]);
     check_successful_lookup(&t.setup, "//pkg:lib.bzl");
+}
+
+/// Loads `//pkg:defs.bzl` (`MyInfo = provider()`) under `k` and returns the `hashCode()` the
+/// exported provider gives the transition printer.
+fn exported_provider_java_hash_code(k: &BzlLoadKey) -> Option<i32> {
+    let t = PackageLoadingTestCase::new();
+    t.scratch_file("pkg/BUILD", &[]);
+    t.scratch_file("pkg/defs.bzl", &["MyInfo = provider()"]);
+    let (result, events) = eval_key(&t.setup, k);
+    assert!(
+        !result.has_error(),
+        "{:?}\nevents: {:#?}",
+        result,
+        event_strings(&events)
+    );
+    let my_info = result
+        .get(k)
+        .unwrap()
+        .get_module()
+        .get_option("MyInfo")
+        .unwrap()
+        .expect("the global 'MyInfo'");
+    blaze_starlark::java_object::java_hash_code(my_info.value())
+}
+
+/// Blaze-only: an exported provider's `hashCode()` is its key's,
+/// `hashObjects(KeyForBuild(//pkg:defs.bzl), "MyInfo")` (StarlarkProvider.java:506, :629-631),
+/// with the key's hash `hashObjects(getClass(), label) * 31 + 1237` then `* 31 + 1237`
+/// (BzlLoadValue.java:190-194: not the prelude, not builtins). Worked by hand from the Java
+/// formulas: `"defs.bzl".hashCode()` = 658779700 and `"pkg".hashCode()` = 111052; the main
+/// repository's hash is `hashObjects("", null, null)` = 29791 (RepositoryName.java:167), so the
+/// label's is `31 * (31 + 658779700) + hashObjects(29791, 111052)`. The Class term is Blaze's
+/// fixed 0xBAD for `KeyForBuild` (PORT: java-hash-order; a Bazel server draws its own). The same
+/// formulas give 1964812744 for `KeyForBuild(//pkg:defs.bzl)` and "my_aspect" with the Class
+/// hash 255944888 recorded in a probe's JVM, the value blaze_cquery's
+/// `reverse_dependency_key_hash_codes_match_java` pins.
+#[test]
+fn blaze_only_exported_provider_hash_code_is_its_keys() {
+    let k = key("//pkg:defs.bzl");
+    assert_eq!(exported_provider_java_hash_code(&k), Some(-782803828));
+}
+
+/// Blaze-only: the key a provider's hash takes in is its load thread's, here
+/// the BUILD prelude's (`isBuildPrelude()` true: 1231 in place of the first 1237); otherwise as
+/// [`blaze_only_exported_provider_hash_code_is_its_keys`].
+#[test]
+fn blaze_only_exported_provider_hash_code_takes_in_the_prelude_flag() {
+    let k = BzlLoadKey::key_for_build_prelude(Label::parse_canonical_unchecked("//pkg:defs.bzl"));
+    assert_eq!(exported_provider_java_hash_code(&k), Some(-782809594));
+}
+
+/// Blaze-only: a provider of a .bzl loaded under a Bzlmod key gives no hash
+/// (no Class value for `KeyForBzlmod` here), so the printer keeps its identity fallback.
+#[test]
+fn blaze_only_bzlmod_exported_provider_gives_no_hash_code() {
+    let k = BzlLoadKey::key_for_bzlmod(Label::parse_canonical_unchecked("//pkg:defs.bzl"));
+    assert_eq!(exported_provider_java_hash_code(&k), None);
 }
 
 // Java: BzlLoadFunctionTest.testCanLoadScl

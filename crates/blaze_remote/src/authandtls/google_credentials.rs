@@ -254,7 +254,8 @@ pub fn from_stream(json: &[u8]) -> io::Result<Arc<GoogleCredentials>> {
 /// `GoogleCredentials.getApplicationDefault()`: `DefaultCredentialsProvider.getDefaultCredentials`
 /// of the class's static provider.
 ///
-/// Reads the server's environment and `user.home`, as the Java library does (its process's). The
+/// Reads the server's environment and its system property `user.home`
+/// ([`get_well_known_credentials_file`]), as the Java library reads its process's. The
 /// credentials found are kept for the life of the process (`cachedCredentials`, under the
 /// provider's lock); a failure is not kept. So a server looks once: the oracle pings the metadata
 /// server once for two commands and reuses a Cloud Shell token (`scripts/remote/gauth-probe`
@@ -287,6 +288,31 @@ fn default_credentials_found() -> io::Result<Arc<GoogleCredentials>> {
     Ok(credentials)
 }
 
+/// `GoogleAuthUtils.getWellKnownCredentialsFile(provider)`: `application_default_credentials.json`
+/// in `$CLOUDSDK_CONFIG`, else in `.config/gcloud` under the system property `user.home`
+/// (GoogleAuthUtils.java:76).
+///
+/// [`blaze_optdefs::common::options_utils::user_home`] reads the property: a `-Duser.home` flag
+/// of the server first (the JVM lets a flag replace it), else the JVM's own value. The property
+/// is an internal string; the path's bytes are its ISO-8859-1 encoding, as `java.io.File`
+/// encodes a path with `sun.jnu.encoding` in Bazel's server.
+// Java: com/google/auth/oauth2/GoogleAuthUtils.java:67 GoogleAuthUtils.getWellKnownCredentialsFile (google-auth-library 1.24.1)
+pub fn get_well_known_credentials_file() -> std::path::PathBuf {
+    let cloud_config_path = match std::env::var("CLOUDSDK_CONFIG") {
+        Ok(dir) => std::path::PathBuf::from(dir),
+        // getOsName().indexOf("windows") < 0: user.home/.config/gcloud
+        Err(_) => {
+            let user_home = blaze_optdefs::common::options_utils::user_home();
+            std::path::PathBuf::from(
+                blaze_util::string_encoding::internal_to_platform(&user_home).into_owned(),
+            )
+            .join(".config")
+            .join("gcloud")
+        }
+    };
+    cloud_config_path.join("application_default_credentials.json")
+}
+
 /// The credentials `getDefaultCredentialsUnsynchronized` finds, before the quota project of the
 /// environment.
 fn default_credentials_unsynchronized() -> io::Result<Arc<GoogleCredentials>> {
@@ -315,16 +341,7 @@ fn default_credentials_unsynchronized() -> io::Result<Arc<GoogleCredentials>> {
         });
     }
     // Then try the well-known file
-    let well_known_file = {
-        let cloud_config_path = match std::env::var("CLOUDSDK_CONFIG") {
-            Ok(dir) => std::path::PathBuf::from(dir),
-            // getOsName().indexOf("windows") < 0: user.home/.config/gcloud
-            Err(_) => std::path::PathBuf::from(blaze_optdefs::common::options_utils::user_home())
-                .join(".config")
-                .join("gcloud"),
-        };
-        cloud_config_path.join("application_default_credentials.json")
-    };
+    let well_known_file = get_well_known_credentials_file();
     if well_known_file.is_file() {
         return std::fs::read(&well_known_file)
             .and_then(|bytes| from_stream(&bytes))
@@ -1920,6 +1937,7 @@ fn executable_response(
     source: &PluggableAuthCredentialSource,
     environment: &[(String, String)],
 ) -> io::Result<ExecutableResponse> {
+    use blaze_util::concurrent::future_task::{FutureGetError, FutureTask};
     let command = source.command.clone().unwrap_or_default();
     // Splitter.on(" ").splitToList(command): empty pieces are kept.
     let components: Vec<String> = command.split(' ').map(str::to_string).collect();
@@ -1941,12 +1959,12 @@ fn executable_response(
         .get_input_stream()
         .expect("the output of a process started with a pipe");
     // PluggableAuthHandler.java:199-216: the output is read on a single-thread executor while
-    // the process runs.
-    let output = std::thread::spawn(move || -> io::Result<String> {
+    // the process runs; `submit` gives the task's future (a FutureTask).
+    let output = FutureTask::new(Box::new(move || -> Result<String, Arc<io::Error>> {
         // BufferedReader.readLine (lines end at \n, \r or \r\n), each followed by
         // System.lineSeparator(), then trim()
         let mut bytes = Vec::new();
-        input.read_to_end(&mut bytes)?;
+        input.read_to_end(&mut bytes).map_err(Arc::new)?;
         let decoded = String::from_utf8_lossy(&bytes).into_owned();
         let mut text = String::new();
         let mut rest = decoded.as_str();
@@ -1962,7 +1980,9 @@ fn executable_response(
             }
         }
         Ok(text.trim_matches(|c: char| c <= ' ').to_string())
-    });
+    }));
+    let runner = Arc::clone(&output);
+    std::thread::spawn(move || runner.run());
     // `catch (InterruptedException | ExecutionException e)`: destroy, then INTERRUPTED with the
     // exception's toString() (records ~/.cache/blaze/work/remote-9/jdk-process-wait/record.txt,
     // sha256 4062b5b08afec65d2d5781cff24ce5997c58fae169111a56c6868825a329ff50: the `procwait`
@@ -2005,13 +2025,13 @@ fn executable_response(
             &format!("The executable failed with exit code {exit_code}."),
         ));
     }
-    // future.get(): the reader's IOException is the cause of an ExecutionException.
-    let executable_output = match output
-        .join()
-        .unwrap_or_else(|_| panic!("the reader of the executable's output panicked"))
-    {
-        Ok(text) => text,
-        Err(e) => {
+    // PluggableAuthHandler.java:231: future.get(). An interrupt of the waiting thread ends the
+    // wait (the flag cleared) even while a child of the executable keeps the output open, and
+    // the reader's IOException is the cause of an ExecutionException; the catch at :252-258
+    // takes both.
+    let executable_output = match output.get() {
+        Ok(Ok(text)) => text,
+        Ok(Err(e)) => {
             return Err(interrupted(
                 &process,
                 &format!(
@@ -2020,6 +2040,11 @@ fn executable_response(
                 ),
             ));
         }
+        Err(FutureGetError::Interrupted(e)) => return Err(interrupted(&process, &e.to_string())),
+        Err(FutureGetError::Execution(_)) => {
+            panic!("the reader of the executable's output panicked")
+        }
+        Err(FutureGetError::Cancellation) => unreachable!("nothing cancels the reader's future"),
     };
     let response = match executable_response_of(executable_output.as_bytes()) {
         Ok(response) => response,
@@ -4716,6 +4741,79 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+        assert!(!blaze_shell::thread_interrupt::is_current_interrupted());
+    }
+
+    /// Not in the Java tests (review 61 G1): an interrupt of the thread waiting for the output
+    /// after the executable exited with 0 (`future.get()`, PluggableAuthHandler.java:231) ends
+    /// the wait although a child of the executable keeps the output open: INTERRUPTED
+    /// (:252-258) with the InterruptedException's toString() (JDK 25.0.1
+    /// java/util/concurrent/FutureTask.java:457 FutureTask.awaitDone), and the wait clears the
+    /// interrupt. The text is the one the same catch gives for an interrupt of waitFor
+    /// (scripts/remote/pluggable-auth-probe case `interrupt`, record
+    /// ~/.cache/blaze/work/remote-9/pluggable-auth-probe/record.txt, sha256
+    /// c1535ec85c433468d89cad7e99b1e291a971f4f808d44bc3f53e88a06e4c168a, line 1); this wait is
+    /// not oracle-checked. The interrupt comes once the executable has been reaped: only the
+    /// waiting thread reaps it (`JavaProcess::has_exited`, which `wait_for_millis` calls after
+    /// its interruptible wait and then returns at once), so the interrupt can reach only the
+    /// wait for the output, not waitFor (:219).
+    #[test]
+    fn blaze_only_interrupt_while_reading_the_output_is_interrupted() {
+        let dir = tempfile::tempdir().unwrap();
+        let allowed = |name: &str| {
+            (name == "GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES").then(|| "1".to_string())
+        };
+        let exec_pid_file = dir.path().join("exec-pid");
+        let pid_file = dir.path().join("child-pid");
+        // The child inherits the output pipe and outlives the executable, which exits with 0.
+        let (source, account) = executable_account(
+            dir.path(),
+            &format!(
+                "echo $$ > {}\nsleep 10 &\necho $! > {}\nexit 0",
+                exec_pid_file.display(),
+                pid_file.display()
+            ),
+            None,
+        );
+        let thread = blaze_shell::thread_interrupt::ThreadInterrupt::current();
+        let interrupter = std::thread::spawn(move || -> bool {
+            // The executable's /proc entry goes when it is reaped (a zombie keeps it until then).
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let reaped = loop {
+                let pid = std::fs::read_to_string(&exec_pid_file).unwrap_or_default();
+                let pid = pid.trim();
+                if !pid.is_empty() && !std::path::Path::new(&format!("/proc/{pid}")).exists() {
+                    break true;
+                }
+                if std::time::Instant::now() >= deadline {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            thread.interrupt();
+            reaped
+        });
+        let started = std::time::Instant::now();
+        let e = retrieve_executable_subject_token(&source, &account, &allowed).unwrap_err();
+        let elapsed = started.elapsed();
+        let reaped = interrupter.join().unwrap();
+        // The child is not the library's to stop (destroy() signals the executable alone); the
+        // test stops it.
+        if let Ok(pid) = std::fs::read_to_string(&pid_file)
+            .unwrap_or_default()
+            .trim()
+            .parse()
+        {
+            // SAFETY: kill(2) on the pid of the child this test started.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        assert!(reaped, "the executable was not reaped within 5 s");
+        assert_eq!(
+            e.to_string(),
+            "Error code INTERRUPTED: The execution was interrupted: java.lang.InterruptedException."
+        );
+        // Well before the child ends (10 s).
+        assert!(elapsed < Duration::from_millis(4000), "{elapsed:?}");
         assert!(!blaze_shell::thread_interrupt::is_current_interrupted());
     }
 

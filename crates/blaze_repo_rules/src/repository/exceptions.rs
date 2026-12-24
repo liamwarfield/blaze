@@ -18,7 +18,6 @@ use blaze_repo_fetch::errors::IoException;
 use blaze_repo_fetch::errors::RepositoryFunctionCause as FetchRepositoryFunctionCause;
 use blaze_repo_fetch::errors::RepositoryFunctionException as FetchRepositoryFunctionException;
 use blaze_sky_loading::io::IOException;
-use blaze_sky_loading::io::IOExceptionKind;
 use blaze_skyframe::ComputeError;
 use blaze_skyframe::SkyFunctionException;
 use blaze_skyframe::Transience;
@@ -28,26 +27,6 @@ pub use blaze_vfs::java_exception_class::vfs_exception_class_name;
 use blaze_vfs::java_exception_class::{
     ERR_PERMISSION_DENIED, FILE_ACCESS_EXCEPTION, FILE_NOT_FOUND_EXCEPTION, IO_EXCEPTION,
 };
-
-/// The Java class of [`blaze_sky_loading`]'s [`IOException`].
-///
-/// PORT: that type does not record `java.io` subclasses such as `FileNotFoundException`; those
-/// print as `java.io.IOException`.
-fn io_exception_class_name(e: &IOException) -> &'static str {
-    match e.kind() {
-        IOExceptionKind::Plain => IO_EXCEPTION,
-        IOExceptionKind::InconsistentFilesystem => {
-            "com.google.devtools.build.lib.io.InconsistentFilesystemException"
-        }
-        IOExceptionKind::FileSymlinkCycle { .. } => {
-            "com.google.devtools.build.lib.io.FileSymlinkCycleException"
-        }
-        IOExceptionKind::FileSymlinkInfiniteExpansion { .. } => {
-            "com.google.devtools.build.lib.io.FileSymlinkInfiniteExpansionException"
-        }
-        IOExceptionKind::Detailed(_) => "com.google.devtools.build.lib.vfs.DetailedIOException",
-    }
-}
 
 /// A Java checked exception reduced to what `Throwable.toString()` and `getMessage()` print: its
 /// class and its message.
@@ -173,10 +152,10 @@ impl From<IoException> for JavaThrowable {
 }
 
 impl From<&IOException> for JavaThrowable {
-    /// A `blaze_sky_loading` exception.
+    /// A `blaze_sky_loading` exception: it records its Java class.
     fn from(e: &IOException) -> Self {
         JavaThrowable {
-            class_name: Some(io_exception_class_name(e)),
+            class_name: Some(e.java_class_name()),
             message: Some(e.get_message().to_owned()),
         }
     }

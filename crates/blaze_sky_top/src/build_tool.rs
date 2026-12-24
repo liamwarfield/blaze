@@ -1097,7 +1097,8 @@ impl<'a> BuildTool<'a> {
         // to the UI.
         // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:298 BuildTool.buildTargets
         blaze_util::profiler::Profiler::instance()
-            .mark_phase(blaze_util::profiler::ProfilePhase::TARGET_PATTERN_EVAL);
+            .mark_phase(blaze_util::profiler::ProfilePhase::TARGET_PATTERN_EVAL)
+            .map_err(|_| BuildToolError::Interrupted)?;
         let c = blaze_util::profiler::Profiler::instance().profile_info("evaluateTargetPatterns");
         let target_pattern_phase_value = self.evaluate_target_patterns(request);
         drop(c);

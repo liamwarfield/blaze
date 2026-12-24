@@ -11,7 +11,11 @@
 //! Also `Executors.callable(task)`, which both executors' `submit` of a `Runnable` goes through.
 //!
 //! Left out: the timed `get`, `runAndReset`, `done`, `set` and `setException` for subclasses
-//! (no caller at the pin needs them on these futures).
+//! (no caller at the pin needs them on these futures). The thread-per-task executor's future
+//! does not override `done` at JDK 25.0.1: its thread leaves the executor after `run` returns
+//! (ThreadPerTaskExecutor.java:325-332; record
+//! ~/.cache/blaze/work/i3/java-concurrent-record/names-2026-12-24/record-names.txt, sha256
+//! 8c07264b…, lines 38-39).
 
 use std::sync::Arc;
 
@@ -49,6 +53,9 @@ struct FutureState<T> {
     outcome: FutureOutcome<T>,
     /// `runner`: the thread running the task.
     runner: Option<ThreadInterrupt>,
+    /// The JDK's `INTERRUPTING` state: a `cancel(true)` has cancelled the future and has not
+    /// yet delivered its interrupt to the runner.
+    interrupting: bool,
 }
 
 enum FutureOutcome<T> {
@@ -72,21 +79,26 @@ impl<T: Send + 'static> FutureTask<T> {
                 callable: Some(callable),
                 outcome: FutureOutcome::Pending,
                 runner: None,
+                interrupting: false,
             }),
         })
     }
 
-    /// Runs the task unless the future is done (cancelled); its value or what it throws, an
-    /// `Error` included, is the outcome, unless a cancel came first.
+    /// Runs the task unless the future is done (cancelled) or another thread runs it already;
+    /// its value or what it throws, an `Error` included, is the outcome, unless a cancel came
+    /// first.
     // Java (JDK 25.0.1): java.base java/util/concurrent/FutureTask.java:318 FutureTask.run
     pub fn run(&self) {
         let callable = {
             let mut st = self.monitor.lock();
-            if !matches!(st.outcome, FutureOutcome::Pending) {
+            // :319-321: a runner already set means another thread runs the task.
+            if !matches!(st.outcome, FutureOutcome::Pending) || st.runner.is_some() {
                 return;
             }
             st.runner = Some(ThreadInterrupt::current());
-            st.callable.take().expect("a future's task runs once")
+            st.callable
+                .take()
+                .expect("a pending future with no runner still holds its task")
         };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(callable));
         let mut st = self.monitor.lock();
@@ -98,6 +110,14 @@ impl<T: Send + 'static> FutureTask<T> {
                     FutureOutcome::Thrown(Arc::new(Mutex::new(Throwable::from_panic(payload))))
                 }
             };
+        }
+        // :345-346, `handlePossibleCancellationInterrupt` (:392-397): a `cancel(true)` that has
+        // not yet interrupted this thread is waited out, so that its interrupt cannot land in
+        // what the thread runs next. The wait ignores interrupts (that interrupt is this
+        // thread's own), and the status is left set.
+        if st.interrupting {
+            self.monitor
+                .wait_while_uninterruptibly(&mut st, |st| st.interrupting);
         }
         drop(st);
         self.monitor.signal_all();
@@ -113,14 +133,20 @@ impl<T: Send + 'static> FutureTask<T> {
             return false;
         }
         st.outcome = FutureOutcome::Cancelled;
+        // :167-169: with an interrupt to deliver the future is first in the interrupting state;
+        // the interrupt is sent without the lock, then the state is final (:171-178).
         let runner = if may_interrupt_if_running {
+            st.interrupting = true;
             st.runner.clone()
         } else {
             None
         };
         drop(st);
-        if let Some(runner) = runner {
-            runner.interrupt();
+        if may_interrupt_if_running {
+            if let Some(runner) = runner {
+                runner.interrupt();
+            }
+            self.monitor.lock().interrupting = false;
         }
         self.monitor.signal_all();
         true

@@ -406,18 +406,63 @@ const ENFORCEMENT_POLICY: &str = "enforcement_policy";
 // Java: com/google/devtools/build/lib/analysis/Project.java ReservedGlobals.PROJECT
 const PROJECT_GLOBAL: &str = "project";
 
-/// The exception a PROJECT node fails with: the message of its cause
-/// (`TypecheckFailureException`, `ActiveDirectoriesException`, `BadProjectFileException`,
-/// `LabelSyntaxException` or `BzlLoadFailedException`).
-// Java: com/google/devtools/build/lib/skyframe/ProjectFunction.java:440 ProjectFunction.ProjectFunctionException
+/// The exception a PROJECT node fails with. Java's is constructed `super(cause, PERSISTENT)`, and
+/// the node's error is that cause: `kind` names its class and `message` is its message. A failed
+/// .bzl load is thrown as the `BzlLoadFailedException` itself (see `compute`).
+// Java: com/google/devtools/build/lib/skyframe/ProjectFunction.java:486 ProjectFunction.ProjectFunctionException
 #[derive(Clone, Debug, thiserror::Error)]
 #[error("{message}")]
 pub struct ProjectFunctionException {
+    pub kind: ProjectFunctionExceptionKind,
     pub message: String,
 }
 
-fn project_function_exception(message: String) -> ComputeError {
-    SkyFunctionException::new(ProjectFunctionException { message }, Transience::Persistent).into()
+impl ProjectFunctionException {
+    /// `getClass().getName()` of the cause.
+    pub fn java_class_name(&self) -> &'static str {
+        self.kind.java_class_name()
+    }
+}
+
+/// The class of a [`ProjectFunctionException`]'s cause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectFunctionExceptionKind {
+    // Java: com/google/devtools/build/lib/skyframe/ProjectFunction.java:467 ProjectFunction.TypecheckFailureException
+    TypecheckFailure,
+    // Java: com/google/devtools/build/lib/skyframe/ProjectFunction.java:473 ProjectFunction.ActiveDirectoriesException
+    ActiveDirectories,
+    // Java: com/google/devtools/build/lib/skyframe/ProjectFunction.java:479 ProjectFunction.BadProjectFileException
+    BadProjectFile,
+    /// A `LabelSyntaxException` from `Label.parseCanonical`.
+    LabelSyntax,
+}
+
+impl ProjectFunctionExceptionKind {
+    /// `getClass().getName()`: the binary name of the cause's class.
+    pub fn java_class_name(self) -> &'static str {
+        match self {
+            ProjectFunctionExceptionKind::TypecheckFailure => {
+                "com.google.devtools.build.lib.skyframe.ProjectFunction$TypecheckFailureException"
+            }
+            ProjectFunctionExceptionKind::ActiveDirectories => {
+                "com.google.devtools.build.lib.skyframe.ProjectFunction$ActiveDirectoriesException"
+            }
+            ProjectFunctionExceptionKind::BadProjectFile => {
+                "com.google.devtools.build.lib.skyframe.ProjectFunction$BadProjectFileException"
+            }
+            ProjectFunctionExceptionKind::LabelSyntax => {
+                "com.google.devtools.build.lib.cmdline.LabelSyntaxException"
+            }
+        }
+    }
+}
+
+fn project_function_exception(kind: ProjectFunctionExceptionKind, message: String) -> ComputeError {
+    SkyFunctionException::new(
+        ProjectFunctionException { kind, message },
+        Transience::Persistent,
+    )
+    .into()
 }
 
 /// Java `Object.getClass()` of a Starlark value, as printed in the error messages.
@@ -498,11 +543,10 @@ fn check_and_cast<'v>(
     if has_default_value && is_default_value(raw_value) {
         return Ok(None);
     }
-    Err(project_function_exception(format!(
-        "{}, got {}",
-        error_message,
-        java_class_of(raw_value)
-    )))
+    Err(project_function_exception(
+        ProjectFunctionExceptionKind::TypecheckFailure,
+        format!("{}, got {}", error_message, java_class_of(raw_value)),
+    ))
 }
 
 fn struct_field<'v>(info: Value<'v>, name: &str) -> Option<Value<'v>> {
@@ -528,6 +572,7 @@ fn compute(
         .unwrap_or_else(|e| panic!("{}", e));
     let Some(project_raw) = project_raw else {
         return Err(project_function_exception(
+            ProjectFunctionExceptionKind::TypecheckFailure,
             "Project files must define exactly one top-level variable called \"project\""
                 .to_string(),
         ));
@@ -550,11 +595,14 @@ fn compute(
     if project_raw.get_type() == "struct" {
         return parse_proto_project_schema(project_raw, key.get_project_file()).map(Some);
     }
-    Err(project_function_exception(format!(
-        "{} variable: expected a map of string to objects, got {}",
-        PROJECT_GLOBAL,
-        java_class_of(project_raw)
-    )))
+    Err(project_function_exception(
+        ProjectFunctionExceptionKind::TypecheckFailure,
+        format!(
+            "{} variable: expected a map of string to objects, got {}",
+            PROJECT_GLOBAL,
+            java_class_of(project_raw)
+        ),
+    ))
 }
 
 // Java: com/google/devtools/build/lib/skyframe/ProjectFunction.java:107 ProjectFunction.parseProtoProjectSchema
@@ -658,16 +706,24 @@ fn parse_proto_project_schema(
             is_default,
         ) {
             Ok(b) => b,
-            Err(e) => return Err(project_function_exception(e.get_message().to_string())),
+            Err(e) => {
+                return Err(project_function_exception(
+                    ProjectFunctionExceptionKind::LabelSyntax,
+                    e.get_message().to_string(),
+                ));
+            }
         };
         if buildable_units_builder
             .insert(buildable_unit_name.clone(), buildable_unit)
             .is_some()
         {
-            return Err(project_function_exception(format!(
-                "buildable_unit name='{}' is repeated. Buildable units must have unique names.",
-                buildable_unit_name
-            )));
+            return Err(project_function_exception(
+                ProjectFunctionExceptionKind::BadProjectFile,
+                format!(
+                    "buildable_unit name='{}' is repeated. Buildable units must have unique names.",
+                    buildable_unit_name
+                ),
+            ));
         }
     }
     let always_allowed_configs =
@@ -704,11 +760,14 @@ fn parse_legacy_project_schema(
         let d = DictRef::from_value(dict).expect("a dict");
         for k in d.keys() {
             if k.unpack_str().is_none() {
-                return Err(project_function_exception(format!(
-                    "{} variable: expected string key, got element of {}",
-                    PROJECT_GLOBAL,
-                    java_class_of(k)
-                )));
+                return Err(project_function_exception(
+                    ProjectFunctionExceptionKind::TypecheckFailure,
+                    format!(
+                        "{} variable: expected string key, got element of {}",
+                        PROJECT_GLOBAL,
+                        java_class_of(k)
+                    ),
+                ));
             }
         }
     }
@@ -741,7 +800,12 @@ fn parse_legacy_project_schema(
                 is_default,
             ) {
                 Ok(b) => b,
-                Err(e) => return Err(project_function_exception(e.get_message().to_string())),
+                Err(e) => {
+                    return Err(project_function_exception(
+                        ProjectFunctionExceptionKind::LabelSyntax,
+                        e.get_message().to_string(),
+                    ));
+                }
             };
             buildable_units_builder.insert(config, buildable_unit);
         }
@@ -749,6 +813,7 @@ fn parse_legacy_project_schema(
 
     if default_config.is_some() && !found_default_config {
         return Err(project_function_exception(
+            ProjectFunctionExceptionKind::BadProjectFile,
             "default_config must be a string matching a configs variable definition".to_string(),
         ));
     }
@@ -799,10 +864,13 @@ fn parse_configs(
         }
     }
     if !expected_configs_type {
-        return Err(project_function_exception(format!(
-            "{} variable must be a map of strings to lists of strings",
-            variable_name
-        )));
+        return Err(project_function_exception(
+            ProjectFunctionExceptionKind::TypecheckFailure,
+            format!(
+                "{} variable must be a map of strings to lists of strings",
+                variable_name
+            ),
+        ));
     }
     Ok(configs)
 }
@@ -852,24 +920,27 @@ fn parse_project_directories(
             let mut builder: IndexMap<String, Vec<String>> = IndexMap::new();
             for (k, values) in dict.iter() {
                 let Some(active_directories_key) = k.unpack_str() else {
-                    return Err(project_function_exception(format!(
-                        "expected string, got element of {}",
-                        java_class_of(k)
-                    )));
+                    return Err(project_function_exception(
+                        ProjectFunctionExceptionKind::TypecheckFailure,
+                        format!("expected string, got element of {}", java_class_of(k)),
+                    ));
                 };
                 let Some(active_directories_values) = as_collection(values) else {
-                    return Err(project_function_exception(format!(
-                        "expected list, got element of {}",
-                        java_class_of(values)
-                    )));
+                    return Err(project_function_exception(
+                        ProjectFunctionExceptionKind::TypecheckFailure,
+                        format!("expected list, got element of {}", java_class_of(values)),
+                    ));
                 };
                 let mut strings = Vec::new();
                 for active_directory in active_directories_values {
                     let Some(s) = active_directory.unpack_str() else {
-                        return Err(project_function_exception(format!(
-                            "expected a list of strings, got element of {}",
-                            java_class_of(active_directory)
-                        )));
+                        return Err(project_function_exception(
+                            ProjectFunctionExceptionKind::TypecheckFailure,
+                            format!(
+                                "expected a list of strings, got element of {}",
+                                java_class_of(active_directory)
+                            ),
+                        ));
                     };
                     strings.push(s.to_string());
                 }
@@ -899,14 +970,18 @@ fn parse_project_directories(
             IndexMap::from([("default".to_string(), builder)])
         }
         Some(raw) => {
-            return Err(project_function_exception(format!(
-                "expected a map of string to list of strings, got {}",
-                java_class_of(raw)
-            )));
+            return Err(project_function_exception(
+                ProjectFunctionExceptionKind::TypecheckFailure,
+                format!(
+                    "expected a map of string to list of strings, got {}",
+                    java_class_of(raw)
+                ),
+            ));
         }
     };
     if !active_directories.is_empty() && !active_directories.contains_key("default") {
         return Err(project_function_exception(
+            ProjectFunctionExceptionKind::ActiveDirectories,
             "non-empty active_directories must contain the 'default' key".to_string(),
         ));
     }
@@ -928,8 +1003,12 @@ fn parse_enforcement_policy(
         None => raw.to_str(),
     };
     // toLowerCase(Locale.ROOT)
-    EnforcementPolicy::from_string(&text.to_lowercase())
-        .map_err(|e| project_function_exception(format!("{} in {}", e, project_file)))
+    EnforcementPolicy::from_string(&text.to_lowercase()).map_err(|e| {
+        project_function_exception(
+            ProjectFunctionExceptionKind::TypecheckFailure,
+            format!("{} in {}", e, project_file),
+        )
+    })
 }
 
 // Java: com/google/devtools/build/lib/skyframe/ProjectFunction.java:400 ProjectFunction.maybeResolveAlias
@@ -945,29 +1024,42 @@ fn maybe_resolve_alias(
         return Ok(original_project_file.clone());
     };
     let Some(actual_str) = actual.unpack_str() else {
-        return Err(project_function_exception(format!(
-            "project[\"actual\"]: expected string, got {}",
-            actual.to_str()
-        )));
+        return Err(project_function_exception(
+            ProjectFunctionExceptionKind::TypecheckFailure,
+            format!(
+                "project[\"actual\"]: expected string, got {}",
+                actual.to_str()
+            ),
+        ));
     };
     if d.len() > 1 {
-        return Err(project_function_exception(format!(
-            "project[\"actual\"] is present, but other keys are present as well: [{}]",
-            d.keys().map(|k| k.to_str()).collect::<Vec<_>>().join(", ")
-        )));
+        return Err(project_function_exception(
+            ProjectFunctionExceptionKind::TypecheckFailure,
+            format!(
+                "project[\"actual\"] is present, but other keys are present as well: [{}]",
+                d.keys().map(|k| k.to_str()).collect::<Vec<_>>().join(", ")
+            ),
+        ));
     }
     let globals: Vec<String> = module
         .names_any_visibility()
         .map(|n| n.as_str().to_string())
         .collect();
     if globals.len() > 1 {
-        return Err(project_function_exception(format!(
-            "project global variable is present, but other globals are present as well: [{}]",
-            globals.join(", ")
-        )));
+        return Err(project_function_exception(
+            ProjectFunctionExceptionKind::TypecheckFailure,
+            format!(
+                "project global variable is present, but other globals are present as well: [{}]",
+                globals.join(", ")
+            ),
+        ));
     }
-    Label::parse_canonical(actual_str)
-        .map_err(|e| project_function_exception(e.get_message().to_string()))
+    Label::parse_canonical(actual_str).map_err(|e| {
+        project_function_exception(
+            ProjectFunctionExceptionKind::LabelSyntax,
+            e.get_message().to_string(),
+        )
+    })
 }
 
 /// Registers `PROJECT_FILES_LOOKUP` and `PROJECT`.
@@ -976,6 +1068,43 @@ pub fn register(builder: EvaluatorBuilder) -> EvaluatorBuilder {
     builder
         .typed_function::<ProjectFilesLookupKey, _>(project_files_lookup_function)
         .typed_function::<ProjectKey, _>(compute)
+}
+
+#[cfg(test)]
+mod project_function_exception_test {
+    use super::{ProjectFunctionException, ProjectFunctionExceptionKind};
+
+    /// The class of each cause, as Java declares it (ProjectFunction.java:467, :473, :479, and
+    /// cmdline/LabelSyntaxException.java), and the message as Display (`getMessage()`).
+    #[test]
+    fn blaze_only_cause_class_names() {
+        let cases = [
+            (
+                ProjectFunctionExceptionKind::TypecheckFailure,
+                "com.google.devtools.build.lib.skyframe.ProjectFunction$TypecheckFailureException",
+            ),
+            (
+                ProjectFunctionExceptionKind::ActiveDirectories,
+                "com.google.devtools.build.lib.skyframe.ProjectFunction$ActiveDirectoriesException",
+            ),
+            (
+                ProjectFunctionExceptionKind::BadProjectFile,
+                "com.google.devtools.build.lib.skyframe.ProjectFunction$BadProjectFileException",
+            ),
+            (
+                ProjectFunctionExceptionKind::LabelSyntax,
+                "com.google.devtools.build.lib.cmdline.LabelSyntaxException",
+            ),
+        ];
+        for (kind, class) in cases {
+            let e = ProjectFunctionException {
+                kind,
+                message: "m".to_owned(),
+            };
+            assert_eq!(e.java_class_name(), class);
+            assert_eq!(e.to_string(), "m");
+        }
+    }
 }
 
 #[cfg(test)]

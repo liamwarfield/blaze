@@ -109,7 +109,8 @@ pub(crate) fn create_skyframe_executor(
 /// ([`SkyframeExecutorCreationError::DiffStatFailed`]); the other creation errors are those of
 /// Java's `beforeCommand`, which the dispatcher reports as they are. For query and mod,
 /// `beforeCommand` refuses a focused graph first (CommandEnvironment.java:972), so Skyfocus's
-/// refusal reaches the prefix through canonicalize-flags only.
+/// refusal reaches the prefix through canonicalize-flags only. `info` maps the same errors with
+/// [`creation_error_detailed_exit_code`] in its configuration supplier.
 // Java: com/google/devtools/build/lib/runtime/commands/QueryEnvironmentBasedCommand.java:123 QueryEnvironmentBasedCommand.execInternal
 // Java: com/google/devtools/build/lib/runtime/commands/CanonicalizeCommand.java:181 CanonicalizeCommand.exec
 // Java: com/google/devtools/build/lib/bazel/commands/ModCommand.java:330 ModCommand.execInternal
@@ -417,69 +418,83 @@ fn create_skyframe_executor_internal(
             _ => e.to_string(),
         };
         env.get_reporter().handle(&Event::error(reported));
-        let failure_detail = match &e {
-            SkyframeExecutorCreationError::Bzlmod { message, code } => FailureDetail {
-                message: message.clone(),
-                category: Some(Category::ExternalRepository(
-                    failure_details::ExternalRepository {
-                        code: failure_details::external_repository::Code::from_str_name(code)
-                            .unwrap_or(
-                                failure_details::external_repository::Code::ExternalRepositoryUnknown,
-                            ) as i32,
-                    },
-                )),
-            },
-            // BuildTool.processRequest's `catch (InterruptedException e)`: "build interrupted",
-            // InterruptedFailureDetails.detailedExitCode(message) (the error event is the
-            // reporter's line above).
-            // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:943 BuildTool.processRequest
-            SkyframeExecutorCreationError::Interrupted => FailureDetail {
-                message: "build interrupted".to_string(),
-                category: Some(Category::Interrupted(failure_details::Interrupted {
-                    code: failure_details::interrupted::Code::Interrupted as i32,
-                })),
-            },
-            SkyframeExecutorCreationError::InvalidConfiguration(e) => {
-                let detailed =
-                    blaze_sky_top::build_tool::invalid_configuration_detailed_exit_code(e);
-                return BlazeCommandResult::detailed_exit_code(to_runtime_detailed_exit_code(
-                    detailed,
-                ));
-            }
-            // Java: ExecutionTool's AbruptExitExceptions (action cache, strategies).
-            SkyframeExecutorCreationError::Execution(message) => {
-                execution_tool_failure_detail(message)
-            }
-            // The AbruptExitException of FileSystemValueCheckerInferringAncestors.java:216-233.
-            SkyframeExecutorCreationError::DiffStatFailed(detailed) => detailed
-                .get_failure_detail()
-                .cloned()
-                .expect("the DetailedExitCode of an AbruptExitException has a FailureDetail"),
-            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4217 SkyframeExecutor.handleSkyfocusVerificationSet
-            SkyframeExecutorCreationError::Skyfocus(message) => FailureDetail {
-                message: message.clone(),
-                category: Some(Category::Skyfocus(failure_details::Skyfocus {
-                    code: failure_details::skyfocus::Code::NonActiveDirectoriesChange as i32,
-                })),
-            },
-            // Java: BazelRepositoryModule.beforeCommand / BzlmodConfig errors (caches, overrides).
-            SkyframeExecutorCreationError::ExternalRepos(message) => {
-                return BlazeCommandResult::detailed_exit_code(DetailedExitCode::of_exit_code(
-                    ExitCode::LOCAL_ENVIRONMENTAL_ERROR,
-                    FailureDetail {
-                        message: message.clone(),
-                        category: Some(Category::ExternalRepository(
-                            failure_details::ExternalRepository {
-                                code: failure_details::external_repository::Code::ExternalRepositoryUnknown
-                                    as i32,
-                            },
-                        )),
-                    },
-                ));
-            }
-        };
-        BlazeCommandResult::detailed_exit_code(DetailedExitCode::of(failure_detail))
+        BlazeCommandResult::detailed_exit_code(creation_error_detailed_exit_code(&e))
     })
+}
+
+/// The detailed exit code of a [`SkyframeExecutorCreationError`]: for the failures of Java's
+/// `beforeCommand` that Blaze meets when it creates the executor, the code the dispatcher
+/// returns; for the exceptions of the sync, the commands' own. Used by
+/// [`create_skyframe_executor_internal`] and by `info`'s configuration supplier.
+pub(crate) fn creation_error_detailed_exit_code(
+    e: &SkyframeExecutorCreationError,
+) -> DetailedExitCode {
+    let failure_detail = match e {
+        SkyframeExecutorCreationError::Bzlmod { message, code } => FailureDetail {
+            message: message.clone(),
+            category: Some(Category::ExternalRepository(
+                failure_details::ExternalRepository {
+                    code: failure_details::external_repository::Code::from_str_name(code).unwrap_or(
+                        failure_details::external_repository::Code::ExternalRepositoryUnknown,
+                    ) as i32,
+                },
+            )),
+        },
+        // BuildTool.processRequest's `catch (InterruptedException e)`: "build interrupted",
+        // InterruptedFailureDetails.detailedExitCode(message) (the error event is the
+        // reporter's line above).
+        // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:943 BuildTool.processRequest
+        SkyframeExecutorCreationError::Interrupted => FailureDetail {
+            message: "build interrupted".to_string(),
+            category: Some(Category::Interrupted(failure_details::Interrupted {
+                code: failure_details::interrupted::Code::Interrupted as i32,
+            })),
+        },
+        // The dispatcher's catch of syncPackageLoading's InterruptedException
+        // (BlazeCommandDispatcher.java:651-656): its message,
+        // InterruptedFailureDetails.detailedExitCode(message). The error event is
+        // create_skyframe_executor_internal's, the variant's Display (the same text).
+        SkyframeExecutorCreationError::SyncInterrupted => FailureDetail {
+            message: "command interrupted while syncing package loading".to_string(),
+            category: Some(Category::Interrupted(failure_details::Interrupted {
+                code: failure_details::interrupted::Code::Interrupted as i32,
+            })),
+        },
+        SkyframeExecutorCreationError::InvalidConfiguration(e) => {
+            let detailed = blaze_sky_top::build_tool::invalid_configuration_detailed_exit_code(e);
+            return to_runtime_detailed_exit_code(detailed);
+        }
+        // Java: ExecutionTool's AbruptExitExceptions (action cache, strategies).
+        SkyframeExecutorCreationError::Execution(message) => execution_tool_failure_detail(message),
+        // The AbruptExitException of FileSystemValueCheckerInferringAncestors.java:216-233.
+        SkyframeExecutorCreationError::DiffStatFailed(detailed) => detailed
+            .get_failure_detail()
+            .cloned()
+            .expect("the DetailedExitCode of an AbruptExitException has a FailureDetail"),
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4217 SkyframeExecutor.handleSkyfocusVerificationSet
+        SkyframeExecutorCreationError::Skyfocus(message) => FailureDetail {
+            message: message.clone(),
+            category: Some(Category::Skyfocus(failure_details::Skyfocus {
+                code: failure_details::skyfocus::Code::NonActiveDirectoriesChange as i32,
+            })),
+        },
+        // Java: BazelRepositoryModule.beforeCommand / BzlmodConfig errors (caches, overrides).
+        SkyframeExecutorCreationError::ExternalRepos(message) => {
+            return DetailedExitCode::of_exit_code(
+                ExitCode::LOCAL_ENVIRONMENTAL_ERROR,
+                FailureDetail {
+                    message: message.clone(),
+                    category: Some(Category::ExternalRepository(
+                        failure_details::ExternalRepository {
+                            code: failure_details::external_repository::Code::ExternalRepositoryUnknown
+                                as i32,
+                        },
+                    )),
+                },
+            );
+        }
+    };
+    DetailedExitCode::of(failure_detail)
 }
 
 /// A query-engine `DetailedExitCode` as the runtime's.
@@ -641,5 +656,75 @@ pub(crate) fn execution_tool_failure_detail(message: &str) -> FailureDetail {
         category: Some(Category::Execution(failure_details::Execution {
             code: code as i32,
         })),
+    }
+}
+
+#[cfg(test)]
+mod creation_error_tests {
+    use super::*;
+
+    fn category(e: SkyframeExecutorCreationError) -> (i32, Option<Category>) {
+        let detailed = creation_error_detailed_exit_code(&e);
+        (
+            detailed.get_exit_code().get_numeric_exit_code(),
+            detailed
+                .get_failure_detail()
+                .expect("a failure detail")
+                .category
+                .clone(),
+        )
+    }
+
+    /// A repository setup failure with a code keeps it (ExternalRepository, as the dispatcher
+    /// returns BazelRepositoryModule.beforeCommand's AbruptExitException).
+    #[test]
+    fn blaze_only_bzlmod_creation_error_keeps_its_external_repository_code() {
+        let (_, c) = category(SkyframeExecutorCreationError::Bzlmod {
+            message: "m".to_string(),
+            code: "BAD_DOWNLOADER_CONFIG",
+        });
+        assert_eq!(
+            c,
+            Some(Category::ExternalRepository(
+                failure_details::ExternalRepository {
+                    code: failure_details::external_repository::Code::BadDownloaderConfig as i32,
+                }
+            ))
+        );
+    }
+
+    /// A repository setup failure without a code exits with LOCAL_ENVIRONMENTAL_ERROR (36).
+    #[test]
+    fn blaze_only_external_repos_creation_error_is_a_local_environmental_error() {
+        let (exit, c) = category(SkyframeExecutorCreationError::ExternalRepos(
+            "m".to_string(),
+        ));
+        assert_eq!(exit, 36);
+        assert!(matches!(c, Some(Category::ExternalRepository(_))), "{c:?}");
+    }
+
+    /// An interrupted creation is BuildTool's "build interrupted" (BuildTool.java:943).
+    #[test]
+    fn blaze_only_interrupted_creation_error_is_interrupted() {
+        let detailed =
+            creation_error_detailed_exit_code(&SkyframeExecutorCreationError::Interrupted);
+        let failure_detail = detailed.get_failure_detail().expect("a failure detail");
+        assert_eq!(failure_detail.message, "build interrupted");
+        assert!(
+            matches!(failure_detail.category, Some(Category::Interrupted(_))),
+            "{failure_detail:?}"
+        );
+    }
+
+    /// Skyfocus's refusal keeps NON_ACTIVE_DIRECTORIES_CHANGE (SkyframeExecutor.java:4217).
+    #[test]
+    fn blaze_only_skyfocus_creation_error_keeps_its_code() {
+        let (_, c) = category(SkyframeExecutorCreationError::Skyfocus("m".to_string()));
+        assert_eq!(
+            c,
+            Some(Category::Skyfocus(failure_details::Skyfocus {
+                code: failure_details::skyfocus::Code::NonActiveDirectoriesChange as i32,
+            }))
+        );
     }
 }

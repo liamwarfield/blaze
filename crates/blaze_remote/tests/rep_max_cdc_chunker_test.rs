@@ -6,8 +6,9 @@ mod java_random;
 use blaze_remote::chunking::{ContentDefinedChunker, RepMaxCdcChunker, RepMaxCdcChunkingConfig};
 use blaze_remote::reapi::Digest;
 use blaze_remote::util::DigestUtil;
+use blaze_util::java_random::Random;
 use blaze_vfs::DigestHashFunction;
-use java_random::{JavaRandom, random_bytes};
+use java_random::random_bytes;
 use sha2::Digest as _;
 
 /// `DIGEST_UTIL`.
@@ -154,7 +155,7 @@ fn chunk_to_digests_with_default_config() {
 
 #[test]
 fn chunk_to_digests_random_data_produces_valid_chunks() {
-    let mut random = JavaRandom::new(42);
+    let random = Random::new(42);
     let params = [
         (64, 0),
         (64, 256),
@@ -207,11 +208,11 @@ fn chunk_to_digests_low_entropy_data_produces_valid_chunks() {
 fn chunk_to_digests_random_parameters_produces_valid_chunks() {
     // Random small parameters maximize the rate of forced cuts and cutting point recomputation,
     // covering the rare paths of the implementation.
-    let mut random = JavaRandom::new(987654321);
+    let random = Random::new(987654321);
     for _ in 0..200 {
-        let min_size = 64 + random.next_int(256);
-        let horizon_size = random.next_int(4 * 1024);
-        let mut data = vec![0u8; random.next_int(32 * 1024) as usize];
+        let min_size = 64 + random.next_int_bound(256);
+        let horizon_size = random.next_int_bound(4 * 1024);
+        let mut data = vec![0u8; random.next_int_bound(32 * 1024) as usize];
         random.next_bytes(&mut data);
         assert_valid_chunks(min_size, horizon_size, &data);
     }

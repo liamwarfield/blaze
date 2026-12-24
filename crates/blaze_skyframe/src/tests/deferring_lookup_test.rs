@@ -1845,3 +1845,201 @@ fn take_back_tells_a_new_claim_of_a_rewound_deferred_dep_from_the_one_that_signa
         });
     }
 }
+
+/// The post-fetch step of a function whose CPU-bound permit is acquired again after a blocking
+/// request, as ConfiguredTargetFunction's (configured_target_function.rs, `install_fetch_informees`):
+/// an interruptible acquisition, which reads and clears the thread's interrupt status.
+fn informees_reading_the_interrupt(env: &mut Environment<'_>) {
+    env.set_fetch_informees(
+        Box::new(|| Ok(())),
+        Box::new(|| {
+            if blaze_shell::thread_interrupt::interrupted() {
+                Err(Interrupted)
+            } else {
+                Ok(())
+            }
+        }),
+    );
+}
+
+/// Without keep_going, `r` defers `e` and `p` in one batch and blocks in `complete_deferred`;
+/// `p` blocks on `e`; `e` (a root of its own, running before `r` asks, so that no thread takes it
+/// over inline) fails once both wait. Java: `r`'s run returned null after the batch
+/// (registered with both), so the stop finds it not running, it counts as a parent, and being
+/// registered with `e` first it is the parent error bubbling goes to (ParallelEvaluator.java:342;
+/// AbstractParallelEvaluator.java:537-542; ConfiguredAspectProducer.java:74-83 makes such a
+/// batch). Before the fix the stop interrupted `r`'s thread in its wait, `r`'s post-fetch step
+/// saw the interrupt, `r` ended abandoned and was skipped, and bubbling went to `p` (which ran
+/// again). Not oracle-checked.
+#[test]
+fn blaze_only_a_parent_blocked_in_its_deferred_request_at_the_stop_is_the_first_bubbling_parent() {
+    within(60, || {
+        let builders = Arc::new(Builders::default());
+        let slot: EvSlot = Arc::default();
+        let e_runs = Arc::new(AtomicBool::new(false));
+        builders.set("e", {
+            let slot = slot.clone();
+            let e_runs = e_runs.clone();
+            move |_| {
+                e_runs.store(true, Ordering::SeqCst);
+                await_condition("r and p wait", || {
+                    let ev = ev_of(&slot);
+                    ev.blocked_in_dep_wait_for_testing(&d("r"))
+                        && ev.blocked_in_dep_wait_for_testing(&d("p"))
+                });
+                fail("bad")
+            }
+        });
+        builders.set("p", |env| {
+            let _ = env.get_value(D("e"))?;
+            if env.values_missing() {
+                return Ok(None);
+            }
+            val("P")
+        });
+        let bubbled = Arc::new(AtomicBool::new(false));
+        builders.set("r", {
+            let bubbled = bubbled.clone();
+            let e_runs = e_runs.clone();
+            move |env| {
+                if env.in_error_bubbling() {
+                    bubbled.store(true, Ordering::SeqCst);
+                    return Ok(None);
+                }
+                await_condition("e runs", || e_runs.load(Ordering::SeqCst));
+                informees_reading_the_interrupt(env);
+                env.lookup_deferring(&[d("e"), d("p")])?;
+                env.complete_deferred()?;
+                if env.values_missing() {
+                    return Ok(None);
+                }
+                val("R")
+            }
+        });
+        let ev = Arc::new(evaluator(builders.clone()));
+        slot.set(Arc::downgrade(&ev)).ok();
+        let r = ev.evaluate(&[d("e"), d("r")], &context(false, 4)).unwrap();
+        assert!(r.has_error());
+        assert_eq!(
+            exception_message(r.get_error(&d("r")).expect("r's error")),
+            "bad"
+        );
+        assert!(bubbled.load(Ordering::SeqCst), "bubbling re-ran r");
+        assert_eq!(builders.runs("r"), 2, "r: its run and its bubbling run");
+        assert_eq!(builders.runs("p"), 1, "bubbling did not go through p");
+    });
+}
+
+/// F-4 (1) of review engine-itemB: the case of
+/// `blaze_only_a_parent_blocked_in_its_deferred_request_at_the_stop_is_the_first_bubbling_parent`
+/// with a blocking request in `r` (`get_values_and_exceptions` of `e` and `p`, which waits;
+/// environment.rs gives the CPU permit back for the wait and acquires it again after, as the
+/// deferred request does). Java: `r`'s run returned null after the request, so the stop finds it
+/// not running and it is the first parent error bubbling goes to (ParallelEvaluator.java:342;
+/// AbstractParallelEvaluator.java:537-542). Not oracle-checked.
+#[test]
+#[ignore = "the blocking batch registers the requester with a dep only when that dep's slot runs, where Java registers it with each dep in request order and enqueues a new dep right after its own registration, AbstractParallelEvaluator.java:762-771 and :172"]
+fn blaze_only_a_parent_blocked_in_its_blocking_request_at_the_stop_is_the_first_bubbling_parent() {
+    within(60, || {
+        let builders = Arc::new(Builders::default());
+        let slot: EvSlot = Arc::default();
+        let e_runs = Arc::new(AtomicBool::new(false));
+        builders.set("e", {
+            let slot = slot.clone();
+            let e_runs = e_runs.clone();
+            move |_| {
+                e_runs.store(true, Ordering::SeqCst);
+                await_condition("r and p wait", || {
+                    let ev = ev_of(&slot);
+                    ev.blocked_in_dep_wait_for_testing(&d("r"))
+                        && ev.blocked_in_dep_wait_for_testing(&d("p"))
+                });
+                fail("bad")
+            }
+        });
+        builders.set("p", |env| {
+            let _ = env.get_value(D("e"))?;
+            if env.values_missing() {
+                return Ok(None);
+            }
+            val("P")
+        });
+        let bubbled = Arc::new(AtomicBool::new(false));
+        builders.set("r", {
+            let bubbled = bubbled.clone();
+            let e_runs = e_runs.clone();
+            move |env| {
+                if env.in_error_bubbling() {
+                    bubbled.store(true, Ordering::SeqCst);
+                    return Ok(None);
+                }
+                await_condition("e runs", || e_runs.load(Ordering::SeqCst));
+                informees_reading_the_interrupt(env);
+                env.get_values_and_exceptions(&[d("e"), d("p")])?;
+                if env.values_missing() {
+                    return Ok(None);
+                }
+                val("R")
+            }
+        });
+        let ev = Arc::new(evaluator(builders.clone()));
+        slot.set(Arc::downgrade(&ev)).ok();
+        let r = ev.evaluate(&[d("e"), d("r")], &context(false, 4)).unwrap();
+        assert!(r.has_error());
+        assert_eq!(
+            exception_message(r.get_error(&d("r")).expect("r's error")),
+            "bad"
+        );
+        assert!(bubbled.load(Ordering::SeqCst), "bubbling re-ran r");
+        assert_eq!(builders.runs("r"), 2, "r: its run and its bubbling run");
+        assert_eq!(builders.runs("p"), 1, "bubbling did not go through p");
+    });
+}
+
+/// An external interrupt while a function waits in its deferred request still reaches its
+/// thread: the post-fetch step sees it, `complete_deferred` ends with `Interrupted`, and the
+/// evaluation ends interrupted (the stop of a failed evaluation leaves such a thread alone, an
+/// interrupt does not, `Evaluator::interrupt`). Not oracle-checked.
+#[test]
+fn blaze_only_an_external_interrupt_during_a_deferred_wait_still_ends_the_run_interrupted() {
+    within(60, || {
+        let builders = Arc::new(Builders::default());
+        let slot: EvSlot = Arc::default();
+        let e_runs = Arc::new(AtomicBool::new(false));
+        builders.set("e", {
+            let slot = slot.clone();
+            let e_runs = e_runs.clone();
+            move |_| {
+                e_runs.store(true, Ordering::SeqCst);
+                await_condition("r waits", || {
+                    ev_of(&slot).blocked_in_dep_wait_for_testing(&d("r"))
+                });
+                ev_of(&slot).interrupt();
+                val("E")
+            }
+        });
+        let completed = Arc::new(Mutex::new(None));
+        builders.set("r", {
+            let completed = completed.clone();
+            let e_runs = e_runs.clone();
+            move |env| {
+                await_condition("e runs", || e_runs.load(Ordering::SeqCst));
+                informees_reading_the_interrupt(env);
+                env.lookup_deferring(&[d("e")])?;
+                let result = env.complete_deferred();
+                *completed.lock() = Some(result.is_err());
+                result?;
+                val("R")
+            }
+        });
+        let ev = Arc::new(evaluator(builders.clone()));
+        slot.set(Arc::downgrade(&ev)).ok();
+        assert!(ev.evaluate(&[d("e"), d("r")], &context(false, 4)).is_err());
+        assert_eq!(
+            *completed.lock(),
+            Some(true),
+            "complete_deferred ended Interrupted"
+        );
+        ev.clear_interrupt();
+    });
+}

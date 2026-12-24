@@ -251,11 +251,34 @@ impl Key for NonFinalizerPackagePiecesKey {
     const FUNCTION: SkyFunctionName = sky_functions::NON_FINALIZER_PACKAGE_PIECES;
     // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:66 SkyFunctions.NON_FINALIZER_PACKAGE_PIECES (createHermetic)
     const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
-    // Default `values_equal` (never equal). PORT: Java's record compares its components; the
-    // pieces, targets and exception by identity (equal only when every piece node stayed the same),
-    // the macro instances by `MacroInstance.equals` (not ported, see `MacroInstanceKey`). Never
-    // equal prunes less than Java, never more.
+    /// Java: a record, so its equals compares the components: the pieces as a map (its entries,
+    /// not their order) with each piece by identity (PackagePiece has no equals), the error keys
+    /// as a list, the name-conflict exception by identity (each computation makes a new one, so
+    /// a recomputed value holding one never equals the last), the targets as a map with
+    /// `Target`'s equality, the macro instances by `MacroInstance.equals`, the semantics and
+    /// the main repository mapping by theirs. A value compared with itself is equal, as a record
+    /// is to itself: the one case where Java's two exception references are the same object,
+    /// and the only identity the exception has here, where it is held by value.
     // Java: com/google/devtools/build/lib/skyframe/NonFinalizerPackagePiecesValue.java:45 NonFinalizerPackagePiecesValue
+    fn values_equal(
+        old: &NonFinalizerPackagePiecesValue,
+        new: &NonFinalizerPackagePiecesValue,
+    ) -> bool {
+        std::ptr::eq(old, new)
+            || old.package_pieces.len() == new.package_pieces.len()
+                && old.package_pieces.iter().all(|(id, piece)| {
+                    new.package_pieces
+                        .get(id)
+                        .is_some_and(|other| Arc::ptr_eq(piece, other))
+                })
+                && old.error_keys == new.error_keys
+                && old.name_conflict_between_package_pieces_exception.is_none()
+                && new.name_conflict_between_package_pieces_exception.is_none()
+                && old.targets == new.targets
+                && old.macro_instances == new.macro_instances
+                && *old.starlark_semantics == *new.starlark_semantics
+                && old.main_repository_mapping == new.main_repository_mapping
+    }
 }
 
 /// Java `NonFinalizerPackagePiecesValue`: the BUILD file piece and the pieces of all

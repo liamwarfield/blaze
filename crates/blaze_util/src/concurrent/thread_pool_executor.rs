@@ -24,7 +24,10 @@
 //!   keeps (`processWorkerExit`, :943).
 //! - `shutdown`: queued tasks still run, no new task is accepted, idle threads are interrupted
 //!   so that they stop waiting for a task; once the queue is empty every thread ends and the
-//!   pool is terminated.
+//!   pool is terminated. Each step toward termination (`tryTerminate`, :684-711) that finds
+//!   threads still counting interrupts one idle thread (`interruptIdleWorkers` with `ONLY_ONE`,
+//!   :746-766), so a thread left waiting for a task after the last one was taken is woken when
+//!   another thread ends, and the wake passes on as each thread leaves.
 //! - `shutdownNow` (:1368): no new task is accepted, every started thread is interrupted, the
 //!   queued tasks are taken out and returned in queue order, a thread takes no task after it,
 //!   and a task a thread starts after it starts with its interrupt set; once every thread has
@@ -36,23 +39,28 @@
 //!   messages.
 //! - `submit` (`AbstractExecutorService`, :122, :146): the task runs as a [`FutureTask`] given
 //!   to `execute`; a rejection reaches the caller.
+//! - `invokeAll` (`AbstractExecutorService`, :263): each task becomes a [`FutureTask`] that is
+//!   listed before it goes to `execute`, then each listed future not yet done is waited for in
+//!   list order; a rejection or an interrupt of the wait cancels every listed future, with an
+//!   interrupt of its runner, and leaves.
+//! - `Executors.newFixedThreadPool` (Executors.java:88, :151): a pool of a fixed size over an
+//!   unbounded linked queue, with no keep-alive time.
 //! - `allowCoreThreadTimeOut`, `awaitTermination`, `isShutdown`, `isTerminated`,
 //!   `getActiveCount`, `getPoolSize`, `getCorePoolSize`, `getMaximumPoolSize`.
 //!
-//! Left out, with a Bazel caller at the pin (rows of ~/.cache/blaze/work/i3/REMAINING.md):
-//! `getTaskCount`, on a pool of this class at AsynchronousTreeDeleter.java:124 (row 33);
-//! `invokeAll`, at FileSystemValueCheckerInferringAncestors.java:206 on the pool of
-//! `Executors.newFixedThreadPool` (:191) (row 34); the timed `invokeAny`, at
-//! StarlarkWasmModule.java:131 on `Executors.newSingleThreadExecutor` (:130) (row 35).
+//! Left out, with a Bazel caller at the pin: `getTaskCount`, on a pool of this class at
+//! AsynchronousTreeDeleter.java:124; the timed `invokeAny`, at StarlarkWasmModule.java:131 on
+//! `Executors.newSingleThreadExecutor` (:130).
 //!
 //! Left out, with no caller in Bazel at the pin, by a bare-name grep of com/google/devtools/build:
-//! the keep-alive time's setter and getter, `prestartCoreThread`, `prestartAllCoreThreads`,
-//! `purge`, `getLargestPoolSize`, and the setters and getters of the handler and the factory
-//! (no hit); `submit(Runnable, result)` and `remove` (no two-argument `submit` and no `remove` on
-//! an executor); the `beforeExecute` / `afterExecute` / `terminated` hooks (no class extends
-//! ThreadPoolExecutor; the `beforeExecute` and `afterExecute` hits are methods of actions); the
-//! JDK's other rejection policies (no hit for `DiscardPolicy` or `DiscardOldestPolicy`;
-//! `CallerRunsPolicy` only in a comment, ExecutorUtil.java:106, whose pool passes a lambda).
+//! the keep-alive time's setter and getter, `getQueue`, `prestartCoreThread`,
+//! `prestartAllCoreThreads`, `purge`, `getLargestPoolSize`, and the setters and getters of the
+//! handler and the factory (no hit); `submit(Runnable, result)` and `remove` (no two-argument
+//! `submit` and no `remove` on an executor); the `beforeExecute` / `afterExecute` / `terminated`
+//! hooks (no class extends ThreadPoolExecutor; the `beforeExecute` and `afterExecute` hits are
+//! methods of actions); the JDK's other rejection policies (no hit for `DiscardPolicy` or
+//! `DiscardOldestPolicy`; `CallerRunsPolicy` only in a comment, ExecutorUtil.java:106, whose pool
+//! passes a lambda).
 
 use std::any::Any;
 use std::sync::Arc;
@@ -65,7 +73,7 @@ use parking_lot::Mutex;
 use super::blocking_queue::BlockingQueue;
 use super::executor::{Executor, ExecutorService, RejectedExecutionException, Runnable};
 use super::fork_join_pool::Callable;
-use super::future_task::FutureTask;
+use super::future_task::{FutureGetError, FutureTask};
 use super::interruptible_wait::Monitor;
 use crate::thread_interrupt::{self, InterruptedException, ThreadInterrupt};
 
@@ -119,11 +127,12 @@ impl ThreadFactory for DefaultThreadFactory {
 }
 
 /// Guava's `new ThreadFactoryBuilder().setNameFormat(format).build()`: the `n`-th thread (from
-/// 0) is named `String.format(format, n)`.
+/// 0) is named `String.format(format, n)`, so a format with no conversion names every thread
+/// the same (record ~/.cache/blaze/work/i3/java-concurrent-record/names-2026-12-24/
+/// record-names.txt, sha256 8c07264b…, lines 36-37).
 ///
-/// PORT: only the formats Bazel's executor classes pass are supported: one `%d`
-/// (`AbstractQueueVisitor.createExecutorService`'s `poolName + " %d"`, LabelVisitor's
-/// `THREAD_NAME + " %d"`).
+/// PORT: the two forms Bazel passes at the pin are supported: one `%d` and no other `%`, and no
+/// `%` at all (AsynchronousTreeDeleter.java:63). Any other form is unreachable (see `new`).
 // PORT: Guava class ThreadFactoryBuilder, behaviour from its documented contract; not a port of its source
 pub struct NameFormatThreadFactory {
     name_format: String,
@@ -133,13 +142,37 @@ pub struct NameFormatThreadFactory {
 impl NameFormatThreadFactory {
     pub fn new(name_format: impl Into<String>) -> NameFormatThreadFactory {
         let name_format = name_format.into();
-        if name_format.matches("%d").count() != 1 || name_format.replace("%d", "").contains('%') {
-            // The callers pass a name and " %d": `AbstractQueueVisitor::create_executor_service`
-            // the pool name (AbstractQueueVisitor.java:161), LabelVisitor "LabelVisitor"
-            // (LabelVisitor.java:254-256); no such name has a `%`.
+        let one_conversion =
+            name_format.matches("%d").count() == 1 && !name_format.replace("%d", "").contains('%');
+        if !one_conversion && name_format.contains('%') {
+            // The 29 `setNameFormat` calls of src/main/java at the pin (grep) pass one `%d` and
+            // no other `%`, or, once, no `%`:
+            // - a name and " %d": AbstractQueueVisitor.java:161 (the pool name),
+            //   ExecutorUtil.java:114 (executor_util.rs:58), LabelVisitor.java:256,
+            //   BuildEventServiceModule.java:600 (with the transport's name; none has a `%`);
+            // - a literal with one %d: BuildEventServiceUploader.java:143, FileTransport.java:76,
+            //   SkyframeMemoryDumper.java:245, DynamicExecutionModule.java:88,
+            //   BuildEventServiceModule.java:538, IncludeScanningModule.java:343,
+            //   RemoteLeaseExtension.java:67, SkyQueryEnvironment.java:296,
+            //   ParallelVisitorUtils.java:39, DiskCacheGarbageCollectorIdleTask.java:42,
+            //   RemoteModule.java:201, IdleTaskManager.java:83, MemoryPressureListener.java:61,
+            //   BlockWaitingModule.java:59, FilesystemValueChecker.java:237 and :667,
+            //   GrpcServerImpl.java:367, PidFileWatcher.java:62, ArtifactConflictFinder.java:105,
+            //   SandboxStash.java:88, IncrementalArtifactConflictFinder.java:95 and :102,
+            //   IncrementalPackageRoots.java:119, TraversalInfoRootPackageExtractor.java:88;
+            // - no `%`: AsynchronousTreeDeleter.java:63 ("tree-deleter").
+            // The tree's callers, by a bare-name grep of `NameFormatThreadFactory` over crates/,
+            // pass the same two forms: executor_util.rs:58 and abstract_queue_visitor.rs:300 (a
+            // name and " %d"), `Visitor::new` in blaze_query's label_visitor.rs (a name and
+            // " %d"), `IncludeScannerLifecycleManager::create_include_pool` in blaze_rules'
+            // includescanning/mod.rs ("Include scanner %d").
+            // Still refused here and accepted by Guava: one-argument formats such as `%s`, `%05d`
+            // or one with `%%`. A format with two `%d` is refused by Guava too, at the builder:
+            // `setNameFormat` formats the name once with 0 as its only argument
+            // (ThreadFactoryBuilder.java:89-90), which fails for a second conversion.
             unreachable!(
-                "ThreadFactoryBuilder.setNameFormat: a name format other than one %d \
-                 (AbstractQueueVisitor.java:161 passes poolName + \" %d\"): {name_format:?}"
+                "ThreadFactoryBuilder.setNameFormat: a name format with a conversion other than \
+                 one %d, which no caller at the pin passes: {name_format:?}"
             );
         }
         NameFormatThreadFactory {
@@ -152,6 +185,7 @@ impl NameFormatThreadFactory {
 impl ThreadFactory for NameFormatThreadFactory {
     fn new_thread_name(&self) -> String {
         let n = self.count.fetch_add(1, Ordering::SeqCst);
+        // With no conversion the count is not used: every thread gets the format's text.
         self.name_format.replacen("%d", &n.to_string(), 1)
     }
 }
@@ -247,6 +281,40 @@ pub fn new_cached_thread_pool(thread_factory: Box<dyn ThreadFactory>) -> ThreadP
     )
 }
 
+/// `Executors.newFixedThreadPool(nThreads)`: `n_threads` core threads and the same maximum, no
+/// keep-alive time, an unbounded
+/// [`LinkedBlockingQueue`](super::blocking_queue::LinkedBlockingQueue) and the default thread
+/// factory. A size of 0 fails in the constructor with the JDK's message
+/// (record ~/.cache/blaze/work/i3/java-concurrent-record/r25-2026-12-24/record-r25.txt, sha256
+/// 34b505e6…, line 47); a negative size cannot be written (`usize`, as the constructor's).
+// Java (JDK 25.0.2): java.base java/util/concurrent/Executors.java:88 Executors.newFixedThreadPool
+pub fn new_fixed_thread_pool(n_threads: usize) -> ThreadPoolExecutor {
+    ThreadPoolExecutor::new(
+        n_threads,
+        n_threads,
+        Duration::ZERO,
+        Box::new(super::blocking_queue::LinkedBlockingQueue::new()),
+    )
+}
+
+/// `Executors.newFixedThreadPool(nThreads, threadFactory)`: as [`new_fixed_thread_pool`], with
+/// `thread_factory` naming the threads (record
+/// ~/.cache/blaze/work/i3/java-concurrent-record/r25-2026-12-24/record-r25.txt, sha256 34b505e6…,
+/// line 48).
+// Java (JDK 25.0.2): java.base java/util/concurrent/Executors.java:151 Executors.newFixedThreadPool
+pub fn new_fixed_thread_pool_with_factory(
+    n_threads: usize,
+    thread_factory: Box<dyn ThreadFactory>,
+) -> ThreadPoolExecutor {
+    ThreadPoolExecutor::with_thread_factory(
+        n_threads,
+        n_threads,
+        Duration::ZERO,
+        Box::new(super::blocking_queue::LinkedBlockingQueue::new()),
+        thread_factory,
+    )
+}
+
 /// `java.util.concurrent.ThreadPoolExecutor` (see the module's PORT note).
 // PORT: JDK class ThreadPoolExecutor, behaviour from its documented contract; not a port of its source
 pub struct ThreadPoolExecutor {
@@ -300,9 +368,15 @@ impl ThreadPoolExecutor {
         thread_factory: Box<dyn ThreadFactory>,
         handler: Box<dyn RejectedExecutionHandler>,
     ) -> ThreadPoolExecutor {
-        // The JDK's own argument checks (its documented `IllegalArgumentException`; a keep-alive
-        // time cannot be negative here).
-        crate::check_argument!(maximum_pool_size > 0 && maximum_pool_size >= core_pool_size);
+        // The JDK's checks, in its order and with its messages (ThreadPoolExecutor.java:1254-1262;
+        // record ~/.cache/blaze/work/i3/java-concurrent-record/record-misc.txt, sha256 05dee4da…,
+        // lines 23-24). The other two cannot be reached here: a size is a `usize`, never negative
+        // (line 25), and the keep-alive time a `Duration` (line 26).
+        crate::check_argument!(maximum_pool_size > 0, "maximumPoolSize must be positive");
+        crate::check_argument!(
+            maximum_pool_size >= core_pool_size,
+            "maximumPoolSize must be greater than or equal to corePoolSize"
+        );
         ThreadPoolExecutor {
             pool: Arc::new(Pool {
                 keep_alive: keep_alive_time,
@@ -443,6 +517,63 @@ impl ThreadPoolExecutor {
     // Java (JDK 25.0.1): java.base java/util/concurrent/AbstractExecutorService.java:98 AbstractExecutorService.newTaskFor
     pub fn submit_runnable(&self, task: Runnable) -> Arc<FutureTask<()>> {
         self.execute_future(FutureTask::from_runnable(task))
+    }
+
+    /// `invokeAll(tasks)`: the futures of the tasks, in their order, each done. A task that threw
+    /// or was cancelled does not end the wait; its future holds the outcome (record
+    /// ~/.cache/blaze/work/i3/java-concurrent-record/r25-2026-12-24/record-r25.txt, sha256
+    /// 34b505e6…, lines 41-44). An interrupt of the waiting thread cancels every future, with an
+    /// interrupt of its runner, and ends with `InterruptedException`, the flag cleared (line 45);
+    /// a rejection cancels them the same way and leaves as the handler threw it (line 46).
+    ///
+    /// `T: Clone` is the bound of [`FutureTask::get`], which the wait calls; the value it returns
+    /// is not used.
+    // Java (JDK 25.0.2): java.base java/util/concurrent/AbstractExecutorService.java:263 AbstractExecutorService.invokeAll
+    pub fn invoke_all<T: Clone + Send + 'static>(
+        &self,
+        tasks: Vec<Callable<T>>,
+    ) -> Result<Vec<Arc<FutureTask<T>>>, InterruptedException> {
+        let mut futures: Vec<Arc<FutureTask<T>>> = Vec::with_capacity(tasks.len());
+        // Anything thrown while the futures are made and executed, or while they are waited for,
+        // cancels every future listed so far and leaves (:281-284, `cancelAll` :336 and :341):
+        // a rejection (a panic of `execute`) and the wait's InterruptedException. A future is
+        // listed before `execute` sees it (:269-271), so a refused task's future is cancelled
+        // too.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            for t in tasks {
+                let f = FutureTask::new(t);
+                futures.push(Arc::clone(&f));
+                self.execute_future(f);
+            }
+            // In list order, a future not yet done is waited for; its cancellation or what its
+            // task threw is not this call's to report (:273-279).
+            for f in &futures {
+                if !f.is_done() {
+                    match f.get() {
+                        Ok(_)
+                        | Err(FutureGetError::Cancellation)
+                        | Err(FutureGetError::Execution(_)) => {}
+                        Err(FutureGetError::Interrupted(e)) => return Err(e),
+                    }
+                }
+            }
+            Ok(())
+        }));
+        match outcome {
+            Ok(Ok(())) => Ok(futures),
+            Ok(Err(e)) => {
+                for f in &futures {
+                    f.cancel(true);
+                }
+                Err(e)
+            }
+            Err(payload) => {
+                for f in &futures {
+                    f.cancel(true);
+                }
+                std::panic::resume_unwind(payload)
+            }
+        }
     }
 
     /// Gives `future` to `execute` and returns it: the end of each `submit`
@@ -638,14 +769,32 @@ impl Pool {
     }
 
     /// Terminates a pool with no thread counting that is shut down with an empty queue, or
-    /// stopped (JDK 25.0.1 src.zip, ThreadPoolExecutor.java:687-691 `tryTerminate`).
+    /// stopped. While threads still count, it interrupts one idle thread instead, so that a
+    /// thread waiting for a task looks at the state again; its exit comes back here.
+    // Java (JDK 25.0.1): java.base java/util/concurrent/ThreadPoolExecutor.java:684 ThreadPoolExecutor.tryTerminate
     fn try_terminate(&self, st: &mut PoolState) {
         let queue_done = st.run_state == RunState::Stop
             || (st.run_state == RunState::Shutdown && self.queue.is_empty());
-        if queue_done && st.worker_count == 0 {
-            st.run_state = RunState::Terminated;
-            self.state.signal_all();
+        if !queue_done {
+            return;
         }
+        if st.worker_count != 0 {
+            // :691-693, `interruptIdleWorkers` (:746-766) with `ONLY_ONE` (:775): only the first
+            // worker is looked at (:750-761), and interrupted if it is not interrupted already
+            // and runs no task.
+            // PORT: Java's workers are a `HashSet`, whose first element has no defined order;
+            // here the first is the earliest started of the live threads.
+            if let Some(worker) = st.workers.first()
+                && let Some(interrupt) = worker.interrupt.get()
+                && !interrupt.is_interrupted()
+                && let Some(_idle) = worker.running.try_lock()
+            {
+                interrupt.interrupt();
+            }
+            return;
+        }
+        st.run_state = RunState::Terminated;
+        self.state.signal_all();
     }
 }
 
@@ -735,15 +884,25 @@ impl ExecutorService for ThreadPoolExecutor {
             st.run_state = RunState::Stop;
         }
         // Every started thread is interrupted, whether it runs a task or waits for one (:1374).
-        for worker in &st.workers {
-            if let Some(interrupt) = worker.interrupt.get() {
-                interrupt.interrupt();
-            }
-        }
+        // PORT: the interrupts are sent once the pool's lock is released, where Java sends them
+        // under it: an interrupt runs the target's listeners on this thread, and the listener of
+        // a task's wait may take a lock this thread holds (the pool's own, for a task waiting in
+        // `await_termination`). The run state is `Stop` before the lock is released, so a thread
+        // that looks at it meanwhile ends, and a task started meanwhile starts interrupted
+        // (`run_worker`).
+        let started: Vec<ThreadInterrupt> = st
+            .workers
+            .iter()
+            .filter_map(|worker| worker.interrupt.get().cloned())
+            .collect();
         // The queued tasks are taken out, in queue order, and returned (:1375).
         let mut tasks = Vec::new();
         pool.queue.drain_to(&mut tasks);
         pool.try_terminate(&mut st);
+        drop(st);
+        for interrupt in started {
+            interrupt.interrupt();
+        }
         tasks
     }
 
@@ -755,9 +914,18 @@ impl ExecutorService for ThreadPoolExecutor {
         self.pool.state.lock().run_state == RunState::Terminated
     }
 
+    // Java (JDK 25.0.1): java.base java/util/concurrent/ThreadPoolExecutor.java:1412 ThreadPoolExecutor.awaitTermination
     fn await_termination(&self, timeout: Option<Duration>) -> Result<bool, InterruptedException> {
         let deadline = timeout.and_then(|t| Instant::now().checked_add(t));
         let mut st = self.pool.state.lock();
+        // :1418-1420: a terminated pool answers true and a used-up time limit false before any
+        // wait; only the wait sees an interrupt.
+        if st.run_state == RunState::Terminated {
+            return Ok(true);
+        }
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Ok(false);
+        }
         self.pool.state.wait_while_interruptibly(
             &mut st,
             |st| st.run_state != RunState::Terminated,

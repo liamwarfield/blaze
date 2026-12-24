@@ -1033,7 +1033,22 @@ fn delete_tree_with_retries(download_directory: &Path) -> Result<(), JavaThrowab
         })();
         match r {
             Ok(()) => {
-                // PORT: Java logs the number of attempts at INFO level (not user-visible).
+                // StarlarkBaseExternalContext.java:1222-1225: after more than one attempt, the
+                // attempts and the whole milliseconds since the first (Duration.toMillis truncates,
+                // as as_millis does).
+                if attempts > 1 {
+                    let elapsed_millis = start.elapsed().as_millis();
+                    blaze_util::server_logger::info(
+                        "com.google.devtools.build.lib.bazel.repository.starlark.StarlarkBaseExternalContext",
+                        "deleteTreeWithRetries",
+                        &format!(
+                            "Deleting {} took {} attempts over {}ms.",
+                            download_directory.get_path_string(),
+                            attempts,
+                            elapsed_millis
+                        ),
+                    );
+                }
                 break;
             }
             Err(e) => {

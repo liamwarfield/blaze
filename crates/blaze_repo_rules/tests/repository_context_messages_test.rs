@@ -491,3 +491,22 @@ fn repository_ctx_attr_has_no_to_json() {
         assert_eq!(fetch_error(&s, &[]), "unknown attribute to_json");
     })
 }
+
+/// A file system error with `errno` ENOENT is thrown by the native layer as
+/// `java.io.FileNotFoundException`, so a `RepositoryFunctionException` wrapping it prints that
+/// class in `cause.toString()`. The expected text follows the ENOENT case of the native
+/// PostException (src/main/native/unix_jni.cc:91) and SkyFunctionException.java:64, whose message
+/// is the cause's `toString()`.
+#[test]
+fn blaze_only_enoent_io_exception_prints_file_not_found_exception() {
+    use blaze_repo_rules::repository::exceptions::JavaThrowable;
+    use blaze_sky_loading::io::IOException;
+    let e = std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        "/w/missing (No such file or directory)",
+    );
+    assert_eq!(
+        JavaThrowable::from(&IOException::from_io(&e)).to_java_string(),
+        "java.io.FileNotFoundException: /w/missing (No such file or directory)"
+    );
+}

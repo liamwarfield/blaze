@@ -9,7 +9,6 @@
 //! at the top of this file, so that the test bodies read like the Java ones.
 
 use std::collections::{HashMap, HashSet};
-use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Read};
 use std::net::SocketAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -47,6 +46,7 @@ use blaze_remote::runtime::{block_on, get_from_future, runtime};
 use blaze_remote::util::digest_util::DigestUtil;
 use blaze_remote::util::tracing_metadata_utils::{self, METADATA_KEY};
 use blaze_remote::util::utils::wait_for_bulk_transfer;
+use blaze_util::java_random::Random;
 use blaze_vfs::DigestHashFunction;
 use parking_lot::{Condvar, Mutex};
 use prost::Message as _;
@@ -66,72 +66,10 @@ const TOOL_VERSION: &str = "";
 // java.util.Random
 // ---------------------------------------------------------------------------------------------
 
-/// `java.util.Random` (the tests draw their blobs from `new Random()`).
-struct Random {
-    seed: u64,
-}
-
-impl Random {
-    const MULTIPLIER: u64 = 0x5DEECE66D;
-    const MASK: u64 = (1 << 48) - 1;
-
-    /// `new Random()`: a fresh seed per instance (here from std's per-process random state).
-    fn new() -> Random {
-        let seed = std::collections::hash_map::RandomState::new()
-            .build_hasher()
-            .finish();
-        Random {
-            seed: (seed ^ Random::MULTIPLIER) & Random::MASK,
-        }
-    }
-
-    fn next(&mut self, bits: u32) -> i32 {
-        self.seed = (self.seed.wrapping_mul(Random::MULTIPLIER).wrapping_add(0xB)) & Random::MASK;
-        (self.seed >> (48 - bits)) as u32 as i32
-    }
-
-    /// `nextInt(bound)`.
-    fn next_int(&mut self, bound: i32) -> i32 {
-        assert!(bound > 0, "bound must be positive");
-        let mut r = self.next(31);
-        let m = bound - 1;
-        if (bound & m) == 0 {
-            // `bound` has a single bit set
-            r = ((bound as i64 * r as i64) >> 31) as i32;
-        } else {
-            let mut u = r;
-            loop {
-                r = u % bound;
-                if u.wrapping_sub(r).wrapping_add(m) >= 0 {
-                    break;
-                }
-                u = self.next(31);
-            }
-        }
-        r
-    }
-
-    /// `nextBytes(bytes)`.
-    fn next_bytes(&mut self, bytes: &mut [u8]) {
-        let len = bytes.len();
-        let mut i = 0;
-        while i < len {
-            let mut rnd = self.next(32);
-            let mut n = std::cmp::min(len - i, 4);
-            while n > 0 {
-                bytes[i] = rnd as u8;
-                i += 1;
-                rnd >>= 8;
-                n -= 1;
-            }
-        }
-    }
-}
-
 /// `byte[] blob = new byte[size]; new Random().nextBytes(blob);`
 fn random_blob(size: usize) -> Vec<u8> {
     let mut blob = vec![0u8; size];
-    Random::new().next_bytes(&mut blob);
+    Random::new_unseeded().next_bytes(&mut blob);
     blob
 }
 
@@ -880,7 +818,7 @@ fn new_no_error_byte_stream_service(blob: Vec<u8>) -> ByteStreamImplBase {
 fn maybe_fail_once_upload_service(blobs_by_hash: HashMap<String, Vec<u8>>) -> ByteStreamImplBase {
     let blobs_by_hash = Arc::new(blobs_by_hash);
     let uploads_failed_once: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
-    let rand = Arc::new(Mutex::new(Random::new()));
+    let rand = Arc::new(Mutex::new(Random::new_unseeded()));
 
     ByteStreamImplBase::new()
         .write(move |_headers, _response| {
@@ -912,7 +850,7 @@ fn maybe_fail_once_upload_service(blobs_by_hash: HashMap<String, Vec<u8>>) -> By
                     let digest_hash = s.digest_hash.clone().expect("digestHash is not null");
                     // An upload for a given blob has a 10% chance to fail once during its
                     // lifetime. This is to exercise the retry mechanism a bit.
-                    let should_fail = rand.lock().next_int(10) == 0
+                    let should_fail = rand.lock().next_int_bound(10) == 0
                         && !uploads_failed_once.lock().contains(&digest_hash);
                     if should_fail {
                         uploads_failed_once.lock().insert(digest_hash);
@@ -1752,9 +1690,9 @@ fn multiple_blobs_upload_should_work() {
     let num_uploads = 10;
     let mut blobs_by_hash: HashMap<String, Vec<u8>> = HashMap::new();
     let mut chunkers: Vec<(Digest, Chunker<'_>)> = Vec::with_capacity(num_uploads);
-    let mut rand = Random::new();
+    let rand = Random::new_unseeded();
     for _ in 0..num_uploads {
-        let blob_size = rand.next_int(CHUNK_SIZE * 10) + CHUNK_SIZE;
+        let blob_size = rand.next_int_bound(CHUNK_SIZE * 10) + CHUNK_SIZE;
         let mut blob = vec![0u8; blob_size as usize];
         rand.next_bytes(&mut blob);
         let chunker = Chunker::builder()
@@ -1839,9 +1777,9 @@ fn available_permits_open_file_semaphore_fewer_permits_than_uploads_end_with_all
     let num_uploads = 1000;
     let mut blobs_by_hash: HashMap<String, Vec<u8>> = HashMap::new();
     let mut inputs: Vec<(Digest, TestChunkerInput)> = Vec::with_capacity(num_uploads);
-    let mut rand = Random::new();
+    let rand = Random::new_unseeded();
     for _ in 0..num_uploads {
-        let blob_size = rand.next_int(CHUNK_SIZE * 10) + CHUNK_SIZE;
+        let blob_size = rand.next_int_bound(CHUNK_SIZE * 10) + CHUNK_SIZE;
         let mut blob = vec![0u8; blob_size as usize];
         rand.next_bytes(&mut blob);
         let digest = DIGEST_UTIL.compute(&blob);
@@ -1900,9 +1838,9 @@ fn no_maximum_open_files_flags_null_semaphore() {
     let num_uploads = 10;
     let mut blobs_by_hash: HashMap<String, Vec<u8>> = HashMap::new();
     let mut chunkers: Vec<(Digest, Chunker<'_>)> = Vec::with_capacity(num_uploads);
-    let mut rand = Random::new();
+    let rand = Random::new_unseeded();
     for _ in 0..num_uploads {
-        let blob_size = rand.next_int(CHUNK_SIZE * 10) + CHUNK_SIZE;
+        let blob_size = rand.next_int_bound(CHUNK_SIZE * 10) + CHUNK_SIZE;
         let mut blob = vec![0u8; blob_size as usize];
         rand.next_bytes(&mut blob);
         let chunker = Chunker::builder()

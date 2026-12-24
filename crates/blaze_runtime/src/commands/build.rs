@@ -622,10 +622,12 @@ fn run_build_with_bep(
         workspace_status_command: status_options.workspace_status_command.0.clone(),
         workspace: workspace.clone(),
         sibling_repository_layout: build_language_options.experimental_sibling_repository_layout,
-        remote_include_extraction_size_threshold: options_or_default::<
+        include_scanning_options: options_or_default::<
             blaze_optdefs::misc::include_scanning_options::IncludeScanningOptions,
-        >(options)
-        .experimental_remote_extraction_threshold,
+        >(options),
+        use_async_execution: blaze_rules::includescanning::use_async_execution(
+            options.get_options::<BuildRequestOptions>().as_ref(),
+        ),
     };
 
     // BuildTool.buildTargets: runtime.createBuildOptions(request).
@@ -745,7 +747,6 @@ fn run_build_with_bep(
         remote.set_merged_analysis_and_execution(merged_analysis_and_execution);
         if let Some(execution) = skyframe_executor.get_execution() {
             remote.set_was_rewound(execution.prepared.executor.clone());
-            remote.register_remote_execution_service(env.get_event_bus());
         }
         remote.set_rewinding_action_graph(skyframe_executor.get_walkable_graph());
     }
@@ -1113,12 +1114,43 @@ fn run_build_with_bep(
             );
         }
     }
+    // Whether the request's ExecutionTool exists: `new ExecutionTool(env, request)` ran
+    // (`executorInit`) and did not throw (Java's `executionTool` stays null when it throws).
+    let execution_tool_exists =
+        collector.executor_initialized() && !execution_phase.execution_tool_failed.get();
+    // The listener loop that opens ExecutionTool.unconditionalExecutionPhaseFinalizations
+    // (ExecutionTool.java:595-597), before its ExecutionFinishedEvent below. Its two callers:
+    // the `finally` of buildTargetsWithMergedAnalysisExecution (BuildTool.java:673), entered once
+    // the tool exists, and without Skymeld the `finally` of executeBuild (ExecutionTool.java:483),
+    // entered after its ExecutionStartingEvent, the condition of the metrics finalization below.
+    // PORT: without Skymeld the ExecutionStartingEvent is read from the command's
+    // MetricsCollector, which MetricsModule installs for every command; a driver without it (no
+    // command at the pin) skips this call on that path.
+    if execution_tool_exists
+        && (merged_analysis_and_execution
+            || metrics.is_some_and(|metrics| metrics.execution_starting_event_seen()))
+        && let Some(execution) = skyframe_executor.get_execution()
+    {
+        execution.prepared.execution_phase_ending();
+    }
     // The ExecutionFinishedEvent of ExecutionTool.unconditionalExecutionPhaseFinalizations is
     // posted whenever the ExecutionTool exists (the Skymeld path constructs it when it enters
     // buildTargetsWithMergedAnalysisExecution: ExecutionToolConstruction::before_merged_analysis).
     // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:601 ExecutionTool.unconditionalExecutionPhaseFinalizations
     if collector.executor_initialized() {
         collector.execution_phase_finish();
+    }
+    // ExecutionTool.shutdown() in the `finally` of buildTargetsWithoutMergedAnalysisExecution
+    // (BuildTool.java:587-590): the path without Skymeld, whenever the tool exists (also after a
+    // failed analysis or with `--nobuild`).
+    // PORT: Java runs it before BuildTool.buildTargets' Skyfocus step; here it follows the
+    // ExecutionFinishedEvent above, which the driver posts after that step. Neither the Skyfocus
+    // step nor the event reads the listeners.
+    if execution_tool_exists
+        && !merged_analysis_and_execution
+        && let Some(execution) = skyframe_executor.get_execution()
+    {
+        execution.prepared.shutdown();
     }
     // BuildTool.processRequest: `if (postBuildCallback != null)
     // result.setPostBuildCallbackFailureDetail(postBuildCallback.process(
@@ -1164,8 +1196,11 @@ fn run_build_with_bep(
     // The stop time has to be captured before we send the BuildCompleteEvent.
     build_result.set_stop_time(JavaClock.current_time_millis());
     // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:1174 BuildTool.stopRequest
-    blaze_util::profiler::Profiler::instance()
-        .mark_phase(blaze_util::profiler::ProfilePhase::FINISH);
+    let finish_phase_interrupted = stop_request_finish_phase_interrupted(
+        blaze_util::profiler::Profiler::instance()
+            .mark_phase(blaze_util::profiler::ProfilePhase::FINISH),
+        reporter.as_ref(),
+    );
     // The BuildCompleteEvent subscribers: AggregatingTestListener, BuildSummaryStatsModule, the
     // UI.
     // The TestSummary events that AggregatingTestListener.buildCompleteEvent posts (targets that
@@ -1245,6 +1280,13 @@ fn run_build_with_bep(
             &to_util_detailed_exit_code(&detailed_exit_code),
             &collector,
         );
+    }
+    // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:1190 BuildTool.stopRequest
+    if finish_phase_interrupted
+        && let Some(interrupted) = stop_request_interrupted_exit_code(&detailed_exit_code)
+    {
+        build_result.set_detailed_exit_code(Arc::new(to_util_detailed_exit_code(&interrupted)));
+        detailed_exit_code = interrupted;
     }
     // RunCommand.exec after BuildTool.processRequest returned; the modules' afterCommand below
     // runs after the command (BlazeRuntime.afterCommand), with the ExecRequest kept.
@@ -1411,20 +1453,27 @@ pub(crate) fn module_execution_hooks(
 /// `build_result` is the `result` of `BuildTool.processRequest`
 /// (`new BuildResult(request.getStartTime())`, the command's start time), the one its
 /// `catch (InterruptedException e)` block may have marked as a catastrophe.
+///
+/// Returns the result's exit code after `stopRequest` (`result.getDetailedExitCode()`, which the
+/// commands return): `detailed_exit_code`, or the INTERRUPTED code when `markPhase(FINISH)` was
+/// interrupted in a successful command.
 // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:1155 BuildTool.stopRequest
 pub(crate) fn stop_request_without_execution(
     env: &CommandEnvironment,
     build_result: &RefCell<BuildResult>,
     detailed_exit_code: &blaze_query_engine::DetailedExitCode,
     collector: &ExecutionEventCollector,
-) {
+) -> blaze_query_engine::DetailedExitCode {
     let reporter = reporter(env);
     let mut result = build_result.borrow_mut();
     // The stop time has to be captured before we send the BuildCompleteEvent.
     result.set_stop_time(JavaClock.current_time_millis());
     // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:1174 BuildTool.stopRequest
-    blaze_util::profiler::Profiler::instance()
-        .mark_phase(blaze_util::profiler::ProfilePhase::FINISH);
+    let finish_phase_interrupted = stop_request_finish_phase_interrupted(
+        blaze_util::profiler::Profiler::instance()
+            .mark_phase(blaze_util::profiler::ProfilePhase::FINISH),
+        reporter.as_ref(),
+    );
     // No action ran: the counters of BuildSummaryStatsModule and of the UI are zero.
     report_build_summary_stats(
         reporter.as_ref(),
@@ -1447,6 +1496,74 @@ pub(crate) fn stop_request_without_execution(
         result.set_detailed_exit_code(Arc::new(detailed_exit_code.clone()));
         bep.build_complete(&mut result, &detailed_exit_code, collector);
     }
+    // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:1190 BuildTool.stopRequest
+    if finish_phase_interrupted
+        && let Some(interrupted) = stop_request_interrupted_exit_code(
+            &to_runtime_detailed_exit_code(detailed_exit_code.clone()),
+        )
+    {
+        result.set_detailed_exit_code(Arc::new(interrupted.clone()));
+        return to_query_engine_detailed_exit_code(&interrupted);
+    }
+    detailed_exit_code.clone()
+}
+
+/// The message of `BuildTool.stopRequest`'s interrupted `markPhase(FINISH)`: the error event and
+/// the failure detail of the exit code.
+const BUILD_INTERRUPTED_DURING_COMMAND_COMPLETION: &str =
+    "Build interrupted during command completion";
+
+/// The `toString()` of the `InterruptedException` that `markPhase` throws, the cause of
+/// `stopRequest`'s warning: the memory profiler's sleeper is `Thread.sleep`
+/// (MemoryProfiler.java:101), whose exception message was measured on the oracle's embedded JDK;
+/// the record's cite is on blaze_exec dynamic/branch.rs `SLEEP_INTERRUPTED_MESSAGE`.
+const MARK_PHASE_INTERRUPTED_CAUSE: &str = "java.lang.InterruptedException: sleep interrupted";
+
+/// `BuildTool.stopRequest`'s `markPhase(FINISH)` with its `catch (InterruptedException e)`:
+/// `mark_phase` is the call's result. On an interrupt, the error event, and `true` (Java's
+/// `ie != null`).
+///
+/// PORT: Java makes the call only when `crash == null`. A crash in the port is a panic, which
+/// unwinds past the command to the dispatcher's handler (bugreport.rs `catch_command_crash`), so
+/// none of `stopRequest` runs for a crash, and the guard holds wherever this runs.
+// Java: com/google/devtools/build/lib/buildtool/BuildTool.java:1172 BuildTool.stopRequest
+fn stop_request_finish_phase_interrupted(
+    mark_phase: Result<(), blaze_util::thread_interrupt::InterruptedException>,
+    reporter: &dyn EventHandler,
+) -> bool {
+    match mark_phase {
+        Ok(()) => false,
+        Err(blaze_util::thread_interrupt::InterruptedException) => {
+            reporter.handle(&Event::error(BUILD_INTERRUPTED_DURING_COMMAND_COMPLETION));
+            true
+        }
+    }
+}
+
+/// `BuildTool.stopRequest` after the `BuildToolLogs` event when `markPhase(FINISH)` was
+/// interrupted: the exit code the result takes instead of `detailed_exit_code` (`None`: it keeps
+/// it). A failure other than INTERRUPTED keeps its code and logs the suppressed interrupt.
+// Java: com/google/devtools/build/lib/buildtool/BuildTool.java:1190 BuildTool.stopRequest
+fn stop_request_interrupted_exit_code(
+    detailed_exit_code: &DetailedExitCode,
+) -> Option<DetailedExitCode> {
+    if detailed_exit_code.is_success() {
+        return Some(crate::interrupted_failure_details::detailed_exit_code(
+            BUILD_INTERRUPTED_DURING_COMMAND_COMPLETION,
+        ));
+    }
+    if detailed_exit_code.get_exit_code() != crate::exit_code::ExitCode::INTERRUPTED {
+        blaze_util::server_logger::warning(
+            "com.google.devtools.build.lib.buildtool.BuildTool",
+            "stopRequest",
+            &format!(
+                "Suppressed interrupted exception during stop request because already failing \
+                 with: {detailed_exit_code}"
+            ),
+            Some(MARK_PHASE_INTERRUPTED_CAUSE),
+        );
+    }
+    None
 }
 
 /// The runtime's `DetailedExitCode` as `blaze_util`'s (what `BuildResult` holds).
@@ -2053,8 +2170,9 @@ impl RuntimeExecutionPhase {
     /// `ExecutorLifecycleListener.executorCreated` of IncludeScanningModule's
     /// `IncludeScannerLifecycleManager` (the only listener at the pin, added by the module's
     /// `executorInit` for every build): the include scanning pool it configures, and its log line.
-    /// PORT: only the log line: the pools and the `IncludeScannerSupplier` belong to include
-    /// scanning (`blaze_rules::includescanning`), which is not ported yet.
+    /// Only the log line here: the pool and the `IncludeScannerSupplier` are made by
+    /// `blaze_rules::includescanning::IncludeScannerLifecycleManager` (`create_include_pool` and
+    /// `include_scanning_context`), which blaze_sky_top's listener calls.
     // Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:325 IncludeScanningModule.IncludeScannerLifecycleManager.executorCreated
     fn executor_created(&self) {
         const CLASS: &str = "com.google.devtools.build.lib.includescanning.IncludeScanningModule$IncludeScannerLifecycleManager";
@@ -2573,7 +2691,8 @@ impl ExecutionPhase for RuntimeExecutionPhase {
         // prepare(packageRoots), called first in executeBuild (:380): markPhase(PREPARE) at
         // :617, then the symlink forest.
         blaze_util::profiler::Profiler::instance()
-            .mark_phase(blaze_util::profiler::ProfilePhase::PREPARE);
+            .mark_phase(blaze_util::profiler::ProfilePhase::PREPARE)
+            .map_err(|_| BuildToolError::Interrupted)?;
 
         // Without merged analysis and execution, ExecutionTool.executeBuild plants the symlink
         // forest of the exec root ("plantSymlinkForest"); Skymeld planted it incrementally
@@ -2877,7 +2996,8 @@ impl ExecutionPhase for RuntimeExecutionPhase {
         // markPhase(EXECUTE) at :458, after configureResourceManager (here in
         // prepare_for_execution_phase) and before builder.buildArtifacts.
         blaze_util::profiler::Profiler::instance()
-            .mark_phase(blaze_util::profiler::ProfilePhase::EXECUTE);
+            .mark_phase(blaze_util::profiler::ProfilePhase::EXECUTE)
+            .map_err(|_| BuildToolError::Interrupted)?;
 
         // new ExecutionProgressReceiver(countTestActions(exclusiveTests), eventBus): the exclusive
         // tests are `analysisResult.getExclusiveTests()` and `getExclusiveIfLocalTests()` without
@@ -4210,6 +4330,73 @@ mod tests {
     use blaze_skyframe::{ErrorInfo, EvaluationResult, SkyFunctionException, Transience};
 
     use super::*;
+
+    /// BuildTool.java:1172-1178: an interrupted `markPhase(FINISH)` reports "Build interrupted
+    /// during command completion" as an error, and `stopRequest` goes on with `ie` set.
+    #[test]
+    fn blaze_only_an_interrupted_finish_phase_reports_an_error() {
+        let events = blaze_events::StoredEventHandler::new();
+        assert!(stop_request_finish_phase_interrupted(
+            Err(blaze_util::thread_interrupt::InterruptedException),
+            &events,
+        ));
+        let events = events.get_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].get_kind(), blaze_events::EventKind::Error);
+        assert_eq!(
+            events[0].get_message(),
+            "Build interrupted during command completion"
+        );
+    }
+
+    /// BuildTool.java:1172-1178: a finish phase without an interrupt reports nothing.
+    #[test]
+    fn blaze_only_a_finish_phase_without_an_interrupt_reports_nothing() {
+        let events = blaze_events::StoredEventHandler::new();
+        assert!(!stop_request_finish_phase_interrupted(Ok(()), &events));
+        assert!(events.get_events().is_empty());
+    }
+
+    /// BuildTool.java:1191-1195: after an interrupted finish phase, a successful command's result
+    /// takes `InterruptedFailureDetails.detailedExitCode("Build interrupted during command
+    /// completion")`, exit code INTERRUPTED (InterruptedFailureDetails.java:30).
+    #[test]
+    fn blaze_only_an_interrupted_finish_phase_turns_success_into_interrupted() {
+        let code = stop_request_interrupted_exit_code(&DetailedExitCode::success())
+            .expect("a successful command takes the interrupted exit code");
+        assert_eq!(
+            code.get_exit_code(),
+            crate::exit_code::ExitCode::INTERRUPTED
+        );
+        assert_eq!(
+            code.get_failure_detail().map(|f| f.message.as_str()),
+            Some("Build interrupted during command completion")
+        );
+        assert!(matches!(
+            code.get_failure_detail().and_then(|f| f.category.as_ref()),
+            Some(Category::Interrupted(failure_details::Interrupted { code }))
+                if *code == failure_details::interrupted::Code::Interrupted as i32
+        ));
+    }
+
+    /// BuildTool.java:1196-1200: after an interrupted finish phase, a failing command keeps its
+    /// exit code, INTERRUPTED or another.
+    #[test]
+    fn blaze_only_an_interrupted_finish_phase_keeps_a_failure() {
+        let interrupted = crate::interrupted_failure_details::detailed_exit_code("interrupted");
+        assert_eq!(stop_request_interrupted_exit_code(&interrupted), None);
+        let crashed = DetailedExitCode::of_exit_code(
+            crate::exit_code::ExitCode::BLAZE_INTERNAL_ERROR,
+            FailureDetail {
+                message: "crashed".to_owned(),
+                category: Some(Category::Crash(failure_details::Crash {
+                    code: failure_details::crash::Code::CrashUnknown as i32,
+                    ..Default::default()
+                })),
+            },
+        );
+        assert_eq!(stop_request_interrupted_exit_code(&crashed), None);
+    }
 
     /// Not a Java test. The crash exit code and the pending exception's code reach
     /// `BuildTool` (the query engine's type) with the exit code the runtime stored, and its

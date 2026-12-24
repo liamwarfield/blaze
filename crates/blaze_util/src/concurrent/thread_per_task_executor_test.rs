@@ -12,11 +12,13 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 
+use super::count_down_latch::CountDownLatch;
 use super::executor::{Executor, ExecutorService, RejectedExecutionException};
 use super::future_task::FutureGetError;
 use super::thread_per_task_executor::{
     ThreadPerTaskExecutor, VirtualThreadFactory, new_thread_per_task_executor,
 };
+use super::thread_pool_executor::{DefaultThreadFactory, ThreadFactory};
 use crate::thread_interrupt::{InterruptedException, is_current_interrupted};
 
 fn executor(factory: VirtualThreadFactory) -> ThreadPerTaskExecutor {
@@ -233,4 +235,61 @@ fn blaze_only_submit_of_a_runnable_gives_a_future_with_no_value() {
     assert_eq!(ran_on.lock().as_deref(), Some("probe-0"));
     e.close();
     assert!(e.is_terminated());
+}
+
+/// ThreadPerTaskExecutor.java:325-332 with :207-213 and :95-105: after `cancel(true)` and
+/// `shutdown`, while the cancelled task's body still runs (it goes on waiting when interrupted),
+/// the future is done but the executor is not terminated; once the body has ended it is. With
+/// platform threads and with virtual threads (record
+/// ~/.cache/blaze/work/i3/java-concurrent-record/names-2026-12-24/record-names.txt, sha256
+/// 8c07264b…, lines 38 and 39).
+#[test]
+fn blaze_only_a_cancelled_tasks_thread_keeps_the_executor_from_terminating_until_its_body_ends() {
+    let factories: [(&str, Box<dyn ThreadFactory>); 2] = [
+        ("platform", Box::new(DefaultThreadFactory::new())),
+        (
+            "virtual",
+            Box::new(VirtualThreadFactory::with_counter("probe-", 0)),
+        ),
+    ];
+    for (label, factory) in factories {
+        let e = new_thread_per_task_executor(factory);
+        let (started_tx, started_rx) = mpsc::channel();
+        let (ended_tx, ended_rx) = mpsc::channel();
+        let release = Arc::new(CountDownLatch::new(1));
+        let future = {
+            let release = Arc::clone(&release);
+            e.submit_runnable(Box::new(move || {
+                started_tx.send(()).unwrap();
+                // Goes on waiting when interrupted: the body ignores the cancellation.
+                while release.await_().is_err() {}
+                ended_tx.send(()).unwrap();
+            }))
+        };
+        started_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(future.cancel(true), "{label}: cancel(true)=true");
+        e.shutdown();
+        assert!(future.is_done(), "{label}: isDone=true");
+        assert!(
+            !e.is_terminated(),
+            "{label}: body-running:isTerminated=false"
+        );
+        assert_eq!(
+            e.await_termination(Some(Duration::ZERO)).ok(),
+            Some(false),
+            "{label}: awaitTermination(0)=false"
+        );
+        assert_eq!(
+            e.await_termination(Some(Duration::from_millis(100))).ok(),
+            Some(false),
+            "{label}: awaitTermination(100ms)=false"
+        );
+        release.count_down();
+        ended_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(
+            e.await_termination(Some(Duration::from_secs(30))).ok(),
+            Some(true),
+            "{label}: body-ended:awaitTermination(30s)=true"
+        );
+    }
 }

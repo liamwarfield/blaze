@@ -579,11 +579,9 @@ fn output_user_root_of_default_output_base(
     output_base: &StdPath,
 ) -> Option<PathBuf> {
     // The C++ hashes the workspace path's bytes.
-    let hashed = blaze_util::fingerprint::Fingerprint::with_digest_function(
-        blaze_util::fingerprint::DigestHashFunction::Md5,
-    )
-    .add_bytes(workspace.as_os_str().as_bytes())
-    .hex_digest_and_reset();
+    let hashed = hex::encode(<md5::Md5 as md5::Digest>::digest(
+        workspace.as_os_str().as_bytes(),
+    ));
     if output_base.file_name().map(|n| n.as_bytes()) == Some(hashed.as_bytes()) {
         output_base.parent().map(StdPath::to_path_buf)
     } else {
@@ -592,8 +590,12 @@ fn output_user_root_of_default_output_base(
 }
 
 /// The `HttpDownloader` of a command. The warning for a non-positive
-/// `--http_timeout_scaling` is the command environment's (crates/blaze_runtime
-/// `command_environment.rs`, at Java's place); here only the factor falls back to 1.
+/// `--http_timeout_scaling` and the refusal of a non-positive `--http_max_parallel_downloads`
+/// (CommandEnvironment.java:308-318) are the command environment's (crates/blaze_runtime
+/// `command_environment.rs`, at Java's place); here only the factor falls back to 1, and the
+/// downloader takes the parallel-download count as given, as Java's does (a semaphore of that many
+/// permits, which takes 0 or a negative count without failing; a command with such a count has
+/// failed at `beforeCommand` before any download). The `Result` is kept for the caller's `?`.
 // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:302 CommandEnvironment.<init>
 fn http_downloader_from_options(
     command_options: &CommonCommandOptions,
@@ -601,13 +603,6 @@ fn http_downloader_from_options(
     let mut http_timeout_scaling = command_options.http_timeout_scaling as f32;
     if command_options.http_timeout_scaling <= 0.0 {
         http_timeout_scaling = 1.0;
-    }
-    if command_options.http_max_parallel_downloads <= 0 {
-        // Java: blazeModuleEnvironment.exit(new AbruptExitException(... BAD_DOWNLOADER_CONFIG)).
-        return Err(RepositorySetupError::new(
-            "The maximum number of parallel downloads needs to be a positive number",
-            "BAD_DOWNLOADER_CONFIG",
-        ));
     }
     Ok(HttpDownloader::new(
         command_options.http_connector_attempts,

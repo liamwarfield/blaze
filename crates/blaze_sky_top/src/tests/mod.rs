@@ -111,6 +111,7 @@ mod starlark_transition_composition_test;
 mod starlark_transition_test;
 mod starlark_types_test;
 mod symbolic_macro_test;
+mod sync_interrupted_test;
 mod synthetic_attribute_hash_recovery_test;
 mod target_complete_event_test;
 mod target_cycle_reporter_test;

@@ -88,6 +88,7 @@ pub mod starlark_builtins;
 pub mod starlark_util;
 pub mod target_pattern_eval;
 pub mod target_pattern_function;
+mod transitive_base_traversal;
 pub mod transitive_target;
 pub mod transitive_traversal;
 pub mod watch_service;

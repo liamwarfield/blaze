@@ -12,6 +12,7 @@ use crate::containing_package_lookup::{ContainingPackageLookupKey, ContainingPac
 use crate::file_state::FileStateKey;
 use crate::local_repository_lookup::{LocalRepositoryLookupKey, LocalRepositoryLookupValue};
 use crate::package_lookup::{PackageLookupKey, PackageLookupValue};
+use crate::package_pieces::{NonFinalizerPackagePiecesKey, NonFinalizerPackagePiecesValue};
 use crate::recursive_pkg::{RecursivePkgKey, RecursivePkgValue};
 
 fn no_repository(name: &str) -> PackageLookupValue {
@@ -188,4 +189,119 @@ fn recomputed_local_repository_lookup_with_other_path_prunes_parent() {
         LocalRepositoryLookupValue::success(repo.clone(), PathFragment::create("a")),
         LocalRepositoryLookupValue::success(repo, PathFragment::create("b")),
     ));
+}
+
+/// A package with one symbolic macro and one rule of its own, evaluated through
+/// NON_FINALIZER_PACKAGE_PIECES: two pieces (BUILD file, macro), one macro instance, and three
+/// targets: the BUILD file itself (an input file of the package), `bar` and the macro's `foo`.
+fn non_finalizer_package_pieces_of_pkg() -> (
+    NonFinalizerPackagePiecesKey,
+    std::sync::Arc<NonFinalizerPackagePiecesValue>,
+) {
+    let t = crate::tests::package_loading_test_case::PackageLoadingTestCase::new();
+    t.scratch_file(
+        "pkg/my_macro.bzl",
+        &[
+            "def _impl(name, visibility):",
+            "    native.filegroup(name = name, visibility = visibility)",
+            "my_macro = macro(implementation = _impl)",
+        ],
+    );
+    t.scratch_file(
+        "pkg/BUILD",
+        &[
+            "load(\":my_macro.bzl\", \"my_macro\")",
+            "my_macro(name = \"foo\")",
+            "filegroup(name = \"bar\")",
+        ],
+    );
+    let key = NonFinalizerPackagePiecesKey {
+        pkg_id: PackageIdentifier::create_in_main_repo_str("pkg"),
+    };
+    let result = crate::test_util::evaluate(
+        &t.setup.evaluator(),
+        vec![blaze_skyframe::SkyKey::new(key.clone())],
+        false,
+        std::sync::Arc::new(blaze_events::StoredEventHandler::new()),
+    );
+    let value = result
+        .get(&key)
+        .expect("NON_FINALIZER_PACKAGE_PIECES value");
+    assert_eq!(value.package_pieces.len(), 2);
+    assert!(value.error_keys.is_empty());
+    assert!(
+        value
+            .name_conflict_between_package_pieces_exception
+            .is_none()
+    );
+    assert_eq!(
+        value.targets.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["BUILD", "bar", "foo"]
+    );
+    assert_eq!(value.macro_instances.len(), 1);
+    (key, value)
+}
+
+/// A second value holding the same components (the same piece, target and macro instance
+/// objects), as a recomputation over change-pruned pieces makes.
+fn same_components(v: &NonFinalizerPackagePiecesValue) -> NonFinalizerPackagePiecesValue {
+    NonFinalizerPackagePiecesValue {
+        package_pieces: v.package_pieces.clone(),
+        error_keys: v.error_keys.clone(),
+        name_conflict_between_package_pieces_exception: None,
+        targets: v.targets.clone(),
+        macro_instances: v.macro_instances.clone(),
+        starlark_semantics: v.starlark_semantics.clone(),
+        main_repository_mapping: v.main_repository_mapping.clone(),
+    }
+}
+
+/// Java's NonFinalizerPackagePiecesValue is a record (NonFinalizerPackagePiecesValue.java:45),
+/// so a recomputed value whose components are equal to the last build's equals it and prunes
+/// the parent.
+#[test]
+fn blaze_only_recomputed_equal_non_finalizer_package_pieces_prunes_parent() {
+    let (key, v) = non_finalizer_package_pieces_of_pkg();
+    assert!(!parent_rebuilt(
+        key,
+        same_components(&v),
+        same_components(&v)
+    ));
+}
+
+/// The other side of the record's equals (NonFinalizerPackagePiecesValue.java:45): a value
+/// that differs in one component rebuilds the parent. A piece is compared by identity
+/// (PackagePiece has no equals), and the error keys as a list.
+#[test]
+fn blaze_only_recomputed_changed_non_finalizer_package_pieces_rebuilds_parent() {
+    let (key, v) = non_finalizer_package_pieces_of_pkg();
+    let macro_piece_id = v.package_pieces.keys().nth(1).unwrap().clone();
+
+    let mut fewer_pieces = same_components(&v);
+    fewer_pieces.package_pieces.shift_remove(&macro_piece_id);
+    assert!(parent_rebuilt(
+        key.clone(),
+        same_components(&v),
+        fewer_pieces
+    ));
+
+    let mut with_error_key = same_components(&v);
+    with_error_key.error_keys.push(macro_piece_id);
+    assert!(parent_rebuilt(
+        key.clone(),
+        same_components(&v),
+        with_error_key
+    ));
+
+    let mut fewer_targets = same_components(&v);
+    fewer_targets.targets.remove("bar");
+    assert!(parent_rebuilt(
+        key.clone(),
+        same_components(&v),
+        fewer_targets
+    ));
+
+    let mut no_macro_instances = same_components(&v);
+    no_macro_instances.macro_instances.clear();
+    assert!(parent_rebuilt(key, same_components(&v), no_macro_instances));
 }

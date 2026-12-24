@@ -578,7 +578,7 @@ impl SimpleLogHandler {
     fn get_base_file_path(prefix: &str, pattern: &str) -> PathBuf {
         let mut sb = String::with_capacity(100); // Typical name is < 100 bytes
         let mut in_var = false;
-        let mut username = user_name();
+        let mut username = blaze_util::user_utils::user_name_property();
         if username.is_empty() {
             username = "unknown_user".to_string();
         }
@@ -975,32 +975,6 @@ fn format_timestamp(clock: Option<i64>) -> String {
         tm.tm_min,
         tm.tm_sec
     )
-}
-
-/// `System.getProperty("user.name")`: the JVM sets it from `getpwuid(getuid())->pw_name`, or "?"
-/// when there is no passwd entry.
-fn user_name() -> String {
-    // SAFETY: getpwuid_r writes into the provided buffers; result is checked before use.
-    unsafe {
-        let mut pwd: libc::passwd = std::mem::zeroed();
-        let mut buf = vec![0 as libc::c_char; 16384];
-        let mut result: *mut libc::passwd = std::ptr::null_mut();
-        let rc = libc::getpwuid_r(
-            libc::getuid(),
-            &mut pwd,
-            buf.as_mut_ptr(),
-            buf.len(),
-            &mut result,
-        );
-        if rc != 0 || result.is_null() || pwd.pw_name.is_null() {
-            return "?".to_string();
-        }
-        // StringEncoding.platformToInternal(System.getProperty("user.name")).
-        platform_to_internal(std::os::unix::ffi::OsStrExt::from_bytes(
-            std::ffi::CStr::from_ptr(pwd.pw_name).to_bytes(),
-        ))
-        .into_owned()
-    }
 }
 
 /// The root logger's handler: the configuration's `handlers`, which in Bazel's
@@ -1538,7 +1512,7 @@ mod tests {
     #[test]
     fn test_pattern_variables() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut username = user_name();
+        let mut username = blaze_util::user_utils::user_name_property();
         if username.is_empty() {
             username = "unknown_user".to_string();
         }
@@ -1862,7 +1836,7 @@ mod tests {
     fn test_total_limit() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
-        let mut username = user_name();
+        let mut username = blaze_util::user_utils::user_name_property();
         if username.is_empty() {
             username = "unknown_user".to_string();
         }

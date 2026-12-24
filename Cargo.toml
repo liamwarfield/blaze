@@ -31,6 +31,10 @@ serde_json = { version = "1", features = ["preserve_order"] }
 indexmap = "2"
 once_cell = "1"
 parking_lot = "0.12"
+# The volatile table of blaze_collect's DigestMap (DigestMap.java:55): epoch reclamation stands in for
+# the garbage collector that keeps a replaced table alive for lock-free readers. In Cargo.lock
+# already through rayon-core.
+crossbeam-epoch = "0.9"
 rayon = "1"
 foldhash = "0.2"
 tikv-jemallocator = "0.6"

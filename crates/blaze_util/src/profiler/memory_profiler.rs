@@ -13,6 +13,7 @@ use std::time::Duration;
 use parking_lot::Mutex;
 
 use crate::profiler::ProfilePhase;
+use crate::thread_interrupt::InterruptedException;
 
 /// `java.lang.management.MemoryUsage`.
 // Java: java/lang/management/MemoryUsage.java MemoryUsage
@@ -68,7 +69,7 @@ fn platform_memory_bean() -> Arc<dyn MemoryMXBean> {
 /// `MemoryProfiler.Sleeper`.
 // Java: com/google/devtools/build/lib/profiler/MemoryProfiler.java:223 MemoryProfiler.Sleeper
 pub trait Sleeper {
-    fn sleep(&mut self, duration: Duration);
+    fn sleep(&mut self, duration: Duration) -> Result<(), InterruptedException>;
 }
 
 /// The heap and non-heap usage read together.
@@ -139,18 +140,19 @@ impl MemoryProfiler {
         self.state.lock().heap_used_memory_at_finish
     }
 
+    /// `Err` when the thread is interrupted in a sleep between GCs (only at `FINISH` with
+    /// `--memory_profile_stable_heap_parameters`); nothing is written then.
+    ///
     /// PORT: `HeapOffsetHelper.getSizeOfFillerArrayOnHeap` is 0: it subtracts the filler arrays
-    /// of OpenJDK 21's heap (`isWorkaroundNeeded`), and Blaze's figures are not a JVM heap. The
-    /// sleeps between GCs are not interruptible (Java's `Thread.sleep` is); they happen only at
-    /// `FINISH` with `--memory_profile_stable_heap_parameters`.
+    /// of OpenJDK 21's heap (`isWorkaroundNeeded`), and Blaze's figures are not a JVM heap.
     // Java: com/google/devtools/build/lib/profiler/MemoryProfiler.java:92 MemoryProfiler.markPhase
-    pub fn mark_phase(&self, next_phase: ProfilePhase) {
+    pub fn mark_phase(&self, next_phase: ProfilePhase) -> Result<(), InterruptedException> {
         if self.state.lock().memory_profile.is_none() {
-            return;
+            return Ok(());
         }
         let bean = platform_memory_bean();
         let memory_usages =
-            self.prepare_bean_and_get_local_min_usage(next_phase, &*bean, &mut ThreadSleeper);
+            self.prepare_bean_and_get_local_min_usage(next_phase, &*bean, &mut ThreadSleeper)?;
         let mut state = self.state.lock();
         let name = state.current_phase.description();
         let memory_usage = memory_usages.heap;
@@ -178,6 +180,7 @@ impl MemoryProfiler {
             let _ = memory_profile.write_all(text.as_bytes());
         }
         state.current_phase = next_phase;
+        Ok(())
     }
 
     // Java: com/google/devtools/build/lib/profiler/MemoryProfiler.java:123 MemoryProfiler.prepareBeanAndGetLocalMinUsage
@@ -186,7 +189,7 @@ impl MemoryProfiler {
         next_phase: ProfilePhase,
         bean: &dyn MemoryMXBean,
         sleeper: &mut dyn Sleeper,
-    ) -> HeapAndNonHeap {
+    ) -> Result<HeapAndNonHeap, InterruptedException> {
         bean.gc();
         let mut min_heap_used = bean.get_heap_memory_usage();
         let mut min_non_heap_used = bean.get_non_heap_memory_usage();
@@ -204,7 +207,7 @@ impl MemoryProfiler {
                         if j == 0 && i == 0 {
                             continue;
                         }
-                        sleeper.sleep(*time_to_sleep_between_gcs);
+                        sleeper.sleep(*time_to_sleep_between_gcs)?;
                         bean.gc();
                         let current_heap_used = bean.get_heap_memory_usage();
                         if current_heap_used.used < min_heap_used.used {
@@ -215,19 +218,22 @@ impl MemoryProfiler {
                 }
             }
         }
-        HeapAndNonHeap {
+        Ok(HeapAndNonHeap {
             heap: min_heap_used,
             non_heap: min_non_heap_used,
-        }
+        })
     }
 }
 
 /// `(duration) -> Thread.sleep(duration.toMillis())`.
+// Java: com/google/devtools/build/lib/profiler/MemoryProfiler.java:101 MemoryProfiler.markPhase
 struct ThreadSleeper;
 
 impl Sleeper for ThreadSleeper {
-    fn sleep(&mut self, duration: Duration) {
-        std::thread::sleep(Duration::from_millis(duration.as_millis() as u64));
+    fn sleep(&mut self, duration: Duration) -> Result<(), InterruptedException> {
+        crate::concurrent::interruptible_wait::sleep(Duration::from_millis(
+            duration.as_millis() as u64
+        ))
     }
 }
 
@@ -296,8 +302,9 @@ mod tests {
     }
 
     impl Sleeper for RecordingSleeper {
-        fn sleep(&mut self, duration: Duration) {
+        fn sleep(&mut self, duration: Duration) -> Result<(), InterruptedException> {
             self.sleeps.push(duration);
+            Ok(())
         }
     }
 
@@ -327,16 +334,16 @@ mod tests {
         let non_heap_usage = MemoryUsage::new(5, 5, 5, 5);
         let bean = MockBean::new(&[heap_usage], &[non_heap_usage]);
         let mut sleeper = RecordingSleeper::default();
-        let result = profiler.prepare_bean_and_get_local_min_usage(
-            ProfilePhase::ANALYZE,
-            &bean,
-            &mut sleeper,
-        );
+        let result = profiler
+            .prepare_bean_and_get_local_min_usage(ProfilePhase::ANALYZE, &bean, &mut sleeper)
+            .unwrap();
         assert_eq!(result.heap, heap_usage);
         assert_eq!(result.non_heap, non_heap_usage);
         assert!(sleeper.sleeps.is_empty());
         assert_eq!(*bean.gc_calls.lock(), 1);
-        profiler.prepare_bean_and_get_local_min_usage(ProfilePhase::FINISH, &bean, &mut sleeper);
+        profiler
+            .prepare_bean_and_get_local_min_usage(ProfilePhase::FINISH, &bean, &mut sleeper)
+            .unwrap();
         assert_eq!(*bean.gc_calls.lock(), 2);
         assert!(sleeper.sleeps.is_empty());
         profiler.stop();
@@ -352,11 +359,9 @@ mod tests {
         let empty_non_heap = MemoryUsage::new(0, 0, 0, 0);
         let bean = MockBean::new(&[empty_heap], &[empty_non_heap]);
         let mut sleeper = RecordingSleeper::default();
-        let result = profiler.prepare_bean_and_get_local_min_usage(
-            ProfilePhase::ANALYZE,
-            &bean,
-            &mut sleeper,
-        );
+        let result = profiler
+            .prepare_bean_and_get_local_min_usage(ProfilePhase::ANALYZE, &bean, &mut sleeper)
+            .unwrap();
         assert_eq!(result.heap, empty_heap);
         assert_eq!(result.non_heap, empty_non_heap);
         assert!(sleeper.sleeps.is_empty());
@@ -377,11 +382,9 @@ mod tests {
                 MemoryUsage::new(2, 2, 2, 2),
             ],
         );
-        let result = profiler.prepare_bean_and_get_local_min_usage(
-            ProfilePhase::FINISH,
-            &bean,
-            &mut sleeper,
-        );
+        let result = profiler
+            .prepare_bean_and_get_local_min_usage(ProfilePhase::FINISH, &bean, &mut sleeper)
+            .unwrap();
         assert_eq!(result.heap, heap_usage);
         assert_eq!(result.non_heap, non_heap_usage);
         assert_eq!(
@@ -405,16 +408,16 @@ mod tests {
         let non_heap_usage = MemoryUsage::new(5, 5, 5, 5);
         let bean = MockBean::new(&[heap_usage], &[non_heap_usage]);
         let mut sleeper = RecordingSleeper::default();
-        let result = profiler.prepare_bean_and_get_local_min_usage(
-            ProfilePhase::ANALYZE,
-            &bean,
-            &mut sleeper,
-        );
+        let result = profiler
+            .prepare_bean_and_get_local_min_usage(ProfilePhase::ANALYZE, &bean, &mut sleeper)
+            .unwrap();
         assert_eq!(result.heap, heap_usage);
         assert_eq!(result.non_heap, non_heap_usage);
         assert!(sleeper.sleeps.is_empty());
         assert_eq!(*bean.gc_calls.lock(), 1);
-        profiler.prepare_bean_and_get_local_min_usage(ProfilePhase::FINISH, &bean, &mut sleeper);
+        profiler
+            .prepare_bean_and_get_local_min_usage(ProfilePhase::FINISH, &bean, &mut sleeper)
+            .unwrap();
         // 1 for call to ANALYZE + spec'd runs
         assert_eq!(*bean.gc_calls.lock(), 1 + 2 + 3 + 5);
         let s = Duration::from_secs;
@@ -422,6 +425,44 @@ mod tests {
             sleeper.sleeps,
             vec![s(1), s(4), s(4), s(4), s(6), s(6), s(6), s(6), s(6)]
         );
+        profiler.stop();
+    }
+
+    /// Not in Java: an interrupt pending when `mark_phase(FINISH)` sleeps between GCs (stable
+    /// heap parameters) ends it with `Err`, as Java's `Thread.sleep` throws
+    /// `InterruptedException` (MemoryProfiler.java:101): nothing is written, the phase and the
+    /// heap size at finish stay, and the interrupt status is cleared.
+    #[test]
+    fn blaze_only_mark_phase_interrupted_in_a_sleep_returns_err() {
+        struct Shared(Arc<Mutex<Vec<u8>>>);
+        impl Write for Shared {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let _serial = SERIAL.lock();
+        set_platform_memory_bean(Arc::new(MockBean::new(
+            &[MemoryUsage::new(1, 2, 3, 4)],
+            &[MemoryUsage::new(0, 0, 0, -1)],
+        )));
+        let profiler = MemoryProfiler::instance();
+        // One GC, then two more with a sleep before each: the first sleep meets the interrupt.
+        profiler.set_stable_memory_parameters(specs(&[(1, 0), (2, 1)]));
+        let buffer = Arc::new(Mutex::new(Vec::new()));
+        profiler.start(Some(Box::new(Shared(buffer.clone()))));
+        crate::thread_interrupt::ThreadInterrupt::current().interrupt();
+        assert_eq!(
+            profiler.mark_phase(ProfilePhase::FINISH),
+            Err(InterruptedException)
+        );
+        assert!(!crate::thread_interrupt::is_current_interrupted());
+        assert!(buffer.lock().is_empty());
+        assert_eq!(profiler.get_heap_used_memory_at_finish(), 0);
+        profiler.set_stable_memory_parameters(None);
         profiler.stop();
     }
 
@@ -448,7 +489,7 @@ mod tests {
         profiler.set_stable_memory_parameters(None);
         let buffer = Arc::new(Mutex::new(Vec::new()));
         profiler.start(Some(Box::new(Shared(buffer.clone()))));
-        profiler.mark_phase(ProfilePhase::FINISH);
+        profiler.mark_phase(ProfilePhase::FINISH).unwrap();
         assert_eq!(profiler.get_heap_used_memory_at_finish(), 2);
         profiler.stop();
         assert_eq!(profiler.get_heap_used_memory_at_finish(), 0);

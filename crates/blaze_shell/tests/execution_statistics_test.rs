@@ -124,7 +124,7 @@ fn test_statitics_provided_from_proto_filename() {
 /// is -1 s + 500000 ns, `toMillis()` -999 (JDK 25,
 /// `~/.cache/blaze/work/debugger-fix/duration/Dur2.java`).
 #[test]
-fn negative_time_is_a_negative_java_duration() {
+fn blaze_only_negative_time_is_a_negative_java_duration() {
     let resource_usage_proto = ProtosResourceUsage {
         utime_sec: -1,
         utime_usec: 500,

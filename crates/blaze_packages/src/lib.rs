@@ -14,6 +14,7 @@ pub mod attribute;
 pub mod build;
 pub mod builtins;
 pub mod bzl_context;
+pub mod bzl_load_keys;
 pub mod exceptions;
 pub mod execution_requirements;
 pub mod macros;

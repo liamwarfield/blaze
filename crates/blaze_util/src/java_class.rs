@@ -395,7 +395,10 @@ pub fn binary_name(starlark_type: &str, variant: Variant) -> Option<&'static str
 /// `to`: the two classes' modules and loaders follow (`java.*` classes are in `java.base` of the
 /// bootstrap loader; Bazel's and Starlark's classes are in the unnamed module of the app loader).
 /// Oracle texts: ~/.cache/blaze/work/server-5/tagtypes-oracle-keys.txt, and the config thread's
-/// ws-oracle/mt records.
+/// ws-oracle/mt records. The application-to-application form, also with a member class
+/// (`Outer$Inner`) as `from`, on the embedded JDK 25.0.2:
+/// `~/.cache/blaze/work/sweep-2/probe-class-cast/class-cast-output.txt` sha256
+/// 5af59f0fa70432b77ce49444eb2ea833f0e77fb1aeea0126aac758b7175e40c4.
 // Java (JDK): java/lang/ClassCastException (the message of SharedRuntime::generate_class_cast_message)
 pub fn class_cast_exception_message(from: &str, to: &str) -> String {
     let place = |class: &str| {

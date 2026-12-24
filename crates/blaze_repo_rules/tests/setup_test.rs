@@ -242,17 +242,12 @@ fn default_repository_cache_without_an_output_user_root() {
     assert!(!root.join("cache").exists());
 
     // The client's default output base (blaze.cc GetOutputBase: md5 of the workspace path).
-    let md5 = blaze_util::fingerprint::Fingerprint::with_digest_function(
-        blaze_util::fingerprint::DigestHashFunction::Md5,
-    )
-    .add_bytes(s.workspace.display().to_string().as_bytes())
-    .hex_digest_and_reset();
+    let md5 = hex::encode(<md5::Md5 as md5::Digest>::digest(
+        s.workspace.display().to_string().as_bytes(),
+    ));
     // md5("") as a check of the digest used here.
     assert_eq!(
-        blaze_util::fingerprint::Fingerprint::with_digest_function(
-            blaze_util::fingerprint::DigestHashFunction::Md5,
-        )
-        .hex_digest_and_reset(),
+        hex::encode(<md5::Md5 as md5::Digest>::digest(b"")),
         "d41d8cd98f00b204e9800998ecf8427e"
     );
     let output_user_root = root.join("_bazel_user");
@@ -791,14 +786,18 @@ fn credential_helper_is_set_up() {
 // S2-2, S2-3: the HTTP downloader's options and non-positive values
 // ---------------------------------------------------------------------------------------------
 
-// Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:308 CommandEnvironment.<init>
+/// The repository setup builds the downloader whatever `--http_max_parallel_downloads` says, as
+/// Java builds the HttpDownloader with the value as given (CommandEnvironment.java:320-325); the
+/// refusal of a non-positive value is the command environment's (CommandEnvironment.java:308-318,
+/// tested in blaze_runtime's http_max_parallel_downloads_test).
 #[test]
-fn http_max_parallel_downloads_must_be_positive() {
+fn blaze_only_setup_builds_the_downloader_for_a_non_positive_http_max_parallel_downloads() {
     let s = Scratch::new();
     let command = Command::new(&s);
-    assert_eq!(
-        err(command.prepare(&["--repository_cache=", "--http_max_parallel_downloads=0"])),
-        "The maximum number of parallel downloads needs to be a positive number"
+    assert!(
+        command
+            .prepare(&["--repository_cache=", "--http_max_parallel_downloads=0"])
+            .is_ok()
     );
 }
 

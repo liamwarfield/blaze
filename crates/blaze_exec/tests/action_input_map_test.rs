@@ -11,12 +11,14 @@ use std::sync::Arc;
 
 use blaze_actions::actions::action_lookup::ActionLookupKey;
 use blaze_actions::actions::artifact::SpecialArtifactType;
+use blaze_actions::analysis::actions::symlink_tree_action::RunfileSymlinksMode;
 use blaze_actions::{ActionLookupData, ActionLookupKeyRef, Artifact, ArtifactRoot, RootType};
 use blaze_cmdline::Label;
+use blaze_collect::NestedSet;
 use blaze_exec::actions::action_adapters::artifact_input;
 use blaze_exec::actions::{
     ActionInputMap, ActionInputRef, BasicActionInput, FileArtifactValue, InputMetadataProvider,
-    TreeArtifactValue,
+    RunfilesArtifactValue, RunfilesTree, SymlinkEntry, TreeArtifactValue,
 };
 use blaze_vfs::{DigestHashFunction, FileSystemExt, PathFragment, UnixFileSystem};
 
@@ -595,4 +597,165 @@ fn stress() {
             );
         }
     }
+}
+
+/// A runfiles tree for the map. `RunfilesArtifactValue`'s digest reads its mapping (empty here)
+/// and the order test reads its exec path; nothing else is called.
+#[derive(Debug)]
+struct TestRunfilesTree {
+    exec_path: PathFragment,
+}
+
+impl RunfilesTree for TestRunfilesTree {
+    fn get_exec_path(&self) -> PathFragment {
+        self.exec_path.clone()
+    }
+    fn get_mapping(&self) -> Vec<(PathFragment, Option<ActionInputRef>)> {
+        Vec::new()
+    }
+    fn get_symlinks_mode(&self) -> RunfileSymlinksMode {
+        unreachable!("getSymlinksMode: not called by this test")
+    }
+    fn is_build_runfile_links(&self) -> bool {
+        unreachable!("isBuildRunfileLinks: not called by this test")
+    }
+    fn get_workspace_name(&self) -> String {
+        unreachable!("getWorkspaceName: not called by this test")
+    }
+    fn get_artifacts_at_canonical_locations_for_logging(&self) -> NestedSet<ActionInputRef> {
+        unreachable!("getArtifactsAtCanonicalLocationsForLogging: not called by this test")
+    }
+    fn get_symlinks_for_logging(&self) -> NestedSet<SymlinkEntry> {
+        unreachable!("getSymlinksForLogging: not called by this test")
+    }
+    fn get_root_symlinks_for_logging(&self) -> NestedSet<SymlinkEntry> {
+        unreachable!("getRootSymlinksForLogging: not called by this test")
+    }
+    fn get_empty_filenames_for_logging(&self) -> Vec<PathFragment> {
+        unreachable!("getEmptyFilenamesForLogging: not called by this test")
+    }
+    fn get_repo_mapping_manifest_for_logging(&self) -> Option<ActionInputRef> {
+        unreachable!("getRepoMappingManifestForLogging: not called by this test")
+    }
+}
+
+/// A runfiles tree artifact `out/<root_relative_path>` of the execroot `/execroot`
+/// (`SpecialArtifactType.RUNFILES`), owned like the test's tree artifacts.
+fn runfiles_tree_artifact(root_relative_path: &str) -> Artifact {
+    let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
+    let exec_root = fs.get_path("/execroot");
+    let output_root = ArtifactRoot::as_derived_root(&exec_root, RootType::OUTPUT, &["out"]);
+    let exec_path = output_root
+        .get_exec_path()
+        .get_relative_str(root_relative_path);
+    let owner = ActionLookupKeyRef::new(Key("//foo:bar".to_string()));
+    let artifact = Artifact::create_special_artifact(
+        output_root,
+        exec_path,
+        owner.clone(),
+        SpecialArtifactType::RUNFILES,
+    );
+    artifact.set_generating_action_key(ActionLookupData::create(owner, 0));
+    artifact
+}
+
+/// The metadata of a runfiles tree with no files, whose tree has the artifact's exec path.
+fn runfiles_value(artifact: &Artifact) -> Arc<RunfilesArtifactValue> {
+    Arc::new(RunfilesArtifactValue::new(
+        Arc::new(TestRunfilesTree {
+            exec_path: artifact.get_exec_path().clone(),
+        }),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    ))
+}
+
+/// The exec paths of `getRunfilesTrees()`, each checked against its tree's exec path.
+fn runfiles_tree_order(map: &ActionInputMap) -> Vec<PathFragment> {
+    map.get_runfiles_trees()
+        .iter()
+        .map(|(input, value)| {
+            assert_eq!(
+                value.get_runfiles_tree().get_exec_path(),
+                *input.get_exec_path()
+            );
+            input.get_exec_path().clone()
+        })
+        .collect()
+}
+
+/// `getRunfilesTrees()` (ActionInputMap.java:274-276) copies the list that `putRunfilesMetadata`
+/// appends to (:398-400), so the trees come back in the order they were put; `clear()` (:458)
+/// starts a new list. Eight trees are put against their name order, so that neither the name
+/// order nor, but for a chance of 1 in 40320, the order of a hash map matches.
+#[test]
+fn blaze_only_get_runfiles_trees_keeps_the_order_they_were_put() {
+    let mut map = new_map();
+    let artifacts: Vec<Artifact> = ["h", "c", "f", "a", "g", "b", "e", "d"]
+        .iter()
+        .map(|name| runfiles_tree_artifact(&format!("{name}.runfiles")))
+        .collect();
+    for artifact in &artifacts {
+        map.put_runfiles_metadata(artifact_input(artifact), runfiles_value(artifact));
+    }
+    assert_eq!(
+        runfiles_tree_order(&map),
+        artifacts
+            .iter()
+            .map(|artifact| artifact.get_exec_path().clone())
+            .collect::<Vec<_>>()
+    );
+
+    map.clear();
+    let later = [
+        runfiles_tree_artifact("z.runfiles"),
+        runfiles_tree_artifact("y.runfiles"),
+    ];
+    for artifact in &later {
+        map.put_runfiles_metadata(artifact_input(artifact), runfiles_value(artifact));
+    }
+    assert_eq!(
+        runfiles_tree_order(&map),
+        later
+            .iter()
+            .map(|artifact| artifact.get_exec_path().clone())
+            .collect::<Vec<_>>()
+    );
+}
+
+/// A tree value without its aggregate metadata. In production only the `MISSING_TREE_ARTIFACT`
+/// marker is one (Java's `getMetadata()` throws there); so are the test fixtures built with
+/// `TreeArtifactValue::default()`, where Java's value has its metadata.
+fn tree_value_without_metadata() -> Arc<TreeArtifactValue> {
+    Arc::new(TreeArtifactValue {
+        child_values: Vec::new(),
+        archived_representation: None,
+        metadata: None,
+        resolved_path: None,
+    })
+}
+
+/// `getInputMetadataChecked` reads a tree's metadata as `treeValue.getMetadata()`
+/// (ActionInputMap.java:232); for a tree value without metadata it fails. The failure's text is
+/// not asserted: Java's tree value has no null metadata, so no Java text applies.
+#[test]
+#[should_panic]
+fn blaze_only_get_input_metadata_checked_of_a_tree_without_metadata_fails() {
+    let mut map = new_map();
+    let tree = tree_artifact("tree");
+    map.put_tree_artifact(artifact_input(&tree), tree_value_without_metadata());
+    map.get_input_metadata_checked(&artifact_input(&tree));
+}
+
+/// `getMetadata(execPath)` reads a tree's metadata with the same expression (:298), so it fails
+/// the same way, where it returned "none" before. The text is not asserted, as above.
+#[test]
+#[should_panic]
+fn blaze_only_get_metadata_of_a_tree_without_metadata_fails_as_get_input_metadata_checked() {
+    let mut map = new_map();
+    let tree = tree_artifact("tree");
+    map.put_tree_artifact(artifact_input(&tree), tree_value_without_metadata());
+    map.get_metadata(tree.get_exec_path());
 }

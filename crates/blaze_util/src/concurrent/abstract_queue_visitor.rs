@@ -127,6 +127,10 @@ impl Saved {
                 // fork_join_pool.rs:866), or a panic message (`String`, `&'static str`). A port
                 // that adds a classifier, or a typed panic payload that can reach a visitor,
                 // reopens this line: copy the payload in `try_clone`, or port the second throw.
+                // The include scanner's visitor (blaze_rules legacy_include_scanner.rs) keeps
+                // payloads that cannot be copied (its three wrappers of a task's checked
+                // exception, which it classifies as not critical) and does not wait on the
+                // visitor again after one was thrown (`IncludeVisitor::process_internal`).
                 None => unreachable!(
                     "AbstractQueueVisitor: a kept throwable that cannot be copied was thrown a \
                      second time"
@@ -602,6 +606,30 @@ impl AbstractQueueVisitor {
     // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:516 AbstractQueueVisitor.getTaskCount
     pub fn get_task_count(&self) -> i64 {
         self.core.remaining_tasks.load(Ordering::SeqCst)
+    }
+
+    /// Waits, without a limit and through interrupts (the interrupt status is set again on
+    /// return), until no task handed to the visitor is left: each one has run and been
+    /// dropped, or was refused and taken off the count by `record_error`. Unlike
+    /// `awaitQuiescence` it neither stops at `jobsMustBeStopped` nor throws a saved error.
+    ///
+    /// PORT: Blaze only, no Java counterpart. A Java task keeps the objects it reads alive by
+    /// reference, so its caller need not outwait it; a Rust caller whose tasks borrow its state
+    /// must (blaze_rules includescanning/legacy_include_scanner.rs `AwaitTasksOnExit`).
+    ///
+    /// When this returns, every task handed to the visitor has been dropped only if the
+    /// executor service drops a runnable it does not run: in particular, an `execute` that
+    /// panics must drop the runnable before the panic leaves it. A refused task that the
+    /// executor keeps is off the count (`record_error`) yet still alive. The four include
+    /// scanning pools (IncludeScanningModule.java:326-351) meet this; a `ThreadPoolExecutor`
+    /// over a queue that holds tasks does not, as it queues the runnable and then panics when it
+    /// cannot start a worker (thread_pool_executor.rs:695-699).
+    pub fn await_no_remaining_tasks(&self) {
+        let monitor = &self.core.zero_remaining_tasks;
+        let mut g = monitor.lock();
+        monitor.wait_while_uninterruptibly(&mut g, |_| {
+            self.core.remaining_tasks.load(Ordering::SeqCst) != 0
+        });
     }
 
     // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:520 AbstractQueueVisitor.getExecutorService

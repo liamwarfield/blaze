@@ -867,22 +867,76 @@ impl ActionExecutionFunction {
                     }
                     state.prepared_input_discovery = true;
                 }
-                let discovered_inputs = {
-                    // Java: com/google/devtools/build/lib/skyframe/ActionExecutionFunction.java:664 ActionExecutionFunction.checkCacheAndExecuteIfNeeded
-                    let _c = Profiler::instance()
-                        .profile(ProfilerTask::DISCOVER_INPUTS, "discoverInputs");
-                    let _skyframe_allowed = state.input_artifact_data.with_skyframe_allowed();
-                    // state.actionFileSystem: the one the output metadata store holds, which
-                    // execution in this same call uses as well. PORT: Java keeps it in the
-                    // SkyKeyComputeState across restarts; here a restart (missing deps) creates
-                    // the store, and so the file system, again (see create_action_file_system).
-                    // Java: com/google/devtools/build/lib/skyframe/ActionExecutionFunction.java:664 ActionExecutionFunction.checkCacheAndExecuteIfNeeded
-                    executor.discover_inputs(
-                        env,
-                        action,
-                        state.input_artifact_data.clone(),
-                        output_metadata_store.get_action_file_system().cloned(),
-                    )?
+                let discovered_inputs = loop {
+                    let result = {
+                        // Java: com/google/devtools/build/lib/skyframe/ActionExecutionFunction.java:664 ActionExecutionFunction.checkCacheAndExecuteIfNeeded
+                        let _c = Profiler::instance()
+                            .profile(ProfilerTask::DISCOVER_INPUTS, "discoverInputs");
+                        let _skyframe_allowed = state.input_artifact_data.with_skyframe_allowed();
+                        // state.actionFileSystem: the one the output metadata store holds, which
+                        // execution in this same call uses as well. PORT: Java keeps it in the
+                        // SkyKeyComputeState across restarts; here a restart (missing deps) creates
+                        // the store, and so the file system, again (see create_action_file_system).
+                        // Java: com/google/devtools/build/lib/skyframe/ActionExecutionFunction.java:664 ActionExecutionFunction.checkCacheAndExecuteIfNeeded
+                        executor.discover_inputs(
+                            env,
+                            action,
+                            state.input_artifact_data.clone(),
+                            output_metadata_store.get_action_file_system().cloned(),
+                        )
+                    };
+                    // A miss that a thread other than this one recorded during discovery is
+                    // requested here, if the context has not requested it yet, also when
+                    // discovery failed (ActionInputMetadata::request_recorded_miss).
+                    state
+                        .input_artifact_data
+                        .request_recorded_miss(env)
+                        .map_err(|_| ExecutionFailure::Interrupted)?;
+                    let missed_off_thread = state.input_artifact_data.missed_off_thread();
+                    if missed_off_thread {
+                        // In Java that thread's env.getValue returned null, so valuesMissing()
+                        // is true for the check below (ActionExecutionFunction.java:750-754).
+                        check_state!(
+                            !matches!(&result, Ok(Some(_))),
+                            "Inputs were discovered but more deps were requested by {}",
+                            action.to_string_java()
+                        );
+                        // The deferred dependency is evaluated before this function returns
+                        // or, with keep_going, throws (Environment::lookup_deferring). Only
+                        // an interrupt, or an exception thrown without keep_going, may leave
+                        // it. Lost inputs are not a throw: handle_lost_inputs below may return
+                        // None for the rewind plan's missing dependencies, and RestartNode ends
+                        // as a Reset; as in Java, where the other thread's null made this run a
+                        // restart whatever follows, the dependency is completed for both.
+                        let leaves_deferred = match &result {
+                            Err(ExecutionFailure::Interrupted) => true,
+                            Err(ExecutionFailure::Exception(_)) => !env.keep_going(),
+                            _ => false,
+                        };
+                        if !leaves_deferred {
+                            env.complete_deferred()
+                                .map_err(|_| ExecutionFailure::Interrupted)?;
+                        }
+                    }
+                    let discovered = result?;
+                    if missed_off_thread && !env.values_missing() {
+                        // The second pass: Java returns null here (ActionExecutionFunction.java:755)
+                        // and Skyframe runs compute again once the requested dependency is done.
+                        // The loop ends: with_skyframe_allowed starts each pass with an empty
+                        // slot, and a pass continues only after a miss on another thread of a key
+                        // that skyframe_lookups does not hold. Each such key is in
+                        // skyframe_lookups within two passes: at once if this environment already
+                        // holds its value (request_recorded_miss keeps it), otherwise it was
+                        // deferred and completed above, and the next pass either reads it from
+                        // the graph (and keeps it) or misses it once more and then finds it held
+                        // (its value kept; or, for a key in error with keep_going, values missing
+                        // set, which ends the loop).
+                        // A key in skyframe_lookups never misses again, and a scan reads finitely
+                        // many keys. This engine does not restart a running function when a key
+                        // it already requested is rewound; that is why the value is kept.
+                        continue;
+                    }
+                    break discovered;
                 };
                 discovered_inputs_duration = action_start_time.elapsed();
                 if env.values_missing() {

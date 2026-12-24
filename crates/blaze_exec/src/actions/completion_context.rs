@@ -135,17 +135,33 @@ impl CompletionContext {
                     .important_input_map
                     .get_tree_metadata(&artifact_input(artifact))
                 else {
-                    panic!("missing metadata for tree artifact: {artifact}");
+                    panic!("NullPointerException: missing metadata for tree artifact: {artifact}");
                 };
                 for (child, metadata) in &tree_artifact_value.child_values {
+                    // Java has no cast here: the keys of `getChildValues()` are typed
+                    // `TreeFileArtifact` (CompletionContext.java:100-104). No Blaze tree value
+                    // holds a child that is not a blaze_actions artifact. Every one with children
+                    // comes from `TreeArtifactValue::build`, whose production callers all pass
+                    // `artifact_input` of a blaze_actions artifact: action_adapters.rs
+                    // `build_tree_artifact_value` (its one caller, action_cache_checker.rs, passes
+                    // `create_tree_output` children and those of the output store's tree) and
+                    // `construct_proxy_tree_metadata` (`create_tree_output`), artifact_function.rs
+                    // (the action's tree file artifacts), action_execution_value.rs
+                    // `transform_shared_tree` and skyframe_action_executor.rs
+                    // `construct_tree_artifact_value_from_filesystem` (both `create_tree_output`).
+                    // `TreeArtifactValue::new_builder` and `put_child` have no production caller;
+                    // `MISSING_TREE_ARTIFACT` and `TreeArtifactValue::default()` have no children.
+                    // The other implementations of the `Artifact` trait are the replay binaries'
+                    // (blaze-exec-replay, blaze-test-replay, blaze-remote-replay), which build no
+                    // `CompletionContext`.
                     let child = as_blaze_artifact(child).unwrap_or_else(|| {
-                        panic!("ClassCastException: a child of {artifact} is not an Artifact")
+                        unreachable!("a child of {artifact} is not an Artifact: {child}")
                     });
                     receiver.accept(child, metadata);
                 }
             } else {
                 let Some(metadata) = self.get_file_artifact_value(artifact) else {
-                    panic!("missing metadata for artifact: {artifact}");
+                    panic!("NullPointerException: missing metadata for artifact: {artifact}");
                 };
                 receiver.accept(artifact, metadata);
             }

@@ -1113,13 +1113,19 @@ impl Profiler {
         }
     }
 
-    /// Convenience method to log phase marker tasks.
+    /// Convenience method to log phase marker tasks. `Err` when the memory profiler is
+    /// interrupted (see [`crate::profiler::memory_profiler::MemoryProfiler::mark_phase`]); the
+    /// phase event is not logged then.
     // Java: com/google/devtools/build/lib/profiler/Profiler.java:999 Profiler.markPhase
-    pub fn mark_phase(&self, phase: ProfilePhase) {
-        crate::profiler::memory_profiler::MemoryProfiler::instance().mark_phase(phase);
+    pub fn mark_phase(
+        &self,
+        phase: ProfilePhase,
+    ) -> Result<(), crate::thread_interrupt::InterruptedException> {
+        crate::profiler::memory_profiler::MemoryProfiler::instance().mark_phase(phase)?;
         if self.is_active() && self.is_profiling(ProfilerTask::PHASE) {
             self.log_event(ProfilerTask::PHASE, phase.description());
         }
+        Ok(())
     }
 
     /// Profiles an asynchronous operation (`profileFuture`): returns the scope the operation's

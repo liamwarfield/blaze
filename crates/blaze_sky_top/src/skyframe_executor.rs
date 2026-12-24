@@ -178,6 +178,13 @@ pub enum SkyframeExecutorCreationError {
     /// exit code, displayed as its message.
     #[error("{}", .0.get_failure_detail().map_or("", |d| d.message.as_str()))]
     DiffStatFailed(blaze_util::DetailedExitCode),
+    /// `SkyframeExecutor.handleDiffs` threw `InterruptedException` out of the sync: the
+    /// evaluation that applies the pending invalidations before the graph scan
+    /// (`applyInvalidation`) was interrupted. The exception has no message; each command that
+    /// catches it reports its own text, and this one is the dispatcher's
+    /// (BlazeCommandDispatcher.java:654).
+    #[error("command interrupted while syncing package loading")]
+    SyncInterrupted,
     /// `setBaselineConfiguration` was interrupted while it loaded the exec transition's .bzl file
     /// (Java's `InterruptedException`).
     #[error("build interrupted")]
@@ -845,7 +852,7 @@ impl SkyframeExecutor {
                 workspace_status_action: std::sync::OnceLock::new(),
                 // Java: StandardSystemProperty.USER_NAME (the server's user.name) and
                 // NetUtil.getCachedShortHostName().
-                workspace_status_user_name: blaze_exec::exec::test_policy::get_user_name(),
+                workspace_status_user_name: blaze_util::user_utils::user_name_property(),
                 workspace_status_host_name: short_host_name(),
                 extra_action_filter: parking_lot::RwLock::new(None),
                 base_target_prerequisites_supplier: std::sync::OnceLock::new(),
@@ -1122,6 +1129,17 @@ impl SkyframeExecutor {
                     return Err(SkyframeExecutorCreationError::DiffStatFailed(
                         detailed_exit_code,
                     ));
+                }
+                // handleDiffs threw InterruptedException out of this sync (applyInvalidation,
+                // SkyframeExecutor.java:4098-4099, through handleDiffs :3774-3776): the graph is
+                // given back as for the two refusals above. The interrupted evaluation kept what
+                // it had left to invalidate and inject, and the next command's first evaluation
+                // applies it.
+                // PORT: Java's exception leaves the sync directly; Blaze hands it over through the
+                // incremental state to here, the route of DiffStatFailed.
+                if incremental.state.take_sync_interrupted() {
+                    handle.state().clone().put_back(handle, evaluator);
+                    return Err(SkyframeExecutorCreationError::SyncInterrupted);
                 }
                 (evaluator, Some(handle))
             }

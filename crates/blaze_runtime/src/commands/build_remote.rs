@@ -322,6 +322,14 @@ fn set_up_module(
                     incremental_state.delete(&|k| predicate(k.function_name().0))
                 })
             }),
+            // env.getEventBus(), on which RemoteActionContextProvider.getRemoteExecutionService
+            // registers the service where it creates it (:189).
+            register_event_subscriber: Some({
+                let event_bus = env.get_event_bus().clone();
+                Arc::new(move |subscriber: Arc<dyn blaze_events::EventBus>| {
+                    event_bus.register(subscriber)
+                })
+            }),
             ..RemoteHooks::new()
         },
     })?;
@@ -745,32 +753,6 @@ pub(crate) fn placeholder_contributions(
         action_execution_salt: remote_options
             .map(|o| RemoteModule::compute_action_execution_salt(Some(o))),
         ..RemoteModuleContributions::default()
-    }
-}
-
-/// The `RemoteExecutionService` as a subscriber of the command's event bus, for its
-/// `@Subscribe onBuildInterrupted`.
-///
-/// PORT: `onBuildComplete` (the other subscription) is still called by the build command
-/// (`RemoteSupport::build_complete`). The service's method is held as a function so that a
-/// test can stand in for the service.
-struct RemoteExecutionServiceSubscriber {
-    /// `remoteExecutionService.onBuildInterrupted(event)`.
-    on_build_interrupted: Box<dyn Fn() + Send + Sync>,
-}
-
-// Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:2091 RemoteExecutionService.onBuildInterrupted
-impl blaze_events::EventBus for RemoteExecutionServiceSubscriber {
-    fn post(&self, event: Arc<dyn blaze_events::Postable>) {
-        let event: &dyn std::any::Any = event.as_ref();
-        // The `@Subscribe` method's parameter type selects the event
-        // (RemoteExecutionService.java:2090).
-        if event
-            .downcast_ref::<blaze_bep::events::buildtool_events::BuildInterruptedEvent>()
-            .is_some()
-        {
-            (self.on_build_interrupted)();
-        }
     }
 }
 
@@ -1237,23 +1219,6 @@ impl RemoteSupport {
         }
     }
 
-    /// `env.getEventBus().register(remoteExecutionService)` (RemoteActionContextProvider.java:189):
-    /// the service hears `BuildInterruptedEvent` on the command's event bus. Called where the
-    /// build first asks the provider for the service (with [`Self::set_was_rewound`]), as Java
-    /// registers it where it creates it.
-    // Java: com/google/devtools/build/lib/remote/RemoteActionContextProvider.java:156 RemoteActionContextProvider.getRemoteExecutionService
-    pub(crate) fn register_remote_execution_service(
-        &self,
-        event_bus: &crate::command_environment::CommandEventBus,
-    ) {
-        if let Some(provider) = self.module.lock().get_action_context_provider() {
-            let service = provider.get_remote_execution_service();
-            event_bus.register(Arc::new(RemoteExecutionServiceSubscriber {
-                on_build_interrupted: Box::new(move || service.on_build_interrupted()),
-            }));
-        }
-    }
-
     /// `RemoteExecutionService.onBuildComplete(BuildCompleteEvent)`.
     // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:2096 RemoteExecutionService.onBuildComplete
     /// `RemoteOutputService.onExecutionPhaseCompleteEvent`: `leaseService.finalizeExecution()`
@@ -1554,41 +1519,5 @@ impl blaze_remote::remote_rewound_action_synchronizer::RewindingActionGraph
             .downcast::<ActionTemplateExpansionValue>()
             .unwrap_or_else(|_| panic!("ClassCastException: ACTION_TEMPLATE_EXPANSION value"));
         expansion.get_generating_action_keys(tree)
-    }
-}
-
-#[cfg(test)]
-mod remote_execution_service_subscriber_tests {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use blaze_bep::events::buildtool_events::BuildInterruptedEvent;
-    use blaze_events::EventBus as _;
-
-    use super::RemoteExecutionServiceSubscriber;
-    use crate::command_environment::CommandEventBus;
-
-    /// An event the service does not subscribe to.
-    #[derive(Debug)]
-    struct OtherEvent;
-    impl blaze_events::Postable for OtherEvent {}
-
-    /// Not a Java test. One `BuildInterruptedEvent` on the command's event bus reaches the
-    /// remote execution service's `onBuildInterrupted` once; another event does not. Not
-    /// oracle-checked: the subscription is RemoteExecutionService.java:2090-2091.
-    #[test]
-    fn blaze_only_remote_execution_service_hears_build_interrupted_once() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let bus = CommandEventBus::default();
-        let counted = calls.clone();
-        bus.register(Arc::new(RemoteExecutionServiceSubscriber {
-            on_build_interrupted: Box::new(move || {
-                counted.fetch_add(1, Ordering::SeqCst);
-            }),
-        }));
-        bus.post(Arc::new(OtherEvent));
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
-        bus.post(Arc::new(BuildInterruptedEvent));
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }

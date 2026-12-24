@@ -66,7 +66,8 @@ fn current_time_millis() -> i64 {
 }
 
 /// `System.nanoTime()`, ported here as `CLOCK_MONOTONIC`, whose origin is arbitrary as Java's is.
-pub(crate) fn nano_time() -> i64 {
+/// The one port of it: other crates call this one (`JavaClock.nanoTime`, JavaClock.java:31).
+pub fn nano_time() -> i64 {
     let mut ts = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,

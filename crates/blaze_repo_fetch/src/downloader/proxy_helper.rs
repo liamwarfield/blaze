@@ -1,10 +1,10 @@
 //! Ports of `ProxyHelper` and `ProxyInfo`.
 //!
-//! PORT: Java also consults JVM system properties (`http.nonProxyHosts`, `http.proxyHost`,
+//! Java also consults JVM system properties (`http.nonProxyHosts`, `http.proxyHost`,
 //! `http.proxyPort`, `http.proxyUser`, `http.proxyPassword` and the `https.` ones). They are read
-//! from [`JvmNetState`](super::jdk_http_auth::JvmNetState)'s property table, which Blaze's server
-//! never fills from its command line (it takes no `-D`), so in the product they are unset, as in
-//! a Bazel server started without them; tests set them there.
+//! from [`JvmNetState`](super::jdk_http_auth::JvmNetState)'s system properties: for
+//! `JvmNetState::global` the server's, as its `-D` flags set them; tests give a fresh state its
+//! own.
 //! The JVM-wide `Authenticator` and the system
 //! property `jdk.http.auth.tunneling.disabledSchemes` that ProxyHelper sets live in
 //! [`JvmNetState`](super::jdk_http_auth::JvmNetState).

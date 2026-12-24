@@ -192,7 +192,7 @@ impl ActionContexts {
     /// `spawnStrategyRegistry.notifyUsed(actionContextRegistry)`, with these contexts as the
     /// action context registry (a `DynamicSpawnStrategy` in use looks up the
     /// `DynamicStrategyRegistry` there and notifies the dynamic strategies).
-    // Java: com/google/devtools/build/lib/exec/BlazeExecutor.java:60 BlazeExecutor.<init>
+    // From BlazeExecutor.<init> (BlazeExecutor.java:60).
     pub fn notify_used(&self) {
         if let Some(registry) = &self.registry {
             registry.notify_used();
@@ -277,15 +277,15 @@ pub struct ActionCacheSetup {
     /// `outputService.getOutputChecker()`: `None` is `LocalOutputService`'s
     /// `OutputChecker.TRUST_LOCAL_ONLY`; the remote module's `RemoteOutputService` gives its
     /// `RemoteOutputChecker`.
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:759 SkyframeActionExecutor.checkActionCache
+    // From SkyframeActionExecutor.checkActionCache (SkyframeActionExecutor.java:759).
     pub output_checker: Option<Arc<dyn OutputChecker>>,
     /// `buildRequestOptions.finalizeActions` (`--output_tree_tracking`, default true): each
     /// completed action is finalized by the output service.
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:354 SkyframeActionExecutor.prepareForExecution
+    // From SkyframeActionExecutor.prepareForExecution (SkyframeActionExecutor.java:354).
     pub finalize_actions: bool,
     /// The command's `ActionOutputDirectoryHelper` (`env.getOutputDirectoryHelper()`, which
     /// `ExecutionTool.createBuilder` hands over), shared with the remote module's prefetcher.
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:331 SkyframeActionExecutor.prepareForExecution
+    // From SkyframeActionExecutor.prepareForExecution (SkyframeActionExecutor.java:331).
     pub output_directory_helper: Arc<ActionOutputDirectoryHelper>,
 }
 
@@ -300,7 +300,7 @@ impl ActionCacheSetup {
             output_checker: None,
             finalize_actions: false,
             // TimestampBuilderTestCase hands prepareForExecution the testing helper.
-            // Java: src/test/java/com/google/devtools/build/lib/skyframe/TimestampBuilderTestCase.java:355 TimestampBuilderTestCase.createBuilder
+            // From TimestampBuilderTestCase.createBuilder (TimestampBuilderTestCase.java:355).
             output_directory_helper: Arc::new(ActionOutputDirectoryHelper::create_for_testing()),
         }
     }
@@ -320,7 +320,7 @@ struct PreparedForExecution {
     /// See [`ActionCacheSetup::finalize_actions`].
     finalize_actions: bool,
     /// See [`ActionCacheSetup::output_directory_helper`].
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:331 SkyframeActionExecutor.prepareForExecution
+    // From SkyframeActionExecutor.prepareForExecution (SkyframeActionExecutor.java:331).
     output_directory_helper: Arc<ActionOutputDirectoryHelper>,
     /// Meter used to limit the number of concurrent actions.
     ///
@@ -349,7 +349,7 @@ impl PreparedForExecution {
 
 /// A permit of [`PreparedForExecution::cache_hit_semaphore`] that `checkActionCache` holds,
 /// given back when dropped (the `finally` of `checkActionCache`).
-// Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:856 SkyframeActionExecutor.checkActionCache
+// From SkyframeActionExecutor.checkActionCache (SkyframeActionExecutor.java:856).
 struct CacheHitPermit<'a>(&'a Semaphore);
 
 impl Drop for CacheHitPermit<'_> {
@@ -425,7 +425,7 @@ impl LostInputsActionExecutionException {
 /// which the evaluator runs `compute` from the start, as Java's restart does). If the owner's
 /// rewinding fails, Java's copy waits for ever (it stays in flight); here it fails with the
 /// owner's error. The waits are interruptible.
-// Java: com/google/devtools/build/lib/skyframe/ActionExecutionState.java:143 ActionExecutionState.scheduleRestart
+// From ActionExecutionState.scheduleRestart (ActionExecutionState.java:143).
 // Java: com/google/devtools/build/lib/skyframe/ActionExecutionState.java:408 ActionExecutionState.Obsolete.isDone
 // Java: com/google/devtools/build/lib/skyframe/ActionExecutionState.java:413 ActionExecutionState.Obsolete.run
 // Java: com/google/devtools/build/lib/skyframe/ActionExecutionState.java:418 ActionExecutionState.Obsolete.get
@@ -854,7 +854,7 @@ impl SkyframeActionExecutor {
     // Java: src/test/java/com/google/devtools/build/lib/skyframe/TimestampBuilderTestCase.java:157 TimestampBuilderTestCase.initialize
     // Java: src/test/java/com/google/devtools/build/lib/skyframe/TimestampBuilderTestCase.java:344 TimestampBuilderTestCase.createBuilder
     // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:274 SkyframeActionExecutor.<init>
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:331 SkyframeActionExecutor.prepareForExecution
+    // From SkyframeActionExecutor.prepareForExecution (SkyframeActionExecutor.java:331).
     pub fn new(mut config: SkyframeActionExecutorConfig) -> SkyframeActionExecutor {
         let contexts = std::mem::take(&mut config.contexts);
         // `--jobs` at its default, "auto" (BuildRequestOptions.jobs, JobsConverter: HOST_CPUS).
@@ -871,7 +871,7 @@ impl SkyframeActionExecutor {
     /// `SkyframeActionExecutor` with itself, and `ExecutionTool.prepareForExecution` hands it
     /// the executor's contexts and the action cache checker of the build
     /// ([`SkyframeActionExecutor::prepare_for_execution`]). `config.contexts` is not used.
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:274 SkyframeActionExecutor.<init>
+    // From SkyframeActionExecutor.<init> (SkyframeActionExecutor.java:274).
     pub fn new_unprepared(config: SkyframeActionExecutorConfig) -> SkyframeActionExecutor {
         SkyframeActionExecutor {
             artifact_metrics: Default::default(),
@@ -949,7 +949,7 @@ impl SkyframeActionExecutor {
 
     /// The runtime's `BugReporter`, which `ActionRewindStrategy` reports through (Java passes
     /// it to the executor's constructor, which creates the strategy with it).
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:274 SkyframeActionExecutor.<init>
+    // From SkyframeActionExecutor.<init> (SkyframeActionExecutor.java:274).
     pub fn with_bug_reporter(
         mut self,
         bug_reporter: Arc<dyn blaze_util::bug_report::BugReporter>,
@@ -963,8 +963,8 @@ impl SkyframeActionExecutor {
 
     /// Sets the action cache checker and the salt of this build (the `actionCacheChecker` and
     /// `actionExecutionSalt` arguments of Java's `prepareForExecution` / `configureActionExecutor`).
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:331 SkyframeActionExecutor.prepareForExecution
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1029 SkyframeActionExecutor.configure
+    // From SkyframeActionExecutor.prepareForExecution (SkyframeActionExecutor.java:331).
+    // From SkyframeActionExecutor.configure (SkyframeActionExecutor.java:1029).
     pub fn with_action_cache(mut self, setup: ActionCacheSetup) -> SkyframeActionExecutor {
         let prepared = self
             .prepared
@@ -979,7 +979,7 @@ impl SkyframeActionExecutor {
     /// executor (`BlazeExecutor`, from `ExecutionTool`'s registries) and its action cache.
     /// Once per executor (Blaze creates one per command).
     // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:331 SkyframeActionExecutor.prepareForExecution
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1029 SkyframeActionExecutor.configure
+    // From SkyframeActionExecutor.configure (SkyframeActionExecutor.java:1029).
     pub fn prepare_for_execution(&self, contexts: ActionContexts, setup: ActionCacheSetup) {
         let mut prepared = PreparedForExecution {
             contexts,
@@ -1022,7 +1022,7 @@ impl SkyframeActionExecutor {
 
     /// Sets `--jobs` (`buildRequestOptions.jobs`), which `prepareForExecution` reads for the
     /// action concurrency meter; before [`SkyframeActionExecutor::prepare_for_execution`].
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:372 SkyframeActionExecutor.prepareForExecution
+    // From SkyframeActionExecutor.prepareForExecution (SkyframeActionExecutor.java:372).
     pub fn with_jobs(mut self, jobs: i32) -> SkyframeActionExecutor {
         self.jobs = Some(jobs);
         self
@@ -1031,7 +1031,7 @@ impl SkyframeActionExecutor {
     /// Sets `--experimental_throttle_action_cache_check` (`CoreOptions.throttleActionCacheCheck`),
     /// which `prepareForExecution` reads for the cache hit semaphore; before
     /// [`SkyframeActionExecutor::prepare_for_execution`].
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:331 SkyframeActionExecutor.prepareForExecution
+    // From SkyframeActionExecutor.prepareForExecution (SkyframeActionExecutor.java:331).
     pub fn with_throttle_action_cache_check(
         mut self,
         throttle_action_cache_check: bool,
@@ -1046,7 +1046,7 @@ impl SkyframeActionExecutor {
     ///
     /// PORT: `useAsyncExecution` is false here, see
     /// [`SkyframeActionExecutor::new_action_concurrency_meter`].
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:331 SkyframeActionExecutor.prepareForExecution
+    // From SkyframeActionExecutor.prepareForExecution (SkyframeActionExecutor.java:331).
     fn new_cache_hit_semaphore(&self) -> Option<Semaphore> {
         let use_async_execution = false;
         if !use_async_execution && self.throttle_action_cache_check {
@@ -1081,7 +1081,7 @@ impl SkyframeActionExecutor {
     /// PORT: `--experimental_async_execution` (`maxActiveAction =
     /// min(MAX_JOBS, asyncExecutionMaxConcurrentActions)`) is an option error in the dispatcher
     /// (docs/not-ported.md 2026-12-12), so `useAsyncExecution` is false here.
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:372 SkyframeActionExecutor.prepareForExecution
+    // From SkyframeActionExecutor.prepareForExecution (SkyframeActionExecutor.java:372).
     fn new_action_concurrency_meter(&self) -> ActionConcurrencyMeter {
         let min_active_action = self
             .jobs
@@ -1272,7 +1272,7 @@ impl SkyframeActionExecutor {
     /// `ActionExecutionFunction.handleLostInputs`: the rewinding failure, reported as
     /// `processAndGetExceptionToThrow(env.getListener(), e.getPrimaryOutputPath(), action, ...,
     /// e.getFileOutErr(), ErrorTiming.AFTER_EXECUTION)` reports it.
-    // Java: com/google/devtools/build/lib/skyframe/ActionExecutionFunction.java:453 ActionExecutionFunction.handleLostInputs
+    // From ActionExecutionFunction.handleLostInputs (ActionExecutionFunction.java:453).
     fn handle_lost_inputs_of_completion(
         &self,
         listener: &dyn ExtendedEventHandler,
@@ -1356,7 +1356,7 @@ impl SkyframeActionExecutor {
     /// Sets `--subcommands` (`BlazeExecutor.reportsSubcommands`).
     /// The build's `CoreOptions.archivedArtifactsMnemonicsFilter`, which Java reads from the
     /// options `prepareForExecution` stores.
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:420 SkyframeActionExecutor.archivedTreeArtifactsEnabledForMnemonic
+    // From SkyframeActionExecutor.archivedTreeArtifactsEnabledForMnemonic (SkyframeActionExecutor.java:420).
     pub fn with_archived_artifacts_mnemonics_filter(
         mut self,
         filter: RegexFilter,
@@ -1373,12 +1373,6 @@ impl SkyframeActionExecutor {
         self
     }
 
-    /// The `fileCache` argument of Java's `configure`: the per-build file cache
-    /// (`CommandEnvironment.getFileCache`: `new SingleBuildFileCache(execRoot,
-    /// PathFragment.create(directories.getRelativeOutputPath()), fs, syscallCache)`), which
-    /// `ExecutionTool` hands the executor once per build.
-    // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:1039 CommandEnvironment.getFileCache
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1029 SkyframeActionExecutor.configure
     /// The graph of the command's `MemoizingEvaluator`, which `ActionExecutionFunction` hands
     /// the `SkyframeInputMetadataProvider` of each action
     /// (`new SkyframeInputMetadataProvider(skyframeActionExecutor.getEvaluator(), ...)`).
@@ -1389,6 +1383,12 @@ impl SkyframeActionExecutor {
         *self.memoizing_evaluator_graph.write() = Some(Arc::downgrade(&graph));
     }
 
+    /// The `fileCache` argument of Java's `configure`: the per-build file cache
+    /// (`CommandEnvironment.getFileCache`: `new SingleBuildFileCache(execRoot,
+    /// PathFragment.create(directories.getRelativeOutputPath()), fs, syscallCache)`), which
+    /// `ExecutionTool` hands the executor once per build.
+    // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:1039 CommandEnvironment.getFileCache
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1029 SkyframeActionExecutor.configure
     pub fn configure_file_cache(&self, file_cache: Arc<SingleBuildFileCache>) {
         if self.per_build_file_cache.set(file_cache).is_err() {
             // One build per executor: Java replaces the cache of the previous build.
@@ -1623,7 +1623,7 @@ impl SkyframeActionExecutor {
 
     /// `prepareDepForRewinding(failedKey, dep)` for a top-level key (a target or aspect
     /// completion), which owns no action execution state.
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:593 SkyframeActionExecutor.prepareDepForRewinding
+    // From SkyframeActionExecutor.prepareDepForRewinding (SkyframeActionExecutor.java:593).
     pub fn prepare_dep_for_rewinding_of_top_level_key(
         &self,
         _failed_key: &blaze_skyframe::SkyKey,
@@ -1803,7 +1803,7 @@ impl SkyframeActionExecutor {
 
     /// The `SkyframeExecutor`'s syscall cache (Java: a constructor argument; set once per
     /// executor, `SyscallCache.NO_CACHE` until then).
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:280 SkyframeActionExecutor.<init>
+    // From SkyframeActionExecutor.<init> (SkyframeActionExecutor.java:280).
     pub fn set_syscall_cache(
         &self,
         syscall_cache: Arc<dyn blaze_vfs::syscall_cache::SyscallCache>,
@@ -2052,10 +2052,10 @@ impl SkyframeActionExecutor {
         // Whether the primary action is done is read once (Java reads `state.isDone()` once,
         // under the state's lock), so that the copy that announced `actionStarted` is the copy
         // that waits.
-        // Java: com/google/devtools/build/lib/skyframe/ActionExecutionState.java:108 ActionExecutionState.getResultOrDependOnFuture
+        // From ActionExecutionState.getResultOrDependOnFuture (ActionExecutionState.java:108).
         let primary_done = cell.get().is_some();
         // `sharedActionCallback.actionStarted()` when the primary action is not done yet.
-        // Java: com/google/devtools/build/lib/skyframe/ActionExecutionState.java:86 ActionExecutionState.getResultOrDependOnFuture
+        // From ActionExecutionState.getResultOrDependOnFuture (ActionExecutionState.java:86).
         if !primary_done {
             self.shared_action_started(
                 env.listener(),
@@ -2068,7 +2068,7 @@ impl SkyframeActionExecutor {
         // Java's node returns (its `finally` releases the permit) and its restart acquires it
         // (crate::action_execution_permit). Java waits only for a primary that is not done: a done
         // one's result is read at once, with the permit held (ActionExecutionState.java:108).
-        // Java: com/google/devtools/build/lib/skyframe/ActionExecutionState.java:115 ActionExecutionState.getResultOrDependOnFuture
+        // From ActionExecutionState.getResultOrDependOnFuture (ActionExecutionState.java:115).
         if !primary_done {
             permit.give_back();
         }
@@ -2109,14 +2109,14 @@ impl SkyframeActionExecutor {
         match waited {
             // sharedActionCallback.actionCompleted(), once the primary action's value is
             // there (not when it failed: `state.get()` throws first).
-            // Java: com/google/devtools/build/lib/skyframe/ActionExecutionState.java:86 ActionExecutionState.getResultOrDependOnFuture
+            // From ActionExecutionState.getResultOrDependOnFuture (ActionExecutionState.java:86).
             Ok(Some(result)) => match {
                 self.shared_action_completed(action_lookup_data);
                 result.transform_for_shared_action(action.as_ref())
             } {
                 Ok(transformed) => {
                     // env.getListener().post(new SharedActionEvent(result, transformed)).
-                    // Java: com/google/devtools/build/lib/skyframe/ActionExecutionState.java:139 ActionExecutionState.getResultOrDependOnFuture
+                    // From ActionExecutionState.getResultOrDependOnFuture (ActionExecutionState.java:139).
                     env.listener()
                         .post(Arc::new(crate::events::SharedActionEvent {
                             executed: result.clone(),
@@ -2164,7 +2164,7 @@ impl SkyframeActionExecutor {
     }
 
     /// `getSharedActionCallback(...).actionCompleted()`.
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:309 SkyframeActionExecutor.getSharedActionCallback
+    // From SkyframeActionExecutor.getSharedActionCallback (SkyframeActionExecutor.java:309).
     fn shared_action_completed(&self, action_lookup_data: &ActionLookupData) {
         let completion_receiver = self.progress_reporting.read().completion_receiver.clone();
         if let Some(completion_receiver) = completion_receiver {
@@ -2186,7 +2186,7 @@ impl SkyframeActionExecutor {
     ) -> SharedResult {
         // if (actionFileSystem != null) updateActionFileSystemContext(action, actionFileSystem,
         // outputMetadataStore): RemoteOutputService.updateActionFileSystemContext.
-        // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:622 SkyframeActionExecutor.executeAction
+        // From SkyframeActionExecutor.executeAction (SkyframeActionExecutor.java:622).
         // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:112 RemoteOutputService.updateActionFileSystemContext
         // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:477 SkyframeActionExecutor.updateActionFileSystemContext
         if let Some(file_system) = output_metadata_store.get_action_file_system() {
@@ -2211,9 +2211,9 @@ impl SkyframeActionExecutor {
         // (the context of executeAction: getContext(action, ...))
         // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:710 SkyframeActionExecutor.getContext
         let result: SharedResult = (|| {
-            // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1087 ActionRunner.run
+            // From ActionRunner.run (SkyframeActionExecutor.java:1087).
             let action_scope = profile_action_scope(action.as_ref());
-            // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1087 ActionRunner.run
+            // From ActionRunner.run (SkyframeActionExecutor.java:1087).
             if let Some(message) = action.get_progress_message(None) {
                 // reporter.startTask(null, prependExecPhaseStats(message))
                 // Java: com/google/devtools/build/lib/events/Reporter.java:159 Reporter.startTask
@@ -2230,7 +2230,7 @@ impl SkyframeActionExecutor {
                 action: action.clone(),
                 nano_time_start: action_start_time,
             };
-            // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1087 ActionRunner.run
+            // From ActionRunner.run (SkyframeActionExecutor.java:1087).
             if let Some(status_reporter) = &status_reporter {
                 status_reporter.update_status(&event);
             }
@@ -2252,9 +2252,9 @@ impl SkyframeActionExecutor {
                 // without one DISABLED; the action's output metadata store holds that file system.
                 // Both answer true to shouldDoEagerActionPrep() (OutputService.java:93); only
                 // REMOTE_FILE_SYSTEM answers true to inMemoryFileSystem() (OutputService.java:82).
-                // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1087 ActionRunner.run
+                // From ActionRunner.run (SkyframeActionExecutor.java:1087).
                 let action_file_system = output_metadata_store.get_action_file_system();
-                // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1087 ActionRunner.run
+                // From ActionRunner.run (SkyframeActionExecutor.java:1087).
                 let rewound_action_synchronizer = self.get_rewound_action_synchronizer();
                 let was_rewound = self.was_rewound(action.as_ref());
                 let _outer_lock = rewound_action_synchronizer
@@ -2272,7 +2272,7 @@ impl SkyframeActionExecutor {
                 // AbstractAction.deleteOutputs deletes them after the outputs; the actions that
                 // override `prepare` without deleteOutputs (RunfilesTreeAction,
                 // BazelWorkspaceStatusAction) have no tree outputs, so the flag is false for them.
-                // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1087 ActionRunner.run
+                // From ActionRunner.run (SkyframeActionExecutor.java:1087).
                 let prepared = {
                     let _d = Profiler::instance().profile(ProfilerTask::INFO, "action.prepare");
                     executable.prepare(context.get_exec_root()).and_then(|()| {
@@ -2288,7 +2288,7 @@ impl SkyframeActionExecutor {
                 if let Err(e) = prepared {
                     // The deletions are file system operations, whose exceptions the native
                     // layer throws.
-                    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1140 ActionRunner.run
+                    // From ActionRunner.run (SkyframeActionExecutor.java:1140).
                     blaze_util::server_logger::warning(
                         "com.google.devtools.build.lib.skyframe.SkyframeActionExecutor$ActionRunner",
                         "run",
@@ -2321,7 +2321,7 @@ impl SkyframeActionExecutor {
                 } else {
                     self.create_output_directories(action.as_ref())?;
                 }
-                // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1087 ActionRunner.run
+                // From ActionRunner.run (SkyframeActionExecutor.java:1087).
                 let _inner_lock = rewound_action_synchronizer
                     .enter_action_execution(
                         action.as_ref(),
@@ -2347,7 +2347,7 @@ impl SkyframeActionExecutor {
                     action_lookup_data: action_lookup_data.clone(),
                 }));
             }
-            // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1197 ActionRunner.notifyActionCompletion
+            // From ActionRunner.notifyActionCompletion (SkyframeActionExecutor.java:1197).
             if let Some(message) = action.get_progress_message(None) {
                 let completion_receiver =
                     self.progress_reporting.read().completion_receiver.clone();
@@ -2393,7 +2393,7 @@ impl SkyframeActionExecutor {
         // PORT: Java closes the context in executeAction, after getResultOrDependOnFuture; the
         // context lives in this function, which that call runs for the owning node. A shared
         // action's context (Java creates one for it too) has nothing to close here.
-        // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:622 SkyframeActionExecutor.executeAction
+        // From SkyframeActionExecutor.executeAction (SkyframeActionExecutor.java:622).
         if matches!(result, Ok(None)) {
             return result;
         }
@@ -2418,7 +2418,7 @@ impl SkyframeActionExecutor {
                 action.get_mnemonic()
             );
         };
-        // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1254 ActionRunner.executeAction
+        // From ActionRunner.executeAction (SkyframeActionExecutor.java:1254).
         let execute_scope = Profiler::instance().profile(ProfilerTask::INFO, "Action.execute");
         let executed = self
             .check_for_unsound_directory_inputs(
@@ -2430,7 +2430,7 @@ impl SkyframeActionExecutor {
             // An action's result (or intermediate state) may have been affected by lost inputs.
             // If an action filesystem is used, it may know whether inputs were lost. We should
             // fail fast if any were; rewinding may be able to fix it.
-            // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1254 ActionRunner.executeAction
+            // From ActionRunner.executeAction (SkyframeActionExecutor.java:1254).
             .and_then(|r| {
                 Self::check_action_file_system_for_lost_inputs(
                     context.get_remote_action_file_system().as_ref(),
@@ -2475,7 +2475,7 @@ impl SkyframeActionExecutor {
                     .into());
             }
         };
-        // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1254 ActionRunner.executeAction
+        // From ActionRunner.executeAction (SkyframeActionExecutor.java:1254).
         let _c =
             Profiler::instance().profile(ProfilerTask::ACTION_COMPLETE, "actuallyCompleteAction");
         self.actually_complete_action(listener, action, context, result)
@@ -2534,7 +2534,7 @@ impl SkyframeActionExecutor {
             );
             // catch (ActionExecutionException actionException): maybeSignalLostInputs, then
             // report.
-            // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1297 ActionRunner.actuallyCompleteAction
+            // From ActionRunner.actuallyCompleteAction (SkyframeActionExecutor.java:1297).
             let e = match Self::maybe_signal_lost_inputs(e, action.as_ref(), context) {
                 Ok(e) => e,
                 Err(lost_inputs_exception) => {
@@ -2566,7 +2566,7 @@ impl SkyframeActionExecutor {
         // "outputService.finalizeAction")) { outputService.finalizeAction(action, store) } }: the
         // finalizer context is registered only for an output service that does something there
         // (the remote ones); LocalOutputService.finalizeAction is a no-op, profiled all the same.
-        // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1340 ActionRunner.actuallyCompleteAction
+        // From ActionRunner.actuallyCompleteAction (SkyframeActionExecutor.java:1340).
         let finalized = if self.prepared().finalize_actions {
             let finalizer: Option<Arc<dyn ActionFinalizer>> = self
                 .prepared()
@@ -2580,7 +2580,7 @@ impl SkyframeActionExecutor {
                 let metadata = ActionMetadataSnapshot::of(action.as_ref());
                 finalizer.finalize_action(&*metadata, action, &outputs, &**output_metadata_store)
             };
-            // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1342 ActionRunner.actuallyCompleteAction
+            // From ActionRunner.actuallyCompleteAction (SkyframeActionExecutor.java:1342).
             let _c =
                 Profiler::instance().profile(ProfilerTask::INFO, "outputService.finalizeAction");
             finalizer.map(finalize)
@@ -2601,7 +2601,7 @@ impl SkyframeActionExecutor {
                     // from by rewinding rather than reported: `throw
                     // ActionExecutionException.fromExecException(e, action)`, which the catch of
                     // ActionExecutionException below hands to maybeSignalLostInputs.
-                    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1297 ActionRunner.actuallyCompleteAction
+                    // From ActionRunner.actuallyCompleteAction (SkyframeActionExecutor.java:1297).
                     SpawnCacheError::Exec(lost) if lost.get_lost_inputs().is_some() => {
                         let lost_inputs_exception = ActionExecutionException::from_exec_exception(
                             &lost,
@@ -2629,7 +2629,7 @@ impl SkyframeActionExecutor {
                 };
                 // InterruptedException is not caught: it leaves finalizeAction and this method
                 // unreported (`finalizeAction(...) throws ... InterruptedException`).
-                // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1297 ActionRunner.actuallyCompleteAction
+                // From ActionRunner.actuallyCompleteAction (SkyframeActionExecutor.java:1297).
                 if e.kind() == std::io::ErrorKind::Interrupted {
                     return Err(ExecutionFailure::Interrupted);
                 }
@@ -2660,7 +2660,7 @@ impl SkyframeActionExecutor {
                 return Err(e.into());
             }
         }
-        // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1297 ActionRunner.actuallyCompleteAction
+        // From ActionRunner.actuallyCompleteAction (SkyframeActionExecutor.java:1297).
         let primary_output_metadata =
             match output_metadata_store.get_output_metadata(&artifact_input(&primary_output)) {
                 Ok(Some(metadata)) => metadata,
@@ -2722,7 +2722,7 @@ impl SkyframeActionExecutor {
         is_action_cache_hit_for_metrics: bool,
     ) -> bool {
         let mut success = true;
-        // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1627 SkyframeActionExecutor.checkOutputs
+        // From SkyframeActionExecutor.checkOutputs (SkyframeActionExecutor.java:1627).
         let _c = Profiler::instance().profile(ProfilerTask::INFO, "checkOutputs");
         for output in action.get_outputs() {
             // getOutputMetadata() has the side effect of adding the artifact to the cache if it's
@@ -2987,10 +2987,10 @@ impl SkyframeActionExecutor {
         client_env: &IndexMap<String, String>,
     ) -> Result<Option<Token>, ExecutionFailure> {
         // The permit is given back on every exit (Java's finally).
-        // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:856 SkyframeActionExecutor.checkActionCache
+        // From SkyframeActionExecutor.checkActionCache (SkyframeActionExecutor.java:856).
         let _permit = match &self.prepared().cache_hit_semaphore {
             Some(cache_hit_semaphore) => {
-                // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:773 SkyframeActionExecutor.checkActionCache
+                // From SkyframeActionExecutor.checkActionCache (SkyframeActionExecutor.java:773).
                 let stopwatch = Instant::now();
                 {
                     let _c = Profiler::instance()
@@ -3008,7 +3008,7 @@ impl SkyframeActionExecutor {
             None => None,
         };
         self.check_action_cache_inputs_supported(action.as_ref());
-        // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:759 SkyframeActionExecutor.checkActionCache
+        // From SkyframeActionExecutor.checkActionCache (SkyframeActionExecutor.java:759).
         let _c =
             Profiler::instance().profile_with(ProfilerTask::ACTION_CHECK, || action.describe());
         let adapter = CacheCheckActionAdapter::new(action.as_ref(), &self.action_key_context);
@@ -3092,7 +3092,7 @@ impl SkyframeActionExecutor {
     /// PORT: `TestRunnerAction`'s `ActionCachedContext` is its arguments (event handler, exec
     /// root, `getContext(TestActionContext.class)`); the other implementations
     /// (`CoverageReportAction`) answer through `ExecutableAction::action_cache_hit`.
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:759 SkyframeActionExecutor.checkActionCache
+    // From SkyframeActionExecutor.checkActionCache (SkyframeActionExecutor.java:759).
     fn notify_on_action_cache_hit(&self, action: &ActionRef) -> Option<bool> {
         // Java's `instanceof`: the analysis-side TestRunnerAction is viewed as the execution one.
         let Some(test_action): Option<Arc<TestRunnerAction>> =
@@ -3100,7 +3100,7 @@ impl SkyframeActionExecutor {
         else {
             // The other NotifyOnActionCacheHit actions (CoverageReportAction).
             // ActionCachedContext.getEventHandler(): selectEventHandler(action).
-            // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:759 SkyframeActionExecutor.checkActionCache
+            // From SkyframeActionExecutor.checkActionCache (SkyframeActionExecutor.java:759).
             let context_event_handler = self.select_event_handler(action.as_ref());
             return blaze_exec::actions::action_execution::as_executable(action.as_ref()).and_then(
                 |executable| {
@@ -3124,7 +3124,7 @@ impl SkyframeActionExecutor {
 
     /// `action instanceof RichDataProducingAction rdpa ?
     /// rdpa.reconstructRichDataOnActionCacheHit(inputMetadataProvider) : null`.
-    // Java: com/google/devtools/build/lib/skyframe/ActionExecutionFunction.java:664 ActionExecutionFunction.checkCacheAndExecuteIfNeeded
+    // From ActionExecutionFunction.checkCacheAndExecuteIfNeeded (ActionExecutionFunction.java:664).
     pub fn reconstruct_rich_data_on_action_cache_hit(
         &self,
         action: &dyn Action,
@@ -3298,7 +3298,7 @@ impl SkyframeActionExecutor {
         if let Some(action_file_system) = &context.action_file_system {
             // updateActionFileSystemContext(action, actionFileSystem,
             // THROWING_OUTPUT_METADATA_STORE_FOR_ACTIONFS): RemoteOutputService ignores the store.
-            // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:112 RemoteOutputService.updateActionFileSystemContext
+            // From RemoteOutputService.updateActionFileSystemContext (RemoteOutputService.java:112).
             action_file_system.update_context(
                 ActionMetadataSnapshot::of(action.as_ref()),
                 Some(action.clone()),
@@ -3307,7 +3307,7 @@ impl SkyframeActionExecutor {
             // OutErr streams is sufficient.
             setup_action_fs_file_out_err(context.get_file_out_err(), action.as_ref())?;
         }
-        // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:922 SkyframeActionExecutor.discoverInputs
+        // From SkyframeActionExecutor.discoverInputs (SkyframeActionExecutor.java:922).
         env.listener().post(Arc::new(ScanningActionEvent {
             action: action.clone(),
         }));
@@ -3329,7 +3329,7 @@ impl SkyframeActionExecutor {
                     // Input discovery may have been affected by lost inputs. If an action filesystem is
                     // used, it may know whether inputs were lost. We should fail fast if any were;
                     // rewinding may be able to fix it.
-                    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:922 SkyframeActionExecutor.discoverInputs
+                    // From SkyframeActionExecutor.discoverInputs (SkyframeActionExecutor.java:922).
                     Self::check_action_file_system_for_lost_inputs(
                         context.action_file_system.as_ref(),
                         action.as_ref(),
@@ -3344,7 +3344,7 @@ impl SkyframeActionExecutor {
                 // Input discovery failures may be caused by lost inputs. Lost input failures have
                 // higher priority because rewinding may be able to restore what was lost and allow
                 // the action to complete without error.
-                // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:922 SkyframeActionExecutor.discoverInputs
+                // From SkyframeActionExecutor.discoverInputs (SkyframeActionExecutor.java:922).
                 let e = if e.get_lost_inputs().is_none() {
                     match Self::check_action_file_system_for_lost_inputs(
                         context.action_file_system.as_ref(),
@@ -3363,7 +3363,7 @@ impl SkyframeActionExecutor {
                     // deps of the action.
                     // (setFromInputDiscovery(), then enrichLostInputsException; see
                     // signal_lost_inputs.)
-                    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:922 SkyframeActionExecutor.discoverInputs
+                    // From SkyframeActionExecutor.discoverInputs (SkyframeActionExecutor.java:922).
                     return Err(self.signal_lost_inputs(
                         env.listener(),
                         &primary_output_path,
@@ -3387,7 +3387,7 @@ impl SkyframeActionExecutor {
             }
         })();
         // finally
-        // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:922 SkyframeActionExecutor.discoverInputs
+        // From SkyframeActionExecutor.discoverInputs (SkyframeActionExecutor.java:922).
         env.listener().post(Arc::new(StoppedScanningActionEvent {
             action: action.clone(),
         }));
@@ -3976,7 +3976,7 @@ impl ActionOutputMetadataStore {
         Ok(value)
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/ActionOutputMetadataStore.java:152 ActionOutputMetadataStore.checkExists
+    // From ActionOutputMetadataStore.checkExists (ActionOutputMetadataStore.java:152).
     fn check_tree_exists(
         value: Option<Arc<TreeArtifactValue>>,
         artifact: &Artifact,
@@ -4012,8 +4012,8 @@ impl ActionOutputMetadataStore {
 
     /// `artifactPathResolver.toPath(artifact)`: the artifact's path on the action file system
     /// when there is one (`TransformResolver`), its own path otherwise (`IdentityResolver`).
-    // Java: com/google/devtools/build/lib/actions/ArtifactPathResolver.java:75 IdentityResolver.toPath
-    // Java: com/google/devtools/build/lib/actions/ArtifactPathResolver.java:106 TransformResolver.toPath
+    // From IdentityResolver.toPath (ArtifactPathResolver.java:75).
+    // From TransformResolver.toPath (ArtifactPathResolver.java:106).
     fn to_path(&self, artifact: &Artifact) -> Path {
         artifact_path_resolver_to_path(self.action_file_system.as_ref(), artifact)
     }
@@ -4411,7 +4411,7 @@ fn file_artifact_value_from_artifact(
 /// as `FilesystemValueChecker` calls it for an output of a kept `ACTION_EXECUTION` value (the
 /// identity path resolver: no action file system). `xattr_provider` is
 /// `xattrProviderOverrider.getXattrProvider(syscallCache)` (`None`: the syscall cache).
-// Java: com/google/devtools/build/lib/skyframe/ActionOutputMetadataStore.java:475 ActionOutputMetadataStore.fileArtifactValueFromArtifact
+// From ActionOutputMetadataStore.fileArtifactValueFromArtifact (ActionOutputMetadataStore.java:475).
 pub(crate) fn file_artifact_value_for_output_check(
     artifact: &Artifact,
     xattr_provider: Option<&dyn blaze_vfs::syscall_cache::XattrProvider>,
@@ -4425,7 +4425,7 @@ pub(crate) fn file_artifact_value_for_output_check(
 /// with the `FileStatusWithDigest` the output service's `BatchStat` gave for the artifact
 /// (`FilesystemValueChecker.batchStatJob`). Without one (`null`), the path is stat'ed locally
 /// ([`file_artifact_value_for_output_check`]).
-// Java: com/google/devtools/build/lib/skyframe/ActionOutputMetadataStore.java:475 ActionOutputMetadataStore.fileArtifactValueFromArtifact
+// From ActionOutputMetadataStore.fileArtifactValueFromArtifact (ActionOutputMetadataStore.java:475).
 pub(crate) fn file_artifact_value_from_output_service_stat(
     artifact: &Artifact,
     stat_no_follow: Option<&blaze_exec::exec::module_output_service::OutputServiceFileStatus>,
@@ -4447,7 +4447,7 @@ pub(crate) fn file_artifact_value_from_output_service_stat(
     // If we expect a symlink, we can readlink it directly and handle errors appropriately - there
     // is no need for the stat below.
     if artifact.is_symlink() {
-        // Java: com/google/devtools/build/lib/actions/FileArtifactValue.java:394 FileArtifactValue.createForUnresolvedSymlink
+        // From FileArtifactValue.createForUnresolvedSymlink (FileArtifactValue.java:394).
         return FileArtifactValue::create_for_unresolved_symlink(&path_no_follow);
     }
     match stat_no_follow {
@@ -4459,7 +4459,7 @@ pub(crate) fn file_artifact_value_from_output_service_stat(
         // stat has a digest (tryGetDigest takes `stat.getDigest()` first):
         // RegularFileStateValueWithDigest(stat.getSize(), digest), then
         // FileArtifactValue.createForNormalFile(digest, null, stat.getSize()).
-        // Java: com/google/devtools/build/lib/actions/FileStateValue.java:147 FileStateValue.createRegularFileStateValueFromPath
+        // From FileStateValue.createRegularFileStateValueFromPath (FileStateValue.java:147).
         OutputServiceFileStatus::File { digest, size } => Ok(
             FileArtifactValue::create_for_normal_file(Some(digest.clone()), None, *size),
         ),
@@ -4519,7 +4519,7 @@ fn try_get_digest(
 /// The `InconsistentFilesystemException` of a digest that fails after `stat` said "file".
 /// PORT: Java's `e.getMessage() == null` ("an error") has no `io::Error` form; every error here
 /// has a message.
-// Java: com/google/devtools/build/lib/actions/FileStateValue.java:173 FileStateValue.createRegularFileStateValueFromPath
+// From FileStateValue.createRegularFileStateValueFromPath (FileStateValue.java:173).
 fn no_longer_a_file_exception(path: &Path, e: &std::io::Error) -> std::io::Error {
     let error_message = format!("error '{}'", blaze_util::io::io_exception_message(e));
     std::io::Error::other(format!(
@@ -4690,7 +4690,7 @@ impl OutputMetadataStore for ActionOutputMetadataStore {
         ActionOutputMetadataStore::check_exists(value, artifact).map(Some)
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/ActionOutputMetadataStore.java:231 ActionOutputMetadataStore.getTreeArtifactValue
+    // From ActionOutputMetadataStore.getTreeArtifactValue (ActionOutputMetadataStore.java:231).
     fn get_tree_artifact_value(
         &self,
         tree_artifact: &ActionInputRef,
@@ -5014,10 +5014,14 @@ pub struct ActionInputMetadata {
     per_build: Option<Arc<SingleBuildFileCache>>,
     /// `SkyframeInputMetadataProvider.allowSkyframe`.
     allow_skyframe: AtomicBool,
-    /// `SkyframeInputMetadataProvider.env == null`: outside
-    /// [`ActionInputMetadata::with_skyframe_allowed`], and after a missing value (see
-    /// [`ActionInputMetadata::request_through_discovery_env`]).
-    skyframe_env_dropped: AtomicBool,
+    /// `SkyframeInputMetadataProvider.env` as the lookups see it (SkyframeInputMetadataProvider.java:109-110),
+    /// and the miss that a thread other than the lending one recorded instead of calling the
+    /// environment (see [`ActionInputMetadata::request_through_discovery_env`]).
+    ///
+    /// Lock order: `skyframe_lookups` first, then this. A lookup holds `skyframe_lookups`
+    /// across its miss, which takes this lock; [`ActionInputMetadata::request_recorded_miss`]
+    /// and [`ActionInputMetadata::missed_off_thread`] take only this one.
+    discovery: Mutex<DiscoverySlot>,
     /// `SkyframeInputMetadataProvider.seen`.
     seen: Mutex<HashMap<PathFragment, ActionInputRef>>,
     /// `SkyframeInputMetadataProvider.skyframeLookups`: the value each key's first successful
@@ -5051,7 +5055,11 @@ impl ActionInputMetadata {
             map: RwLock::new(ActionInputMap::new()),
             per_build,
             allow_skyframe: AtomicBool::new(false),
-            skyframe_env_dropped: AtomicBool::new(true),
+            discovery: Mutex::new(DiscoverySlot {
+                env_dropped: true,
+                recorded: None,
+                missed_off_thread: false,
+            }),
             seen: Mutex::new(HashMap::new()),
             skyframe_lookups: Mutex::new(HashMap::new()),
             evaluator: None,
@@ -5146,7 +5154,7 @@ impl ActionInputMetadata {
     /// The `ActionInputMetadataProvider` over the map alone (Java's
     /// `state.actionInputMetadataProvider`, used for the action cache check and to reconstruct
     /// rich data on an action cache hit).
-    // Java: com/google/devtools/build/lib/skyframe/ActionInputMetadataProvider.java:45 ActionInputMetadataProvider
+    // From ActionInputMetadataProvider (ActionInputMetadataProvider.java:45).
     pub fn action_input_map_only(&self) -> ActionInputMapOnly<'_> {
         ActionInputMapOnly(self)
     }
@@ -5182,14 +5190,67 @@ impl ActionInputMetadata {
     pub fn with_skyframe_allowed(&self) -> SkyframeAllowed<'_> {
         self.allow_skyframe.store(true, Ordering::SeqCst);
         // this.env = env: the environment of this call (lent through
-        // crate::discovery_env::with_discovery_env), not dropped yet.
-        self.skyframe_env_dropped.store(false, Ordering::SeqCst);
+        // crate::discovery_env::with_discovery_env), not dropped yet; a new window, with no
+        // miss recorded.
+        let mut slot = self.discovery.lock();
+        check_state!(
+            slot.recorded.is_none(),
+            "a recorded miss was never requested: {:?}",
+            slot.recorded
+        );
+        *slot = DiscoverySlot {
+            env_dropped: false,
+            recorded: None,
+            missed_off_thread: false,
+        };
+        drop(slot);
         SkyframeAllowed(self)
+    }
+
+    /// Requests, on the thread that lent the environment, the key of the miss that another
+    /// thread recorded (see [`ActionInputMetadata::request_through_discovery_env`]):
+    /// `env.lookup_deferring` registers the dependency, and defers it if it is not done, as
+    /// Java's `env.getValue` on the pool thread registers it (SkyframeInputMetadataProvider.java:92).
+    /// The context calls it before each read of the environment for input discovery, and
+    /// `ActionExecutionFunction` after `discover_inputs`. Nothing recorded: nothing to do. An
+    /// interrupt keeps the key for the next call.
+    ///
+    /// If the environment already holds the key's value (the key was requested earlier in this
+    /// compute, and the other thread's read of the graph found it rewound since), that value
+    /// goes into `skyframe_lookups`, so the next pass's lookup of the key is answered from it:
+    /// within one run Java's `env.getValue` of a key already requested returns the value it
+    /// holds, and the lookup keeps it (`value = localValue`, SkyframeInputMetadataProvider.java:101).
+    /// Without this a pass would miss the key again and again until it is done in the graph.
+    pub fn request_recorded_miss(
+        &self,
+        env: &mut Environment<'_>,
+    ) -> Result<(), blaze_skyframe::Interrupted> {
+        let Some(key) = self.discovery.lock().recorded.take() else {
+            return Ok(());
+        };
+        match env.lookup_deferring(std::slice::from_ref(&key)) {
+            Err(interrupted) => {
+                self.discovery.lock().recorded = Some(key);
+                Err(interrupted)
+            }
+            Ok(result) => {
+                if let Some(value) = result.get(&key) {
+                    self.skyframe_lookups.lock().insert(key, value);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Whether a thread other than the lending one missed in the current window: Java's
+    /// `env.getValue` of that thread returned null, so `valuesMissing()` is true for the
+    /// function even when the value is done by the time the lending thread requests it.
+    pub fn missed_off_thread(&self) -> bool {
+        self.discovery.lock().missed_off_thread
     }
 
     // Java: com/google/devtools/build/lib/skyframe/SkyframeInputMetadataProvider.java:165 SkyframeInputMetadataProvider.getInputMetadataChecked
     // Java: com/google/devtools/build/lib/skyframe/SkyframeInputMetadataProvider.java:60 SkyframeInputMetadataProvider.SkyframeLookup.<init>
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeInputMetadataProvider.java:65 SkyframeInputMetadataProvider.SkyframeLookup.tryLookup
     fn skyframe_input_metadata_provider_get_input_metadata_checked(
         &self,
         input: &ActionInputRef,
@@ -5278,12 +5339,23 @@ impl ActionInputMetadata {
     /// miss, so that a late lookup of the include scanner adds no edge), or if the value is
     /// still missing, `MissingDepExecException` (as an `io::Error`, see
     /// [`missing_dep_exec_exception`]).
+    // PORT: in Java a pool thread of the include scanner calls env.getValue itself (:92); here
+    // only the thread that lent the environment calls it. Another thread records the key, drops
+    // the environment and throws, and the lending thread requests the key after the scan
+    // (ActionInputMetadata::request_recorded_miss), because a request on a pool thread can
+    // evaluate or wait for a dep there (I3's answer rr2s3-f1-env-2026-12-24.md, (a)).
+    // DEVIATION: Java uses the value in two cases where here that scan ends with
+    // MissingDepExecException and input discovery makes a second pass: a value that became done
+    // between getExistingValue and the request, and a value the environment already holds (for
+    // example of a key this evaluation requested before and that was rewound since, so that
+    // getExistingValue misses it).
     // Java: com/google/devtools/build/lib/skyframe/SkyframeInputMetadataProvider.java:65 SkyframeInputMetadataProvider.SkyframeLookup.tryLookup
     fn request_through_discovery_env(
         &self,
         key: &blaze_skyframe::SkyKey,
     ) -> std::io::Result<blaze_skyframe::SkyValue> {
-        if self.skyframe_env_dropped.load(Ordering::SeqCst) {
+        let mut slot = self.discovery.lock();
+        if slot.env_dropped {
             return Err(missing_dep_exec_exception());
         }
         let requested = crate::discovery_env::try_get_discovery_env(|env| {
@@ -5295,10 +5367,20 @@ impl ActionInputMetadata {
             Some(Err(_)) => Err(std::io::Error::from(std::io::ErrorKind::Interrupted)),
             Some(Ok(None)) => {
                 // env = null; throw new MissingDepExecException().
-                self.skyframe_env_dropped.store(true, Ordering::SeqCst);
+                slot.env_dropped = true;
                 Err(missing_dep_exec_exception())
             }
-            None => Err(missing_dep_exec_exception()),
+            // Not the lending thread (see the PORT line above): the key is requested there.
+            // The lending thread itself lands here while a context call holds the lent
+            // environment (discovery_env::get_discovery_env takes it for the call): such a
+            // lookup (none is made today) is recorded as an off-thread miss, which costs one
+            // more pass.
+            None => {
+                slot.recorded = Some(key.clone());
+                slot.missed_off_thread = true;
+                slot.env_dropped = true;
+                Err(missing_dep_exec_exception())
+            }
         }
     }
 
@@ -5307,7 +5389,7 @@ impl ActionInputMetadata {
         // Java: `perBuildFileCache` is set by `SkyframeActionExecutor.configure`
         // (`configure_file_cache`, which every build calls before execution); read before that it
         // is null.
-        // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1035 SkyframeActionExecutor.configure
+        // From SkyframeActionExecutor.configure (SkyframeActionExecutor.java:1035).
         match &self.per_build {
             Some(per_build) => per_build.as_ref(),
             None => {
@@ -5324,15 +5406,27 @@ impl Drop for SkyframeAllowed<'_> {
     fn drop(&mut self) {
         self.0.allow_skyframe.store(false, Ordering::SeqCst);
         // this.env = null
-        self.0.skyframe_env_dropped.store(true, Ordering::SeqCst);
+        self.0.discovery.lock().env_dropped = true;
     }
+}
+
+/// See [`ActionInputMetadata::request_through_discovery_env`].
+struct DiscoverySlot {
+    /// `env == null`: outside [`ActionInputMetadata::with_skyframe_allowed`], and after the
+    /// first miss of the window.
+    env_dropped: bool,
+    /// The key of the miss on another thread, until the lending thread has requested it.
+    recorded: Option<blaze_skyframe::SkyKey>,
+    /// A thread other than the lending one missed in this window (it stays set after
+    /// `recorded` is taken).
+    missed_off_thread: bool,
 }
 
 /// See [`ActionInputMetadata::action_input_map_only`].
 pub struct ActionInputMapOnly<'a>(&'a ActionInputMetadata);
 
 impl InputMetadataProvider for ActionInputMapOnly<'_> {
-    // Java: com/google/devtools/build/lib/skyframe/ActionInputMetadataProvider.java:76 ActionInputMetadataProvider.getInputMetadataChecked
+    // From ActionInputMetadataProvider.getInputMetadataChecked (ActionInputMetadataProvider.java:76).
     fn get_input_metadata(
         &self,
         input: &ActionInputRef,
@@ -5578,11 +5672,20 @@ impl ActionExecutionContext for ActionExecutionContextImpl<'_> {
         ),
     ) {
         crate::discovery_env::get_discovery_env(|env| {
-            f(&mut crate::discovery_env::SkyframeDiscoveryEnvironment { env })
+            // The miss another thread recorded is requested first, so that what discovery
+            // reads here (valuesMissing() among it) counts it. An interrupt keeps the key;
+            // ActionExecutionFunction requests it again after discover_inputs and returns the
+            // interrupt.
+            let _ = self.input_metadata.request_recorded_miss(env);
+            let missed_off_thread = self.input_metadata.missed_off_thread();
+            f(&mut crate::discovery_env::SkyframeDiscoveryEnvironment {
+                env,
+                missed_off_thread,
+            })
         })
     }
 
-    // Java: com/google/devtools/build/lib/actions/ActionExecutionContext.java:369 ActionExecutionContext.getExecRoot
+    // From ActionExecutionContext.getExecRoot (ActionExecutionContext.java:369).
     fn get_exec_root(&self) -> &Path {
         &self.exec_root
     }
@@ -5630,7 +5733,7 @@ impl ActionExecutionContext for ActionExecutionContextImpl<'_> {
     /// PORT: the posted events hold the action (`ActionRef`); the metadata the strategies pass
     /// is the action this context was created for (a snapshot of it), so the context's own
     /// action is posted.
-    // Java: com/google/devtools/build/lib/exec/SpawnRunner.java:117 SpawnRunner.ProgressStatus.postTo
+    // From SpawnRunner.ProgressStatus.postTo (SpawnRunner.java:117).
     fn post_progress(&self, _action: &dyn ActionExecutionMetadata, progress: &ProgressStatus) {
         post_progress_status(self.get_event_handler(), self.action.clone(), progress);
     }
@@ -5736,7 +5839,7 @@ impl ActionExecutionContext for ActionExecutionContextImpl<'_> {
             }
         }
     }
-    // Java: com/google/devtools/build/lib/actions/ActionExecutionContext.java:358 ActionExecutionContext.getOutputMetadataStore
+    // From ActionExecutionContext.getOutputMetadataStore (ActionExecutionContext.java:358).
     fn reset_outputs(&self, outputs: &[ActionInputRef]) {
         let Some(store) = &self.output_metadata_store else {
             panic!("NullPointerException: no OutputMetadataStore during input discovery");
@@ -6234,7 +6337,7 @@ mod action_output_metadata_store_tests {
 
     /// The metadata of a declared symlink output is read with `readlink`, never by following the
     /// link: a dangling target is fine.
-    // Java: com/google/devtools/build/lib/skyframe/ActionOutputMetadataStore.java:475 ActionOutputMetadataStore.fileArtifactValueFromArtifact
+    // From ActionOutputMetadataStore.fileArtifactValueFromArtifact (ActionOutputMetadataStore.java:475).
     #[test]
     fn declared_symlink_output_has_unresolved_symlink_metadata() {
         let (_dir, symlink) = create_symlink_artifact();
@@ -6804,7 +6907,7 @@ mod action_input_map_tests {
 
 /// `profiler.profileAction(ProfilerTask.ACTION, mnemonic, describe(), primary output exec path,
 /// getOwnerLabelAsString(action), getOwnerConfigurationAsString(action))`.
-// Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1087 ActionRunner.run
+// From ActionRunner.run (SkyframeActionExecutor.java:1087).
 fn profile_action_scope(action: &dyn Action) -> blaze_util::profiler::SilentCloseable {
     let profiler = Profiler::instance();
     if !(profiler.is_active() && profiler.is_profiling(ProfilerTask::ACTION)) {
@@ -6852,7 +6955,7 @@ mod io_exception_text_tests {
     /// The input directory check's `IOException` as the action's message: `cause.toString()`
     /// with the class the native layer throws (ENOENT: `FileNotFoundException`, unix_jni.cc
     /// PostException). Before: "java.io.IOException: /ws/in (No such file or directory)".
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1755 SkyframeActionExecutor.checkForUnsoundDirectoryInputs
+    // From SkyframeActionExecutor.checkForUnsoundDirectoryInputs (SkyframeActionExecutor.java:1755).
     #[test]
     fn input_directory_check_io_exception_is_the_cause_to_string() {
         let e = super::input_directory_check_io_exception(&io::Error::new(
@@ -6878,7 +6981,7 @@ mod io_exception_text_tests {
 
     /// `"error '" + e.getMessage() + "'"` (FileStateValue.java:174). Before: "error
     /// 'Input/output error (os error 5)'".
-    // Java: com/google/devtools/build/lib/actions/FileStateValue.java:173 FileStateValue.createRegularFileStateValueFromPath
+    // From FileStateValue.createRegularFileStateValueFromPath (FileStateValue.java:173).
     #[test]
     fn no_longer_a_file_exception_has_the_exception_message() {
         let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
@@ -7108,6 +7211,240 @@ mod skyframe_input_metadata_provider_tests {
         // verify(env, never()).getValue(any()): the probe requested no dependency.
         assert!(graph.get_direct_deps(&SkyKey::new(ProbeKey)).is_empty());
     }
+
+    /// A miss on a thread other than the one that lent the environment (an include-scanner task
+    /// on its pool) does not call the environment: the key is recorded, the environment dropped
+    /// and `MissingDepExecException` thrown (Java's lookup after a miss,
+    /// SkyframeInputMetadataProvider.java:89-95). The lending thread then requests the key: the
+    /// dependency is registered and deferred, so `valuesMissing()` is true, which is what the
+    /// scanner's "Missing dep without skyframe request" check reads (LegacyIncludeScanner.java:619).
+    /// After the restart (`complete_deferred`) a second pass reads the value from the evaluator.
+    #[test]
+    fn blaze_only_a_miss_on_another_thread_is_requested_after_the_scan_and_a_second_pass_reads_it()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let (artifact, metadata, aev) = artifact_and_value(&dir);
+        let evaluator = Arc::new(StubbedEvaluator {
+            answers: vec![None, Some(aev.clone())],
+            lookups: AtomicUsize::new(0),
+        });
+        let mut simp = ActionInputMetadata::with_providers(None);
+        simp.evaluator = Some(evaluator.clone());
+        let simp = Arc::new(simp);
+        let input = artifact_input(&artifact);
+        let action_key = crate::keys::artifact_key(&artifact);
+
+        let graph = evaluate_probe(aev, move |env| {
+            {
+                let _unused = simp.with_skyframe_allowed();
+                crate::discovery_env::with_discovery_env(env, || {
+                    let e = std::thread::scope(|s| {
+                        s.spawn(|| {
+                            simp.skyframe_input_metadata_provider_get_input_metadata_checked(&input)
+                        })
+                        .join()
+                        .unwrap()
+                    })
+                    .unwrap_err();
+                    assert!(is_missing_dep_exec_exception(&e), "{e:?}");
+                });
+                simp.request_recorded_miss(env)
+                    .map_err(ComputeError::Interrupted)?;
+                assert!(
+                    env.values_missing(),
+                    "the miss on another thread registered no dependency"
+                );
+            }
+            env.complete_deferred().map_err(ComputeError::Interrupted)?;
+            assert!(!env.values_missing());
+            // The second pass.
+            {
+                let _unused = simp.with_skyframe_allowed();
+                let value = crate::discovery_env::with_discovery_env(env, || {
+                    simp.skyframe_input_metadata_provider_get_input_metadata_checked(&input)
+                });
+                assert_eq!(value.unwrap(), Some(metadata.clone()));
+            }
+            Ok(Some(Arc::new(())))
+        });
+
+        assert_eq!(
+            graph.get_direct_deps(&SkyKey::new(ProbeKey)),
+            vec![action_key]
+        );
+        assert_eq!(evaluator.lookups.load(Ordering::SeqCst), 2);
+    }
+
+    /// After the first miss every later lookup throws `MissingDepExecException` without the
+    /// environment (Java: `env` is null, SkyframeInputMetadataProvider.java:89-90), on any
+    /// thread, and records nothing more: the lending thread requests the first key alone.
+    #[test]
+    fn blaze_only_after_the_first_miss_later_lookups_throw_and_record_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (artifact, _metadata, aev) = artifact_and_value(&dir);
+        let evaluator = Arc::new(StubbedEvaluator {
+            answers: vec![None, None, None],
+            lookups: AtomicUsize::new(0),
+        });
+        let mut simp = ActionInputMetadata::with_providers(None);
+        simp.evaluator = Some(evaluator.clone());
+        let simp = Arc::new(simp);
+        let input = artifact_input(&artifact);
+        let action_key = crate::keys::artifact_key(&artifact);
+
+        let probe_key = action_key.clone();
+        let graph = evaluate_probe(aev, move |env| {
+            {
+                let _unused = simp.with_skyframe_allowed();
+                crate::discovery_env::with_discovery_env(env, || {
+                    let off_thread = || {
+                        std::thread::scope(|s| {
+                            s.spawn(|| {
+                                simp.skyframe_input_metadata_provider_get_input_metadata_checked(
+                                    &input,
+                                )
+                            })
+                            .join()
+                            .unwrap()
+                        })
+                    };
+                    let e = off_thread().unwrap_err();
+                    assert!(is_missing_dep_exec_exception(&e), "{e:?}");
+                    let e = off_thread().unwrap_err();
+                    assert!(is_missing_dep_exec_exception(&e), "{e:?}");
+                    // On the lending thread the environment would evaluate the dependency and
+                    // return its value; it is not called.
+                    let e = simp
+                        .skyframe_input_metadata_provider_get_input_metadata_checked(&input)
+                        .unwrap_err();
+                    assert!(is_missing_dep_exec_exception(&e), "{e:?}");
+                });
+                {
+                    let slot = simp.discovery.lock();
+                    assert_eq!(slot.recorded, Some(probe_key.clone()));
+                    assert!(slot.env_dropped);
+                }
+                simp.request_recorded_miss(env)
+                    .map_err(ComputeError::Interrupted)?;
+                assert!(simp.discovery.lock().recorded.is_none());
+                assert!(env.values_missing());
+            }
+            env.complete_deferred().map_err(ComputeError::Interrupted)?;
+            Ok(Some(Arc::new(())))
+        });
+
+        assert_eq!(
+            graph.get_direct_deps(&SkyKey::new(ProbeKey)),
+            vec![action_key]
+        );
+        assert_eq!(evaluator.lookups.load(Ordering::SeqCst), 3);
+    }
+
+    /// A miss on the thread that lent the environment requests the value as before this change:
+    /// the environment evaluates the dependency and the lookup returns its metadata
+    /// (SkyframeInputMetadataProvider.java:92); nothing is recorded and the environment is kept.
+    #[test]
+    fn blaze_only_a_miss_on_the_lending_thread_requests_the_value_as_today() {
+        let dir = tempfile::tempdir().unwrap();
+        let (artifact, metadata, aev) = artifact_and_value(&dir);
+        let evaluator = Arc::new(StubbedEvaluator {
+            answers: vec![None],
+            lookups: AtomicUsize::new(0),
+        });
+        let mut simp = ActionInputMetadata::with_providers(None);
+        simp.evaluator = Some(evaluator.clone());
+        let simp = Arc::new(simp);
+        let input = artifact_input(&artifact);
+        let action_key = crate::keys::artifact_key(&artifact);
+
+        let graph = evaluate_probe(aev, move |env| {
+            let _unused = simp.with_skyframe_allowed();
+            let value = crate::discovery_env::with_discovery_env(env, || {
+                simp.skyframe_input_metadata_provider_get_input_metadata_checked(&input)
+            });
+            assert_eq!(value.unwrap(), Some(metadata.clone()));
+            let slot = simp.discovery.lock();
+            assert!(slot.recorded.is_none());
+            assert!(!slot.missed_off_thread);
+            assert!(!slot.env_dropped);
+            Ok(Some(Arc::new(())))
+        });
+
+        assert_eq!(
+            graph.get_direct_deps(&SkyKey::new(ProbeKey)),
+            vec![action_key]
+        );
+        assert_eq!(evaluator.lookups.load(Ordering::SeqCst), 1);
+    }
+
+    /// An off-thread miss of a key that the environment already holds as done (requested
+    /// earlier in this compute, then seen rewound in the graph) defers nothing: the requested
+    /// value is kept, and the next pass's lookup of the key is answered from it without the
+    /// graph and without another miss, so the discovery loop has nothing to continue for. In
+    /// Java, `env.getValue` of a key already requested returns the value it holds
+    /// (SkyframeInputMetadataProvider.java:92, :101).
+    #[test]
+    fn blaze_only_a_miss_of_a_key_the_environment_holds_is_answered_from_it_in_the_next_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        let (artifact, metadata, aev) = artifact_and_value(&dir);
+        // One graph answer: a second read of the graph would panic.
+        let evaluator = Arc::new(StubbedEvaluator {
+            answers: vec![None],
+            lookups: AtomicUsize::new(0),
+        });
+        let mut simp = ActionInputMetadata::with_providers(None);
+        simp.evaluator = Some(evaluator.clone());
+        let simp = Arc::new(simp);
+        let input = artifact_input(&artifact);
+        let action_key = crate::keys::artifact_key(&artifact);
+
+        let probe_key = action_key.clone();
+        let graph = evaluate_probe(aev, move |env| {
+            // The environment holds the key as done.
+            let held = env
+                .get_values_and_exceptions(std::slice::from_ref(&probe_key))
+                .map_err(ComputeError::Interrupted)?;
+            assert!(held.get(&probe_key).is_some());
+            let off_thread = || {
+                std::thread::scope(|s| {
+                    s.spawn(|| {
+                        simp.skyframe_input_metadata_provider_get_input_metadata_checked(&input)
+                    })
+                    .join()
+                    .unwrap()
+                })
+            };
+            // First pass: the graph read misses on another thread.
+            {
+                let _unused = simp.with_skyframe_allowed();
+                crate::discovery_env::with_discovery_env(env, || {
+                    let e = off_thread().unwrap_err();
+                    assert!(is_missing_dep_exec_exception(&e), "{e:?}");
+                });
+                simp.request_recorded_miss(env)
+                    .map_err(ComputeError::Interrupted)?;
+                assert!(simp.missed_off_thread());
+                assert!(!env.values_missing(), "nothing is deferred");
+            }
+            env.complete_deferred().map_err(ComputeError::Interrupted)?;
+            // Second pass: answered from the kept value, no miss.
+            {
+                let _unused = simp.with_skyframe_allowed();
+                crate::discovery_env::with_discovery_env(env, || {
+                    assert_eq!(off_thread().unwrap(), Some(metadata.clone()));
+                });
+                assert!(!simp.missed_off_thread());
+                assert!(simp.discovery.lock().recorded.is_none());
+            }
+            Ok(Some(Arc::new(())))
+        });
+
+        assert_eq!(
+            graph.get_direct_deps(&SkyKey::new(ProbeKey)),
+            vec![action_key]
+        );
+        assert_eq!(evaluator.lookups.load(Ordering::SeqCst), 1);
+    }
 }
 
 #[cfg(test)]
@@ -7125,7 +7462,7 @@ mod progress_status_tests {
 
     /// `SpawnProgressEvent.postTo`: the progress of a download is posted as an
     /// `ActionProgressEvent` of the action, with the progress id, text and finished flag.
-    // Java: com/google/devtools/build/lib/exec/SpawnProgressEvent.java:44 SpawnProgressEvent.postTo
+    // From SpawnProgressEvent.postTo (SpawnProgressEvent.java:44).
     #[test]
     fn blaze_only_spawn_progress_posts_an_action_progress_event_of_the_action() {
         let out = output();
@@ -7153,7 +7490,7 @@ mod progress_status_tests {
     }
 
     /// The statuses that were posted before keep their events (`SpawnExecutingEvent.postTo`).
-    // Java: com/google/devtools/build/lib/exec/SpawnExecutingEvent.java:41 SpawnExecutingEvent.postTo
+    // From SpawnExecutingEvent.postTo (SpawnExecutingEvent.java:41).
     #[test]
     fn blaze_only_executing_status_still_posts_a_running_action_event() {
         let out = output();

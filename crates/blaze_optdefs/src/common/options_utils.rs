@@ -184,10 +184,30 @@ fn convert_options_path_fragment(path: &str) -> PathFragment {
 /// `StandardSystemProperty.USER_HOME.value()`: the JVM's `user.home`, as an internal string (the
 /// server decodes system properties with `sun.jnu.encoding`, ISO-8859-1).
 ///
+/// A `-Duser.home=` flag of the server sets the property (server-5's JDK record on the oracle's
+/// embedded JDK: with `-Duser.home=/sp-made-up-home` the JVM prints `user.home =
+/// /sp-made-up-home`; `~/.cache/blaze/work/server-5/jdk-props/flags.out` sha256
+/// a1862dedf0bf678ab0a46bd399566a1b957d1cb88ff03d9b7226348f73ca0841, summary
+/// `~/.cache/blaze/work/server-5/jdk-props/summary.txt` sha256
+/// ecb67479c559a46ca433a73986749f70fe42f02ebfc245a1f3d93037a9b5d43a), so the property map
+/// ([`blaze_util::system_properties`]) is read first, on every call as `USER_HOME.value()` reads
+/// it. Without the flag the reader supplies the JVM's own value, `jvm_default_user_home`.
+pub fn user_home() -> String {
+    blaze_util::system_properties::get("user.home").unwrap_or_else(jvm_default_user_home)
+}
+
+/// The JVM's own `user.home` when no flag sets it.
+///
 /// Java (JDK 25): java.base/unix/native/libjava/java_props_md.c GetJavaProperties: `pw_dir` of
 /// `getpwuid(getuid())`; if that is missing, empty or one character long, a non-empty `$HOME`
 /// instead; with neither, `pw_dir` if there is one, else "?".
-pub fn user_home() -> String {
+///
+/// For a user id without a passwd entry, the oracle's embedded JDK 25.0.2 gives "?" when HOME
+/// is unset and HOME's value when it is set (user id 54321 in a user namespace:
+/// `~/.cache/blaze/work/sweep-2/probe-user-name/user-name-output.txt` sha256
+/// a51696d203998e0c64e93f0f981f728565ac394f110042ea26cf1a8e56e7e14c, lines `env=clean` and
+/// `env=made-up`).
+fn jvm_default_user_home() -> String {
     // SAFETY: getpwuid returns NULL or a pointer to a passwd entry valid until the next call;
     // pw_dir is copied out at once.
     let pw_dir: Option<Vec<u8>> = unsafe {
@@ -205,8 +225,8 @@ pub fn user_home() -> String {
     let home = match pw_dir {
         Some(dir) if dir.len() >= 2 => dir,
         pw_dir => {
-            // If the OS supplied home directory is not defined or less than two characters
-            // long try HOME environment variable instead.
+            // No usable pw_dir (none, or under two bytes): a non-empty HOME wins; otherwise
+            // pw_dir as it is, or "?" when there is none (the record's `env=clean` line).
             match std::env::var_os("HOME") {
                 Some(env_home) if !env_home.is_empty() => {
                     std::os::unix::ffi::OsStrExt::as_bytes(env_home.as_os_str()).to_vec()

@@ -132,9 +132,11 @@ pub fn init_action_key_computer() {
 ///
 /// PORT: Rust's `str::parse::<i32>` accepts an optional `+` or `-` followed by the ASCII digits
 /// 0-9 and rejects a value outside the `i32` range; Blaze's strings are Latin-1. The panic text is
-/// the oracle's for `-DACTION_KEY_UNIQUIFIER=x` (server-5's system-property record 66591d1b, lines
-/// 151 and 168); the same text is formatted for every rejected value, though the forms for the
-/// empty value (a bare `-DACTION_KEY_UNIQUIFIER`) and for an out-of-range value have no record.
+/// the oracle's: for `-DACTION_KEY_UNIQUIFIER=x` (server-5's system-property record 66591d1b,
+/// lines 151 and 168), and for the empty value and the out-of-range value `99999999999`
+/// (server-5's `~/.cache/blaze/work/server-5/probe-sysprop/oracle-record-uq.txt`, sha256
+/// bd3c903e7afaef146bd1ada346945bbdcaee0dbf8bab808a376910f05795e53c, lines 19 and 36, 53 and 70).
+/// In all three the oracle exits 37 at the first use of the class, in the analysis of a genrule.
 fn parse_action_key_uniquifier(value: &str) -> i32 {
     value.parse::<i32>().unwrap_or_else(|_| {
         panic!(
@@ -962,5 +964,28 @@ mod tests {
     )]
     fn blaze_only_a_uniquifier_that_is_not_an_int_fails_the_initializer() {
         parse_action_key_uniquifier("x");
+    }
+
+    /// The oracle with `-DACTION_KEY_UNIQUIFIER=` (server-5's record oracle-record-uq.txt,
+    /// sha256 bd3c903e…, case uqe): exit code 37 (line 11), `java.lang.ExceptionInInitializerError`
+    /// (line 19), and the cause `java.lang.NumberFormatException: For input string: ""` (line 36).
+    #[test]
+    #[should_panic(
+        expected = "java.lang.ExceptionInInitializerError\nCaused by: java.lang.NumberFormatException: For input string: \"\""
+    )]
+    fn blaze_only_an_empty_uniquifier_fails_the_initializer() {
+        parse_action_key_uniquifier("");
+    }
+
+    /// The oracle with `-DACTION_KEY_UNIQUIFIER=99999999999`, above the int range (the same
+    /// record, case uqb): exit code 37 (line 45), `java.lang.ExceptionInInitializerError`
+    /// (line 53), and the cause `java.lang.NumberFormatException: For input string:
+    /// "99999999999"` (line 70).
+    #[test]
+    #[should_panic(
+        expected = "java.lang.ExceptionInInitializerError\nCaused by: java.lang.NumberFormatException: For input string: \"99999999999\""
+    )]
+    fn blaze_only_an_out_of_range_uniquifier_fails_the_initializer() {
+        parse_action_key_uniquifier("99999999999");
     }
 }

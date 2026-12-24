@@ -9,6 +9,7 @@ use blaze_exec::actions::{EnvironmentalExecException, ExecException, UserExecExc
 use blaze_exec::analysis::actions::get_input_path;
 use blaze_exec::exec::action_execution_context::ActionExecutionContext;
 use blaze_protos::failure_details::{self, FailureDetail, failure_detail::Category};
+use blaze_util::concurrent::executor::ExecutorService;
 use blaze_util::profiler::{Profiler, ProfilerTask};
 use blaze_vfs::{Path, PathFragment};
 use indexmap::IndexSet;
@@ -56,15 +57,18 @@ pub struct IncludeScannerSupplier {
     artifact_factory: Arc<ArtifactFactory>,
     /// `spawnIncludeScannerSupplier`, handed to every scanner.
     spawn_include_scanner: Arc<SpawnIncludeScanner>,
+    /// The pool of every scanner's visitor.
+    include_pool: Arc<dyn ExecutorService>,
+    should_shuffle: bool,
 }
 
 impl IncludeScannerSupplier {
     /// `output_path` is `directories.getOutputPath(execRoot.getBaseName())`.
-    ///
-    /// PORT: `includePool` and `shouldShuffle` are not taken (see [`LegacyIncludeScanner`]).
     // Java: com/google/devtools/build/lib/includescanning/IncludeScannerSupplier.java:86 IncludeScannerSupplier.<init>
     pub fn new(
         output_path: Path,
+        include_pool: Arc<dyn ExecutorService>,
+        should_shuffle: bool,
         exec_root: Path,
         artifact_factory: Arc<ArtifactFactory>,
         spawn_include_scanner: Arc<SpawnIncludeScanner>,
@@ -83,6 +87,8 @@ impl IncludeScannerSupplier {
             exec_root,
             artifact_factory,
             spawn_include_scanner,
+            include_pool,
+            should_shuffle,
         }
     }
 
@@ -109,6 +115,8 @@ impl IncludeScannerSupplier {
         let scanner = scanners.entry(key).or_insert_with_key(|key| {
             Arc::new(LegacyIncludeScanner::new(
                 include_parser,
+                self.include_pool.clone(),
+                self.should_shuffle,
                 self.include_parse_cache.clone(),
                 self.path_cache.clone(),
                 &key.quote_include_paths,
@@ -249,6 +257,11 @@ impl CppIncludeScanningContextImpl {
         Ok(Some(expanded))
     }
 
+    /// PORT: the inputs come in the order of `includes`, the order the scan added them in, which
+    /// changes from run to run on a pool; Java's come in the hash order of its concurrent set
+    /// (CppIncludeScanningContextImpl.java:68, :174-216). Their one reader,
+    /// `CppCompileAction.findUsedHeaders`, sorts them by exec path (CppCompileAction.java:585-591;
+    /// cpp_compile_action.rs:1864) before they go anywhere else, so no output shows the order.
     // Java: com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImpl.java:174 CppIncludeScanningContextImpl.collect
     fn collect(
         action_execution_context: &dyn ActionExecutionContext,
@@ -258,6 +271,7 @@ impl CppIncludeScanningContextImpl {
     ) -> Result<Vec<Artifact>, ExecException> {
         // Collect inputs and output
         let mut inputs = Vec::with_capacity(includes.len());
+        let mut illegal_absolute_include: Option<&Artifact> = None;
         for included in includes {
             // The include scanner adds the sources it scans to the includes, but the source file
             // is already a mandatory input of the action and thus doesn't need to be discovered.
@@ -275,19 +289,18 @@ impl CppIncludeScanningContextImpl {
                     continue;
                 }
                 // PORT: when two or more headers qualify, "illegal absolute path to include
-                // file" names the first in the order of `includes`, which here is the order the
-                // scan added them in. Java names the first in ConcurrentHashMap order of
-                // Artifact.hashCode (CppIncludeScanningContextImpl.java:68, :174-216;
-                // Artifact.java:701), so the port's choice is a different one.
-                return Err(ExecException::User(UserExecException::new(
-                    create_failure_detail(
-                        &format!(
-                            "illegal absolute path to include file: {}",
-                            get_input_path(action_execution_context, included)
-                        ),
-                        failure_details::include_scanning::Code::IllegalAbsolutePath,
-                    ),
-                )));
+                // file" names the one with the smallest exec path (Artifact.EXEC_PATH_COMPARATOR).
+                // Java names the first in ConcurrentHashMap order of Artifact.hashCode
+                // (CppIncludeScanningContextImpl.java:68, :174-216; Artifact.java:701), which
+                // the port does not reproduce; the order the scan adds them in changes from run
+                // to run on a pool, so the port fixes its choice (decisions 2026-12-23 17:29
+                // (d)). The loop goes on only to find that one.
+                if illegal_absolute_include
+                    .is_none_or(|i| Artifact::exec_path_comparator(included, i).is_lt())
+                {
+                    illegal_absolute_include = Some(included);
+                }
+                continue;
             }
             match included.get_parent() {
                 Some(parent) if parent.is_tree_artifact() => {
@@ -297,6 +310,17 @@ impl CppIncludeScanningContextImpl {
                 }
                 _ => inputs.push(included.clone()),
             }
+        }
+        if let Some(included) = illegal_absolute_include {
+            return Err(ExecException::User(UserExecException::new(
+                create_failure_detail(
+                    &format!(
+                        "illegal absolute path to include file: {}",
+                        get_input_path(action_execution_context, included)
+                    ),
+                    failure_details::include_scanning::Code::IllegalAbsolutePath,
+                ),
+            )));
         }
         Ok(inputs)
     }
@@ -456,3 +480,96 @@ fn create_failure_detail(
 // Java: com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java runs in
 // crates/blaze_sky_top/src/tests/cpp_include_scanning_context_impl_test.rs (it needs
 // BuildViewTestCase, which blaze_sky_top holds).
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blaze_actions::actions::artifact_factory::PackageRootLookup;
+    use blaze_cmdline::PackageIdentifier;
+    use blaze_events::{Clock, ExtendedEventHandler};
+    use blaze_exec::actions::{ActionExecutionMetadata, InputMetadataProvider, Spawn};
+    use blaze_exec::exec::action_execution_context::ActionContextRegistry;
+    use blaze_exec::exec::spawn_runner::ProgressStatus;
+    use blaze_exec::util::FileOutErr;
+    use blaze_vfs::{DigestHashFunction, FileSystemExt, FileSystemRef, InMemoryFileSystem, Root};
+    use indexmap::IndexMap;
+
+    struct NoPackageRoots;
+
+    impl PackageRootLookup for NoPackageRoots {
+        fn get_root_for_package(&self, _package_identifier: &PackageIdentifier) -> Option<Root> {
+            None
+        }
+    }
+
+    /// An execution context with only an exec root (no action file system, so an input's path
+    /// is its own).
+    struct ExecRootOnly {
+        exec_root: Path,
+    }
+
+    impl ActionContextRegistry for ExecRootOnly {}
+
+    impl ActionExecutionContext for ExecRootOnly {
+        fn get_exec_root(&self) -> &Path {
+            &self.exec_root
+        }
+        fn get_input_metadata_provider(&self) -> &dyn InputMetadataProvider {
+            unreachable!("getInputMetadataProvider")
+        }
+        fn get_file_out_err(&self) -> &FileOutErr {
+            unreachable!("getFileOutErr")
+        }
+        fn get_client_env(&self) -> &IndexMap<String, String> {
+            unreachable!("getClientEnv")
+        }
+        fn get_event_handler(&self) -> &dyn ExtendedEventHandler {
+            unreachable!("getEventHandler")
+        }
+        fn get_clock(&self) -> &dyn Clock {
+            unreachable!("getClock")
+        }
+        fn maybe_report_subcommand(&self, _spawn: &dyn Spawn, _spawn_runner: Option<&str>) {
+            unreachable!("maybeReportSubcommand")
+        }
+        fn post_progress(&self, _action: &dyn ActionExecutionMetadata, _progress: &ProgressStatus) {
+            unreachable!("postProgress")
+        }
+    }
+
+    /// Not oracle-checked; a choice of the port (decisions 2026-12-23 17:29 (d)). When two
+    /// included headers have an illegal absolute path, the error names the one with the
+    /// smallest exec path, whichever the scan added first. Java names the first in
+    /// ConcurrentHashMap order of `Artifact.hashCode` (CppIncludeScanningContextImpl.java:68,
+    /// :174-216).
+    #[test]
+    fn blaze_only_an_illegal_absolute_include_names_the_smallest_exec_path() {
+        let fs: FileSystemRef = Arc::new(InMemoryFileSystem::new(DigestHashFunction::Sha256));
+        let exec_root_parent = fs.get_path_fragment(&PathFragment::create("/e/execroot"));
+        let exec_root = exec_root_parent.get_relative(&PathFragment::create("_main"));
+        let artifact_factory = Arc::new(ArtifactFactory::new(exec_root_parent, "blaze-out"));
+        artifact_factory.set_package_roots(Arc::new(NoPackageRoots));
+        let absolute_root = Root::absolute_root(&fs);
+        let source = |path: &str| {
+            artifact_factory.get_source_artifact(&PathFragment::create(path), &absolute_root)
+        };
+        let main = source("/src/main.cc");
+        let mut includes = IndexSet::new();
+        includes.insert(main.clone());
+        includes.insert(source("/z/later.h"));
+        includes.insert(source("/a/first.h"));
+        includes.insert(source("/m/middle.h"));
+
+        let error = CppIncludeScanningContextImpl::collect(
+            &ExecRootOnly { exec_root },
+            &includes,
+            /* absolute_built_in_include_dirs= */ &[],
+            &main,
+        )
+        .expect_err("an illegal absolute path");
+        assert_eq!(
+            error.get_message(),
+            "illegal absolute path to include file: /a/first.h"
+        );
+    }
+}

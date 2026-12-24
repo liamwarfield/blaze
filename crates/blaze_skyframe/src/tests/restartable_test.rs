@@ -1903,3 +1903,123 @@ fn a_dep_requested_after_the_release_is_evaluated() {
         &[SkyKey::new(BNode("a")), SkyKey::new(RNode("r"))]
     );
 }
+
+// F-1 (b) of review engine-itemB (2026-12-24): the stop of a failed evaluation leaves a stack
+// parked as a frame alone, as it does a thread in a dependency wait. In Java no function runs
+// for such a stack: its top frame's function returned null for the dep, or its node was
+// committed before its parent's re-run was enqueued (ParallelEvaluatorContext.java:120-127), and
+// the stop interrupts only the threads that run a function (AbstractQueueVisitor.java:643-650).
+
+/// The interrupt status the calling thread has when `node`'s requests have returned, recorded
+/// into `seen`, with `entry` logged as `Spec::log_after_requests` does.
+fn record_interrupt_after_requests(
+    spec: &mut Spec,
+    node: &'static str,
+    entry: &'static str,
+    log: &Log,
+    seen: &Arc<Mutex<Option<bool>>>,
+) {
+    let log = log.clone();
+    let seen = seen.clone();
+    spec.after_requests.insert(
+        node,
+        Arc::new(move || {
+            log.lock().push(entry);
+            *seen.lock() = Some(blaze_shell::thread_interrupt::is_current_interrupted());
+        }),
+    );
+}
+
+/// Erratum 10's E3 graph (as in
+/// `inline_parent_continuation_runs_after_a_blocking_waiter_registered_later_at_one_thread`),
+/// with `Z` failing once its request for `B` is complete, without keep_going. `B`'s commit pushes
+/// `A` and then `Z`, so the stack that computes `B` inline under `A` parks for its return to `A`
+/// (`return_to_inline_parent_by_resume`), and `Z` runs first and fails: the stop finds that stack
+/// parked. `A`'s frame goes on after the stop (as in
+/// `a_resume_pushed_before_a_failure_without_keep_going_ends_the_evaluation_at_one_thread`) and
+/// finds its thread not interrupted. Not oracle-checked.
+#[test]
+fn blaze_only_a_stack_parked_for_its_return_to_an_inline_parent_at_the_stop_is_not_interrupted_at_one_thread()
+ {
+    let log: Log = Arc::default();
+    let seen: Arc<Mutex<Option<bool>>> = Arc::default();
+    let (error, log) = within(60, {
+        let log = log.clone();
+        let seen = seen.clone();
+        move || {
+            let spec = Spec::default()
+                .batch("P", vec![Dep::R("u"), Dep::B("Z"), Dep::B("A")])
+                .one_by_one("A", vec![Dep::B("B")])
+                .one_by_one("B", vec![Dep::R("c")])
+                .one_by_one("c", vec![Dep::R("u")])
+                .one_by_one("Z", vec![Dep::B("B")])
+                .log_after_requests("B", "B+", &log)
+                .log_after_requests("Z", "Z+", &log);
+            let mut spec = Spec {
+                throws_when_complete: ["Z"].into_iter().collect(),
+                ..spec
+            };
+            record_interrupt_after_requests(&mut spec, "A", "A+", &log, &seen);
+            let ev = evaluator(spec, &log);
+            let r = ev
+                .evaluate(&[SkyKey::new(RNode("P"))], &context(false, 1))
+                .unwrap();
+            (r.has_error(), log.lock().clone())
+        }
+    });
+    assert!(error, "{log:?}");
+    assert_eq!(
+        log.iter().take(9).copied().collect::<Vec<_>>(),
+        ["P", "A", "B", "c", "Z", "u", "c", "B+", "Z+"],
+        "B's commit parks the stack and Z fails first: {log:?}"
+    );
+    assert_eq!(
+        *seen.lock(),
+        Some(false),
+        "A's frame went on after the stop with its thread not interrupted: {log:?}"
+    );
+}
+
+/// The same graph with `u` failing, without keep_going: `B`'s single request of the restartable
+/// `c` parks its stack (the state-1 park, `park_for_outcomes` from `eval_dep`), and `u` fails on
+/// the continuer meanwhile, so the stop finds that stack parked. `B`'s frame goes on after the
+/// stop (its park ends with the abort) and finds its thread not interrupted. Not oracle-checked.
+#[test]
+fn blaze_only_a_stack_parked_on_a_single_restartable_request_at_the_stop_is_not_interrupted_at_one_thread()
+ {
+    let log: Log = Arc::default();
+    let seen: Arc<Mutex<Option<bool>>> = Arc::default();
+    let (error, log) = within(60, {
+        let log = log.clone();
+        let seen = seen.clone();
+        move || {
+            let spec = Spec::default()
+                .batch("P", vec![Dep::R("u"), Dep::B("Z"), Dep::B("A")])
+                .one_by_one("A", vec![Dep::B("B")])
+                .one_by_one("B", vec![Dep::R("c")])
+                .one_by_one("c", vec![Dep::R("u")])
+                .one_by_one("Z", vec![Dep::B("B")]);
+            let mut spec = Spec {
+                throws: ["u"].into_iter().collect(),
+                ..spec
+            };
+            record_interrupt_after_requests(&mut spec, "B", "B+", &log, &seen);
+            let ev = evaluator(spec, &log);
+            let r = ev
+                .evaluate(&[SkyKey::new(RNode("P"))], &context(false, 1))
+                .unwrap();
+            (r.has_error(), log.lock().clone())
+        }
+    });
+    assert!(error, "{log:?}");
+    assert_eq!(
+        log.iter().take(6).copied().collect::<Vec<_>>(),
+        ["P", "A", "B", "c", "Z", "u"],
+        "B parks on c and u fails on the continuer: {log:?}"
+    );
+    assert_eq!(
+        *seen.lock(),
+        Some(false),
+        "B's frame went on after the stop with its thread not interrupted: {log:?}"
+    );
+}

@@ -568,10 +568,14 @@ impl BuildEvent for TargetCompleteEvent {
         let filtered_important_artifacts = self.get_legacy_filtered_important_artifacts();
         for artifact in &filtered_important_artifacts {
             if artifact.is_directory() {
+                // TargetCompleteEvent.java:450-453: a checkNotNull, so a missing value is a
+                // NullPointerException with this message.
                 let metadata = self
                     .completion_context
                     .get_file_artifact_value(artifact)
-                    .unwrap_or_else(|| panic!("missing metadata for artifact: {artifact}"));
+                    .unwrap_or_else(|| {
+                        panic!("NullPointerException: missing metadata for artifact: {artifact}")
+                    });
                 builder
                     .directory_output
                     .push(new_file(artifact, metadata, None));

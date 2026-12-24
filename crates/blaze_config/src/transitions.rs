@@ -547,17 +547,66 @@ fn starlark_java_hash_code(v: Value) -> i32 {
         // The hash the transition computed when it was made.
         return transition.java_hash_code();
     }
+    if let Some(info) = blaze_starlark::structs::StarlarkInfo::from_value(v)
+        && let Some(schema) = blaze_starlark::structs::provider_schema(info.provider())
+    {
+        // An instance of a provider with a schema: `Arrays.hashCode(table)`, the table having one
+        // slot per field of the provider's sorted schema (StarlarkProvider.java:238), 0 for an
+        // unset field. The provider itself is not hashed.
+        // A depset field is stored as its NestedSet (StarlarkProvider.java:544-570
+        // optimizeField), and NestedSet keeps Object's hashCode, so that slot is an identity hash
+        // in Java; here it is the depset value's identity hash: per-run on both sides, and
+        // nothing more is claimed for it.
+        // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithSchema.java:229 StarlarkInfoWithSchema.hashCode
+        return java_list_hash_code(
+            schema
+                .0
+                .iter()
+                .map(|field| info.get_field(field).map_or(0, starlark_java_hash_code)),
+        );
+    }
+    if let Some(info) = blaze_starlark::structs::StarlarkInfo::from_value(v) {
+        // An instance of struct() or of a provider without a schema: StarlarkInfoNoSchema has no
+        // hashCode of its own, so StructImpl's.
+        return struct_impl_java_hash_code(info);
+    }
+    if let Some(hash_code) = blaze_starlark::java_object::java_hash_code(v) {
+        // A value whose type ports its hashCode in a crate above this one: struct's provider
+        // (BuiltinProvider.hashCode) and an exported StarlarkProvider (StarlarkProvider.hashCode).
+        return hash_code;
+    }
     // Every other class: Object.hashCode, the identity hash (None too: NoneType has no hashCode
     // of its own, net/starlark/java/eval/NoneType.java:28).
-    // PORT: java-identity-hash (see value_identity_hash_code). Some of these classes compute a
-    // value-based hashCode in Java that is not ported here and get the identity hash instead:
-    // Depset (its NestedSet, Depset.java:554), StructImpl and StarlarkInfoWithSchema (fields,
-    // StructImpl.java:122, StarlarkInfoWithSchema.java:229), StarlarkProvider (its key,
-    // StarlarkProvider.java:506), SelectorList (SelectorList.java:228), StarlarkFunction (its
-    // Symbol, StarlarkFunction.java:257), and the rule, aspect and attribute objects. Only the
-    // hex digits of a printed transition holding one differ; most of those chains end in an
-    // identity hash in Java too, so the digits change from run to run there as well.
+    // PORT: java-identity-hash (see value_identity_hash_code). What Java computes for the other
+    // classes a transition can hold, and how far this fallback is from it:
+    // - Depset (Depset.java:554, its NestedSet), an unexported StarlarkProvider
+    //   (StarlarkProvider.java:506, its identity token), StarlarkFunction
+    //   (StarlarkFunction.java:257, a Symbol whose owner holds a BzlLoadValue.Key) and the rule
+    //   and macro functions (StarlarkRuleClassFunctions.java:1700, :2016, a Symbol): Java's hash
+    //   is itself tied to one object in one run, so the identity hash is the port. A provider
+    //   exported from a .bzl loaded for MODULE.bazel or a module extension lands here too
+    //   (blaze_packages provider.rs, StarlarkProviderGen::java_hash_code).
+    // - SelectorList (SelectorList.java:228, over a Class's hash and the elements),
+    //   StarlarkDefinedAspect (StarlarkDefinedAspect.java:459, over its implementation function
+    //   and attributes) and Attribute (Attribute.java:1925, over its Type and properties): a
+    //   formula over values with one term that changes between runs. The printed number is not
+    //   reproducible in Java either, but within one run Java gives two equal values the same
+    //   number, and this fallback gives each object its own; two equal but separate such values
+    //   in one printed transition would show it.
     value_identity_hash_code(v)
+}
+
+/// `StructImpl.hashCode()`: `Objects.hashCode` (Arrays.hashCode) of the provider followed by each
+/// field name and its value, the names sorted. `fields()` is in that order (the sorted keys of
+/// StarlarkInfoNoSchema.getFieldNames), and a present field is never null.
+// Java: com/google/devtools/build/lib/packages/StructImpl.java:122 StructImpl.hashCode
+fn struct_impl_java_hash_code(info: &blaze_starlark::structs::StarlarkInfo<'_>) -> i32 {
+    let mut hashes = vec![starlark_java_hash_code(info.provider())];
+    for (name, value) in info.fields() {
+        hashes.push(java_internal_string_hash_code(name));
+        hashes.push(starlark_java_hash_code(value));
+    }
+    java_list_hash_code(hashes)
 }
 
 /// `RangeList.hashCode()`: a constant when empty, the start for one element, else
@@ -587,10 +636,10 @@ fn range_list_hash_code(range: &starlark::values::range::Range, v: Value) -> i32
 
 /// `Label.hashCode()`: `31 * (31 + name.hashCode()) + packageIdentifier.hashCode()`. The same
 /// formulas are ported in blaze_query_engine (java_concurrent_hash_map.rs), which this crate
-/// cannot depend on.
+/// cannot depend on. Public for blaze_packages (the hash of a `BzlLoadValue.Key`).
 // Java: com/google/devtools/build/lib/cmdline/Label.java:642 Label.hashCode
 // Java: com/google/devtools/build/lib/cmdline/Label.java:651 Label.hashCode(Object, Object)
-fn label_java_hash_code(label: &Label) -> i32 {
+pub fn label_java_hash_code(label: &Label) -> i32 {
     let result = 31i32.wrapping_add(java_internal_string_hash_code(label.get_name()));
     31i32
         .wrapping_mul(result)
@@ -1070,6 +1119,182 @@ mod java_to_string_tests {
             );
             assert_eq!(a, b);
             assert_ne!(a, c);
+        });
+    }
+}
+
+#[cfg(test)]
+mod schemaful_info_hash_tests {
+    use super::*;
+    use blaze_starlark::structs::ProviderSchema;
+    use blaze_starlark::structs::StarlarkInfo;
+    use starlark::starlark_simple_value;
+
+    /// Stands in for a provider declared with `fields = ["a", "b"]`: this crate cannot see
+    /// blaze_packages' StarlarkProvider, and the hash reads only the schema a provider provides.
+    #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
+    struct SchemaProvider;
+
+    starlark_simple_value!(SchemaProvider);
+
+    impl fmt::Display for SchemaProvider {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "<provider>")
+        }
+    }
+
+    #[starlark_value(type = "test_schema_provider")]
+    impl<'v> StarlarkValue<'v> for SchemaProvider {
+        fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+            demand.provide_value(ProviderSchema(
+                ["a", "b"].into_iter().map(Arc::<str>::from).collect(),
+            ));
+        }
+    }
+
+    /// `Arrays.hashCode(table)` with table `["x", null]`: `31 * (31 * 1 + "x".hashCode()) + 0`.
+    /// A one-char String hashes to its char, 'x' = 120. The provider is not part of the hash
+    /// (StarlarkInfoWithSchema.java:229).
+    #[test]
+    fn blaze_only_schemaful_instance_hashes_its_table_with_an_unset_field() {
+        starlark::environment::Module::with_temp_heap(|module| {
+            let heap = module.heap();
+            let provider = heap.alloc(SchemaProvider);
+            let v = heap.alloc(StarlarkInfo::new(
+                provider,
+                vec![("a".to_owned(), heap.alloc("x"))],
+            ));
+            assert_eq!(starlark_java_hash_code(v), 31 * (31 + 120));
+        });
+    }
+
+    /// Table `["x", 7]` through `Arrays.hashCode` (StarlarkInfoWithSchema.java:229): h = 1;
+    /// h = 31 * 1 + 120 = 151 for "x"; h = 31 * 151 + hash(7). The int is a StarlarkInt.Int32,
+    /// whose hashCode is `0x316c5239 * 7 ^ 0x67c4a7d5` (StarlarkInt.java:215).
+    #[test]
+    fn blaze_only_schemaful_instance_hashes_its_table_with_both_fields() {
+        starlark::environment::Module::with_temp_heap(|module| {
+            let heap = module.heap();
+            let provider = heap.alloc(SchemaProvider);
+            let v = heap.alloc(StarlarkInfo::new(
+                provider,
+                vec![
+                    ("b".to_owned(), heap.alloc(7)),
+                    ("a".to_owned(), heap.alloc("x")),
+                ],
+            ));
+            let seven = 0x316c5239i32.wrapping_mul(7) ^ 0x67c4a7d5;
+            assert_eq!(
+                starlark_java_hash_code(v),
+                (31i32 * (31 + 120)).wrapping_add(seven)
+            );
+        });
+    }
+}
+
+#[cfg(test)]
+mod struct_impl_hash_tests {
+    use super::*;
+    use blaze_starlark::java_object::JavaHashCode;
+    use blaze_starlark::java_object::java_hash_code;
+    use blaze_starlark::java_object::java_to_string;
+    use blaze_starlark::structs::StarlarkInfo;
+    use blaze_starlark::structs::StructProvider;
+    use starlark::starlark_simple_value;
+
+    /// Stands in for an exported provider without a schema whose `hashCode()` is 12345: this
+    /// crate cannot see blaze_packages' StarlarkProvider, and the hash reads only the hash a
+    /// provider provides.
+    #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
+    struct HashedProvider;
+
+    starlark_simple_value!(HashedProvider);
+
+    impl fmt::Display for HashedProvider {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "<provider>")
+        }
+    }
+
+    #[starlark_value(type = "test_hashed_provider")]
+    impl<'v> StarlarkValue<'v> for HashedProvider {
+        fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+            demand.provide_value(JavaHashCode(12345));
+        }
+    }
+
+    /// StructImpl.java:122-131: `Arrays.hashCode([provider, "a", "x", "b", 7])`, the fields
+    /// sorted by name whatever order they were given in. "a" hashes to 97, "b" to 98, "x" to
+    /// 120; 7 is a StarlarkInt.Int32 (StarlarkInt.java:215).
+    #[test]
+    fn blaze_only_schemaless_instance_hashes_its_provider_and_sorted_fields() {
+        starlark::environment::Module::with_temp_heap(|module| {
+            let heap = module.heap();
+            let provider = heap.alloc(HashedProvider);
+            let v = heap.alloc(StarlarkInfo::new(
+                provider,
+                vec![
+                    ("b".to_owned(), heap.alloc(7)),
+                    ("a".to_owned(), heap.alloc("x")),
+                ],
+            ));
+            let seven = 0x316c5239i32.wrapping_mul(7) ^ 0x67c4a7d5;
+            assert_eq!(
+                starlark_java_hash_code(v),
+                java_list_hash_code([12345, 97, 120, 98, seven])
+            );
+        });
+    }
+
+    /// Two separate `struct(a = 1)` values: Java gives equal objects one hash within a run
+    /// (StructImpl.java:122-131 over `StructProvider.STRUCT`, whose hash is its Class's,
+    /// BuiltinProvider.java:64-65), where the identity fallback gave each its own.
+    #[test]
+    fn blaze_only_equal_structs_hash_equal() {
+        starlark::environment::Module::with_temp_heap(|module| {
+            let heap = module.heap();
+            let provider = heap.alloc(StructProvider);
+            let a = heap.alloc(StarlarkInfo::new(
+                provider,
+                vec![("a".to_owned(), heap.alloc(1))],
+            ));
+            let b = heap.alloc(StarlarkInfo::new(
+                provider,
+                vec![("a".to_owned(), heap.alloc(1))],
+            ));
+            let c = heap.alloc(StarlarkInfo::new(
+                provider,
+                vec![("a".to_owned(), heap.alloc(2))],
+            ));
+            let provider_hash = java_hash_code(provider).expect("struct's provider has a hash");
+            let one = 0x316c5239i32 ^ 0x67c4a7d5;
+            assert_eq!(
+                starlark_java_hash_code(a),
+                java_list_hash_code([provider_hash, 97, one])
+            );
+            assert_eq!(starlark_java_hash_code(a), starlark_java_hash_code(b));
+            assert_ne!(starlark_java_hash_code(a), starlark_java_hash_code(c));
+        });
+    }
+
+    /// One `StructProvider` hash per process, the same in its `toString` (Object.toString over
+    /// BuiltinProvider.hashCode) and in a struct's hash, and the same for two provider values,
+    /// as Java's one `STRUCT` singleton has one hash.
+    #[test]
+    fn blaze_only_struct_provider_hash_is_its_to_string_hash() {
+        starlark::environment::Module::with_temp_heap(|module| {
+            let heap = module.heap();
+            let p1 = heap.alloc(StructProvider);
+            let p2 = heap.alloc(StructProvider);
+            let hash = java_hash_code(p1).expect("struct's provider has a hash");
+            assert_eq!(java_hash_code(p2), Some(hash));
+            assert_eq!(
+                java_to_string(p1),
+                Some(blaze_util::java_class::object_to_string(
+                    "com.google.devtools.build.lib.packages.StructProvider",
+                    hash
+                ))
+            );
         });
     }
 }

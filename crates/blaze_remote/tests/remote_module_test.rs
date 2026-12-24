@@ -707,6 +707,41 @@ fn bazel_output_service_no_remote_cache_exit() {
     output_service_server.shutdown_now();
 }
 
+/// Not a Java test. `RemoteActionContextProvider.getRemoteExecutionService` registers the
+/// service on the command's event bus where it creates it, once (RemoteActionContextProvider
+/// .java:156-189): `beforeCommand` alone registers nothing (with a disk cache and no rewinding,
+/// setup does not ask for the service), the first call registers one subscriber, a second call
+/// none. Not oracle-checked.
+#[test]
+fn blaze_only_remote_execution_service_is_registered_once_where_it_is_created() {
+    let env = TestEnv::new();
+    let disk_cache_dir = env.root.get_relative_str("disk_cache");
+    let remote_options = parse_remote_options(&[&format!(
+        "--disk_cache={}",
+        disk_cache_dir.get_path_string()
+    )]);
+    let registered = Arc::new(AtomicUsize::new(0));
+    let counted = registered.clone();
+    let mut environment = env.environment(remote_options);
+    environment.hooks.register_event_subscriber = Some(Arc::new(
+        move |_subscriber: Arc<dyn blaze_events::EventBus>| {
+            counted.fetch_add(1, Ordering::SeqCst);
+        },
+    ));
+
+    let module = RemoteModule::before_command(environment).unwrap();
+    assert_eq!(registered.load(Ordering::SeqCst), 0);
+
+    let provider = module
+        .get_action_context_provider()
+        .expect("actionContextProvider");
+    let first = provider.get_remote_execution_service();
+    assert_eq!(registered.load(Ordering::SeqCst), 1);
+    let second = provider.get_remote_execution_service();
+    assert!(Arc::ptr_eq(&first, &second));
+    assert_eq!(registered.load(Ordering::SeqCst), 1);
+}
+
 #[test]
 fn disk_cache_garbage_collection_idle_task_disabled() {
     let env = TestEnv::new();

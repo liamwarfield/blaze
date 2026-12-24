@@ -23,6 +23,7 @@ use blaze_exec::exec::module_action_context_registry::RegisteredContext;
 use blaze_exec::exec::single_build_file_cache::SingleBuildFileCache;
 use blaze_exec::exec::spawn_log_context::SpawnLogContext;
 use blaze_optdefs::command::test_summary_options::TestSummaryOptions;
+use blaze_optdefs::misc::include_scanning_options::IncludeScanningOptions;
 use blaze_skyframe::EvaluatorBuilder;
 use blaze_vfs::Path;
 
@@ -47,8 +48,11 @@ pub struct ExecutionSetup {
     pub workspace: Path,
     /// `--experimental_sibling_repository_layout`.
     pub sibling_repository_layout: bool,
-    /// `--experimental_remote_include_extraction_size_threshold` (`IncludeScanningOptions`).
-    pub remote_include_extraction_size_threshold: i32,
+    /// The build request's `IncludeScanningOptions` (IncludeScanningModule's lifecycle manager).
+    pub include_scanning_options: IncludeScanningOptions,
+    /// `--experimental_async_execution` (`BuildRequestOptions`), false when the command has
+    /// none (`IncludeScanningModule.useAsyncExecution`).
+    pub use_async_execution: bool,
 }
 
 /// The prepared execution of the command.
@@ -291,7 +295,8 @@ pub fn prepare_execution(
         workspace_status_command,
         workspace,
         sibling_repository_layout,
-        remote_include_extraction_size_threshold,
+        include_scanning_options,
+        use_async_execution,
     } = setup;
     // IncludeScanningModule.executorInit: `lifecycleManager = new IncludeScannerLifecycleManager(
     // ...)`, added as an executor lifecycle listener (below, once the execution exists).
@@ -299,7 +304,8 @@ pub fn prepare_execution(
     let include_scanner_lifecycle_manager = Arc::new(
         blaze_rules::includescanning::IncludeScannerLifecycleManager::new(
             artifact_factory.clone(),
-            remote_include_extraction_size_threshold,
+            &include_scanning_options,
+            use_async_execution,
             // `env.getOutputService().isLocalOnly()`: `LocalOutputService` exactly when the remote
             // module has no output checker (RemoteModuleContributions::output_checker).
             config.remote.output_checker.is_none(),
@@ -404,5 +410,11 @@ impl blaze_buildtool::buildtool::execution_tool::ExecutorLifecycleListener
     // Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:279 IncludeScanningModule.IncludeScannerLifecycleManager.executionPhaseStarting
     fn execution_phase_starting(&self) {
         self.0.execution_phase_starting();
+    }
+
+    /// `executionPhaseEnding` (IncludeScanningModule.java:315; the marker is on
+    /// `IncludeScannerLifecycleManager::execution_phase_ending`).
+    fn execution_phase_ending(&self) {
+        self.0.execution_phase_ending();
     }
 }

@@ -1063,33 +1063,6 @@ fn make_map_from_map_entries(entries: &[(String, String)]) -> IndexMap<String, S
     result.into_iter().collect()
 }
 
-/// `System.getProperty("user.name")` (`UserUtils.getUserName()`): the JVM sets it from
-/// `getpwuid(getuid())->pw_name`, or "?" when there is no passwd entry.
-// Java: com/google/devtools/build/lib/util/UserUtils.java:37 UserUtils.getUserName
-fn user_name() -> String {
-    // SAFETY: getpwuid_r writes into the provided buffers; result is checked before use.
-    unsafe {
-        let mut pwd: libc::passwd = std::mem::zeroed();
-        let mut buf = vec![0 as libc::c_char; 16384];
-        let mut result: *mut libc::passwd = std::ptr::null_mut();
-        let rc = libc::getpwuid_r(
-            libc::getuid(),
-            &mut pwd,
-            buf.as_mut_ptr(),
-            buf.len(),
-            &mut result,
-        );
-        if rc != 0 || result.is_null() || pwd.pw_name.is_null() {
-            return "?".to_string();
-        }
-        // A JVM property from the platform: an internal string in the server's Latin-1 locale.
-        blaze_util::string_encoding::platform_to_internal(std::os::unix::ffi::OsStrExt::from_bytes(
-            std::ffi::CStr::from_ptr(pwd.pw_name).to_bytes(),
-        ))
-        .into_owned()
-    }
-}
-
 /// `OptionsUtils.asShellEscapedString(options)`.
 // Java: com/google/devtools/build/lib/util/OptionsUtils.java:54 OptionsUtils.asShellEscapedString
 pub(crate) fn as_shell_escaped_string(options: &OptionsParsingResult) -> String {
@@ -1965,7 +1938,7 @@ impl BepCommandSupport {
                     .get_workspace()
                     .map(|w| w.get_path_string().to_string()),
                 host: blaze_sky_top::skyframe_executor::short_host_name(),
-                user: user_name(),
+                user: blaze_util::user_utils::get_user_name(),
                 targets: Vec::new(),
             }),
             build_starting_posted: AtomicBool::new(false),
@@ -2266,7 +2239,7 @@ impl BepCommandSupport {
                 .get_workspace()
                 .map(|w| w.get_path_string().to_string()),
             host,
-            user: user_name(),
+            user: blaze_util::user_utils::get_user_name(),
             targets: targets.to_vec(),
         };
         self.post(Arc::new(BuildStartingEvent::create(data)));
@@ -2844,7 +2817,8 @@ impl BuildEventHooks for BepCommandSupport {
         use blaze_actions::analysis::workspace_status_action::WorkspaceStatusActionFactory as _;
         let factory =
             blaze_actions::bazel::bazel_workspace_status_module::BazelStatusActionFactory {
-                username: user_name(),
+                // USER_NAME.value() (BazelWorkspaceStatusModule.java:283).
+                username: blaze_util::user_utils::user_name_property(),
                 hostname: blaze_sky_top::skyframe_executor::short_host_name(),
             };
         let workspace_status: IndexMap<String, String> = factory
@@ -2905,9 +2879,9 @@ fn actual_target(skyframe_executor: &SkyframeExecutor, label: &Label, original: 
         .unwrap_or_else(|| panic!("NullPointerException: target {label}"))
 }
 
-/// The build events of a command that does not build (`QueryEnvironmentBasedCommand.exec`,
-/// `FetchCommand.exec`, `ModCommand.exec`): `NoBuildEvent(commandName, commandStartTime,
-/// separateFinishedEvent=true, showProgress=true, id=null)` before the command's work and
+/// The build events of `query` (`QueryEnvironmentBasedCommand.exec`, whose only subclass is
+/// `QueryCommand`): `NoBuildEvent(commandName, commandStartTime, separateFinishedEvent=true,
+/// showProgress=true, id=null)` before the command's work, then the FINISH phase mark and
 /// `NoBuildRequestFinishedEvent(exitCode, now)` after it.
 // Java: com/google/devtools/build/lib/runtime/commands/QueryEnvironmentBasedCommand.java:80 QueryEnvironmentBasedCommand.exec
 pub(crate) fn exec_with_no_build_events(
@@ -2930,10 +2904,15 @@ pub(crate) fn exec_with_no_build_events(
     }
     let result = exec_internal(env);
     // Java: com/google/devtools/build/lib/runtime/commands/QueryEnvironmentBasedCommand.java:91 QueryEnvironmentBasedCommand.exec
-    // PORT: FetchCommand and ModCommand do not mark the phase; neither analyzes, so the profiler
-    // is inactive for them (tracerEnabled) and this is a no-op.
-    blaze_util::profiler::Profiler::instance()
-        .mark_phase(blaze_util::profiler::ProfilePhase::FINISH);
+    if let Err(blaze_util::thread_interrupt::InterruptedException) =
+        blaze_util::profiler::Profiler::instance()
+            .mark_phase(blaze_util::profiler::ProfilePhase::FINISH)
+    {
+        return report_and_create_interrupt_result(
+            env.get_reporter().as_ref(),
+            "Profile finish operation interrupted",
+        );
+    }
     if let Some(bep) = env.get_bep() {
         bep.post_no_build_request_finished_event(
             result.get_exit_code(),
@@ -2945,6 +2924,19 @@ pub(crate) fn exec_with_no_build_events(
         handler.no_build_finished();
     }
     result
+}
+
+/// The error event `message`, and the command's result with the INTERRUPTED exit code and
+/// `message`.
+// Java: com/google/devtools/build/lib/runtime/commands/QueryEnvironmentBasedCommand.java:287 QueryEnvironmentBasedCommand.reportAndCreateInterruptResult
+fn report_and_create_interrupt_result(
+    reporter: &dyn blaze_events::EventHandler,
+    message: &str,
+) -> crate::command::BlazeCommandResult {
+    reporter.handle(&Event::error(message));
+    crate::command::BlazeCommandResult::detailed_exit_code(
+        crate::interrupted_failure_details::detailed_exit_code(message),
+    )
 }
 
 /// The runtime's `BuildEventArtifactUploaderFactoryMap` as `BuildEventServiceModule.beforeCommand`
@@ -3122,6 +3114,31 @@ impl BuildEventOutputStreamFactory for BuildEventOutputStreamFactoryImpl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// QueryEnvironmentBasedCommand.java:91-94, :287-291: an interrupted `markPhase(FINISH)`
+    /// reports "Profile finish operation interrupted" as an error, and the command's result has
+    /// the INTERRUPTED exit code with that message.
+    #[test]
+    fn blaze_only_an_interrupted_profile_finish_reports_and_returns_interrupted() {
+        let events = blaze_events::StoredEventHandler::new();
+        let result =
+            report_and_create_interrupt_result(&events, "Profile finish operation interrupted");
+        let events = events.get_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].get_kind(), blaze_events::EventKind::Error);
+        assert_eq!(
+            events[0].get_message(),
+            "Profile finish operation interrupted"
+        );
+        assert_eq!(
+            result.get_exit_code(),
+            crate::exit_code::ExitCode::INTERRUPTED
+        );
+        assert_eq!(
+            result.get_failure_detail().map(|f| f.message.as_str()),
+            Some("Profile finish operation interrupted")
+        );
+    }
 
     #[test]
     fn build_metadata_map_is_sorted_and_later_entries_win() {

@@ -1,5 +1,9 @@
 #!/bin/bash
 # Usage: scripts/java-exception-probe run [--out DIR] [QUALIFIED_NAME...]
+#        scripts/java-exception-probe simple-names [--out DIR] [BINARY_NAME...]
+#        scripts/java-exception-probe digest-into [--out DIR]
+#        scripts/java-exception-probe user-name [--out DIR]
+#        scripts/java-exception-probe class-cast [--out DIR]
 #        scripts/java-exception-probe help
 #
 # Resolves Java exception class names with the oracle's embedded JDK and the oracle's
@@ -10,19 +14,316 @@
 # has none). With no names, checks
 # the default list: the classes of blaze_util::java_exception's table.
 #
+# `simple-names`: prints, per binary name, Class.getName() and Class.getSimpleName() (output in
+# DIR/simple-names-output.txt). With no names, checks JDK classes only: top-level classes
+# (java.lang.String, java.lang.IllegalStateException), member classes nested one deep
+# (java.util.Map$Entry, java.lang.Character$UnicodeBlock) and two deep
+# (java.lang.ProcessBuilder$Redirect$Type, java.lang.Thread$Builder$OfVirtual).
+#
+# `digest-into`: calls MessageDigest.digest(byte[], int, int) for SHA-256, SHA-1 and MD5, and
+# Bazel's Fingerprint.digestAndReset(byte[], int, int) (Fingerprint(SHA256), Fingerprint(SHA1)),
+# after adding the bytes "abc", on five cases: a len one short of the digest, a buffer too small
+# for offset + len, offset -1, offset Integer.MIN_VALUE, and a len longer than the digest into a
+# buffer filled with 0x5a. Per case it prints the outcome (the count returned, "-" for
+# Fingerprint's void method, or the throwable's toString() and its cause's), the buffer in hex,
+# and the digest taken right after, which equals input-digest when the state was kept and
+# empty-digest when it was reset. Output in DIR/digest-into-output.txt (default DIR
+# ~/.cache/blaze/work/sweep-2/probe-digest-into); the mode stops without running when that file
+# is already there.
+#
+# `user-name`: prints System.getProperty("user.name") and ("user.home") of the embedded java run
+# as user id 54321 and group id 54321 in a new user namespace (`unshare --user
+# --map-user=54321 --map-group=54321`, no root needed). It refuses to run when `getent passwd
+# 54321` finds an entry, outside the namespace or inside it, so the id has no passwd entry. Two
+# runs: `env=clean` (environment emptied but PATH=/usr/bin:/bin, so no HOME, USER or LOGNAME)
+# and `env=made-up` (also HOME=/blaze-probe-home, USER=blaze-probe-user,
+# LOGNAME=blaze-probe-user), to show whether the environment changes either property. Nothing
+# of the real user is passed in or printed. Output in DIR/user-name-output.txt (default DIR
+# ~/.cache/blaze/work/sweep-2/probe-user-name).
+#
+# `class-cast`: casts, with a plain Java cast (bytecode checkcast, not Class.cast), through an
+# Object: (1) an instance of the probe's own class blazeprobe.CastFrom to the probe's own
+# blazeprobe.CastTo (two application classes on the class path), (2) an instance of the member
+# class blazeprobe.CastFrom$Inner to blazeprobe.CastTo, and (3) blazeprobe.CastFrom to
+# java.lang.String (a control: an application-to-bootstrap form, which has records already).
+# Per case it prints the exception's class name and getMessage(). Output in
+# DIR/class-cast-output.txt (default DIR ~/.cache/blaze/work/sweep-2/probe-class-cast).
+#
+# `user-name` and `class-cast` stop without running when their output file is already there;
+# they run java from inside DIR with a relative class path, and refuse to keep an output that
+# contains the home directory's path (the text is left in the .tmp file, not the output).
+#
 # Writes the probe's Java source, classes and output under DIR (default
 # ~/.cache/blaze/work/sweep-2/probe-java-exception). Compiles with the compiler module of the
 # system `java` (25) against the jar; runs with the install base's embedded java. It starts no
 # Bazel server (only that java runs); no network, no Cargo.
 set -euo pipefail
 case "${1:-help}" in
-  help|-h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  help|-h|--help) sed -n '2,59p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   run) shift ;;
+  simple-names) shift; mode=simple-names ;;
+  digest-into) shift; mode=digest-into ;;
+  user-name) shift; mode=user-name ;;
+  class-cast) shift; mode=class-cast ;;
   *) echo "java-exception-probe: unknown command $1; see help" >&2; exit 2 ;;
 esac
+mode="${mode:-run}"
 out="$HOME/.cache/blaze/work/sweep-2/probe-java-exception"
 if [[ "${1:-}" == "--out" ]]; then out="$2"; shift 2; fi
 names=("$@")
+base="$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9"
+java_bin="$base/embedded_tools/jdk/bin/java"
+java_version() {
+  "$java_bin" -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java.version = //p'
+}
+# Moves DIR/$1.tmp to DIR/$1 unless it contains the home directory's path.
+keep_output() {
+  if grep -qF "$HOME" "$out/$1.tmp"; then
+    echo "java-exception-probe: $out/$1.tmp contains the home path; not kept" >&2
+    exit 1
+  fi
+  mv "$out/$1.tmp" "$out/$1"
+  cat "$out/$1"
+}
+if [[ "$mode" == user-name || "$mode" == class-cast ]]; then
+  [[ "$out" == "$HOME/.cache/blaze/work/sweep-2/probe-java-exception" ]] \
+    && out="$HOME/.cache/blaze/work/sweep-2/probe-$mode"
+  if [[ ${#names[@]} -ne 0 ]]; then
+    echo "java-exception-probe: $mode takes no names" >&2; exit 2
+  fi
+  if [[ -e "$out/$mode-output.txt" ]]; then
+    echo "java-exception-probe: $out/$mode-output.txt is already there; not run" >&2
+    exit 1
+  fi
+  mkdir -p "$out/$mode-classes"
+fi
+if [[ "$mode" == user-name ]]; then
+  ns=(unshare --user --map-user=54321 --map-group=54321)
+  rc_out=0; getent passwd 54321 > /dev/null || rc_out=$?
+  rc_in=0; "${ns[@]}" getent passwd 54321 > /dev/null || rc_in=$?
+  if [[ "$rc_out" -ne 2 || "$rc_in" -ne 2 ]]; then
+    echo "java-exception-probe: getent passwd 54321 gave $rc_out outside, $rc_in inside" \
+      "(2, not found, is needed); not run" >&2
+    exit 1
+  fi
+  cat > "$out/UserNameProbe.java" <<'JAVA'
+public class UserNameProbe {
+  public static void main(String[] args) {
+    System.out.println(
+        "user.name=" + System.getProperty("user.name")
+            + "\tuser.home=" + System.getProperty("user.home"));
+  }
+}
+JAVA
+  java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -d "$out/user-name-classes" \
+    "$out/UserNameProbe.java"
+  cd "$out"
+  { echo "# java.version=$(java_version)"
+    echo "# id -u=$("${ns[@]}" id -u) id -g=$("${ns[@]}" id -g) getent-passwd-54321-rc=$rc_in"
+    printf 'env=clean\t'
+    "${ns[@]}" env -i PATH=/usr/bin:/bin "$java_bin" -cp user-name-classes UserNameProbe 2>&1
+    printf 'env=made-up\t'
+    "${ns[@]}" env -i PATH=/usr/bin:/bin HOME=/blaze-probe-home USER=blaze-probe-user \
+      LOGNAME=blaze-probe-user "$java_bin" -cp user-name-classes UserNameProbe 2>&1
+  } > "$out/user-name-output.txt.tmp"
+  keep_output user-name-output.txt
+  exit 0
+fi
+if [[ "$mode" == class-cast ]]; then
+  mkdir -p "$out/blazeprobe"
+  cat > "$out/blazeprobe/ClassCastProbe.java" <<'JAVA'
+package blazeprobe;
+
+class CastFrom {
+  static class Inner {}
+}
+
+class CastTo {}
+
+public class ClassCastProbe {
+  static void print(String name, Throwable e) {
+    System.out.println(
+        "case=" + name + "\tclass=" + e.getClass().getName() + "\tmessage=" + e.getMessage());
+  }
+
+  public static void main(String[] args) {
+    Object from = new CastFrom();
+    Object inner = new CastFrom.Inner();
+    try {
+      CastTo to = (CastTo) from;
+      System.out.println("case=app-to-app\tno exception: " + to);
+    } catch (ClassCastException e) {
+      print("app-to-app", e);
+    }
+    try {
+      CastTo to = (CastTo) inner;
+      System.out.println("case=member-to-app\tno exception: " + to);
+    } catch (ClassCastException e) {
+      print("member-to-app", e);
+    }
+    try {
+      String to = (String) from;
+      System.out.println("case=app-to-bootstrap\tno exception: " + to);
+    } catch (ClassCastException e) {
+      print("app-to-bootstrap", e);
+    }
+  }
+}
+JAVA
+  java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -d "$out/class-cast-classes" \
+    "$out/blazeprobe/ClassCastProbe.java"
+  cd "$out"
+  { echo "# java.version=$(java_version)"
+    "$java_bin" -cp class-cast-classes blazeprobe.ClassCastProbe 2>&1
+  } > "$out/class-cast-output.txt.tmp"
+  keep_output class-cast-output.txt
+  exit 0
+fi
+if [[ "$mode" == digest-into ]]; then
+  [[ "$out" == "$HOME/.cache/blaze/work/sweep-2/probe-java-exception" ]] \
+    && out="$HOME/.cache/blaze/work/sweep-2/probe-digest-into"
+  if [[ ${#names[@]} -ne 0 ]]; then
+    echo "java-exception-probe: digest-into takes no names" >&2; exit 2
+  fi
+  if [[ -e "$out/digest-into-output.txt" ]]; then
+    echo "java-exception-probe: $out/digest-into-output.txt is already there; not run" >&2
+    exit 1
+  fi
+  jar="$base/A-server.jar"
+  mkdir -p "$out/digest-into-classes"
+  cat > "$out/DigestIntoProbe.java" <<'JAVA'
+import com.google.devtools.build.lib.util.Fingerprint;
+import com.google.devtools.build.lib.vfs.DigestHashFunction;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Arrays;
+import java.util.HexFormat;
+
+public class DigestIntoProbe {
+  static final byte[] INPUT = "abc".getBytes(StandardCharsets.US_ASCII);
+  static final String[] CASES = {
+    "short-len", "small-buffer", "negative-offset", "min-offset", "long-len"
+  };
+
+  interface Target {
+    String digestInto(byte[] buf, int offset, int len) throws Exception;
+
+    byte[] digestAfter();
+  }
+
+  static String hex(byte[] b) {
+    return HexFormat.of().formatHex(b);
+  }
+
+  static void runCase(String prefix, String name, int n, Target t) {
+    int size;
+    int offset;
+    int len;
+    switch (name) {
+      case "short-len" -> { size = n; offset = 0; len = n - 1; }
+      case "small-buffer" -> { size = n; offset = 1; len = n; }
+      case "negative-offset" -> { size = n + 1; offset = -1; len = n; }
+      case "min-offset" -> { size = n; offset = Integer.MIN_VALUE; len = n; }
+      default -> { size = n + 8; offset = 2; len = n + 4; }
+    }
+    byte[] buf = new byte[size];
+    Arrays.fill(buf, (byte) 0x5a);
+    String outcome;
+    try {
+      outcome = "returned=" + t.digestInto(buf, offset, len);
+    } catch (Throwable e) {
+      outcome = "threw=" + e + "\tcause=" + e.getCause();
+    }
+    System.out.println(
+        prefix + "\tcase=" + name + "\tsize=" + size + "\toffset=" + offset + "\tlen=" + len
+            + "\t" + outcome + "\tbuf=" + hex(buf) + "\tafter=" + hex(t.digestAfter()));
+  }
+
+  public static void main(String[] args) throws Exception {
+    for (String alg : new String[] {"SHA-256", "SHA-1", "MD5"}) {
+      int n = MessageDigest.getInstance(alg).getDigestLength();
+      System.out.println(
+          "jdk\talg=" + alg + "\tdigestLength=" + n + "\tinput=" + hex(INPUT)
+              + "\tinput-digest=" + hex(MessageDigest.getInstance(alg).digest(INPUT))
+              + "\tempty-digest=" + hex(MessageDigest.getInstance(alg).digest()));
+      for (String name : CASES) {
+        MessageDigest md = MessageDigest.getInstance(alg);
+        md.update(INPUT);
+        runCase("jdk\talg=" + alg, name, n, new Target() {
+          public String digestInto(byte[] buf, int offset, int len) throws Exception {
+            return Integer.toString(md.digest(buf, offset, len));
+          }
+
+          public byte[] digestAfter() {
+            return md.digest();
+          }
+        });
+      }
+    }
+    for (DigestHashFunction f :
+        new DigestHashFunction[] {DigestHashFunction.SHA256, DigestHashFunction.SHA1}) {
+      int n = new Fingerprint(f).digestAndReset().length;
+      System.out.println(
+          "bazel\tfunction=" + f + "\tdigestLength=" + n + "\tinput=" + hex(INPUT)
+              + "\tinput-digest=" + hex(new Fingerprint(f).addBytes(INPUT).digestAndReset())
+              + "\tempty-digest=" + hex(new Fingerprint(f).digestAndReset()));
+      for (String name : CASES) {
+        Fingerprint fp = new Fingerprint(f).addBytes(INPUT);
+        runCase("bazel\tfunction=" + f, name, n, new Target() {
+          public String digestInto(byte[] buf, int offset, int len) {
+            fp.digestAndReset(buf, offset, len);
+            return "-";
+          }
+
+          public byte[] digestAfter() {
+            return fp.digestAndReset();
+          }
+        });
+      }
+    }
+  }
+}
+JAVA
+  java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -cp "$jar" \
+    -d "$out/digest-into-classes" "$out/DigestIntoProbe.java"
+  { echo "# java.version=$("$java_bin" -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java.version = //p')"
+    "$java_bin" -cp "$out/digest-into-classes:$jar" DigestIntoProbe
+  } > "$out/digest-into-output.txt.tmp"
+  mv "$out/digest-into-output.txt.tmp" "$out/digest-into-output.txt"
+  cat "$out/digest-into-output.txt"
+  exit 0
+fi
+if [[ "$mode" == simple-names ]]; then
+  if [[ ${#names[@]} -eq 0 ]]; then
+    names=(java.lang.String java.lang.IllegalStateException 'java.util.Map$Entry'
+      'java.lang.Character$UnicodeBlock' 'java.lang.ProcessBuilder$Redirect$Type'
+      'java.lang.Thread$Builder$OfVirtual')
+  fi
+  mkdir -p "$out/simple-names-classes"
+  cat > "$out/SimpleNameProbe.java" <<'JAVA'
+public class SimpleNameProbe {
+  public static void main(String[] args) throws Exception {
+    for (String name : args) {
+      Class<?> c;
+      try {
+        c = Class.forName(name);
+      } catch (ClassNotFoundException e) {
+        System.out.println(name + "\tNOT FOUND");
+        continue;
+      }
+      System.out.println(
+          "getName=" + c.getName() + "\tgetSimpleName=" + c.getSimpleName());
+    }
+  }
+}
+JAVA
+  java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -d "$out/simple-names-classes" \
+    "$out/SimpleNameProbe.java"
+  { echo "# java.version=$("$java_bin" -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java.version = //p')"
+    "$java_bin" -cp "$out/simple-names-classes" SimpleNameProbe "${names[@]}"
+  } | tee "$out/simple-names-output.txt"
+  exit 0
+fi
 if [[ ${#names[@]} -eq 0 ]]; then
   names=(java.lang.NullPointerException java.lang.IllegalStateException
     java.lang.IllegalArgumentException java.lang.ClassCastException
@@ -33,9 +334,7 @@ if [[ ${#names[@]} -eq 0 ]]; then
     java.lang.OutOfMemoryError java.lang.StringIndexOutOfBoundsException
     java.util.regex.PatternSyntaxException java.util.UnknownFormatConversionException)
 fi
-base="$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9"
 jar="$base/A-server.jar"
-java_bin="$base/embedded_tools/jdk/bin/java"
 mkdir -p "$out/classes"
 cat > "$out/JavaExceptionProbe.java" <<'JAVA'
 public class JavaExceptionProbe {

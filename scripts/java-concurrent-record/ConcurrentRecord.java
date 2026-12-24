@@ -1,6 +1,8 @@
 // Prints what the JDK it runs on does in a few java.util.concurrent cases, as expected values
 // for crates/blaze_util/src/concurrent (thread_pool_executor.rs, synchronous_queue.rs,
-// fork_join_pool.rs, direct_executor_service.rs, thread_local_random.rs, listenable_future.rs).
+// fork_join_pool.rs, direct_executor_service.rs, thread_local_random.rs, listenable_future.rs,
+// thread_per_task_executor.rs), including Executors.newFixedThreadPool and
+// AbstractExecutorService.invokeAll.
 // See
 // `record help`. One line per case, tab-separated, the first cell naming the case. In a
 // message a backslash is doubled and a line break is written as \n; an identity hash after an
@@ -8,8 +10,10 @@
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.MoreExecutors;
 import com.google.common.util.concurrent.SettableFuture;
+import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -17,9 +21,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.ForkJoinTask;
 import java.util.concurrent.ForkJoinWorkerThread;
+import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -426,6 +432,346 @@ public class ConcurrentRecord {
     });
   }
 
+  // Guava's ThreadFactoryBuilder.setNameFormat as the install base's A-server.jar ships it: the
+  // names of three threads from a format with no conversion (AsynchronousTreeDeleter.java:63
+  // passes "tree-deleter") and from a format with one %d. The threads are not started.
+  static void threadFactoryNames() {
+    for (String format : new String[] {"tree-deleter", "x %d"}) {
+      ThreadFactory factory = new ThreadFactoryBuilder().setNameFormat(format).build();
+      List<String> names = new ArrayList<>();
+      for (int i = 0; i < 3; i++) {
+        names.add(factory.newThread(() -> {}).getName());
+      }
+      line("threadFactoryNames", "format=[" + format + "]", "names=" + String.join(",", names));
+    }
+  }
+
+  // Executors.newThreadPerTaskExecutor with a platform thread factory and with
+  // Thread.ofVirtual().factory() (StarlarkBaseExternalContext.java:231-236 at the pin): a task
+  // that waits on a latch and goes on waiting when interrupted; cancel(true), then shutdown();
+  // isTerminated, awaitTermination(0) and awaitTermination(100 ms) while the task's body still
+  // runs; then the latch is released, the body ends, and awaitTermination(30 s).
+  static void threadPerTaskCancel() throws Exception {
+    String[] labels = {"platform", "virtual"};
+    ThreadFactory[] factories = {
+      Thread.ofPlatform().daemon(true).factory(), Thread.ofVirtual().factory()
+    };
+    for (int i = 0; i < 2; i++) {
+      ExecutorService executor = Executors.newThreadPerTaskExecutor(factories[i]);
+      CountDownLatch started = new CountDownLatch(1);
+      CountDownLatch release = new CountDownLatch(1);
+      CountDownLatch ended = new CountDownLatch(1);
+      Future<?> future = executor.submit(() -> {
+        started.countDown();
+        while (true) {
+          try {
+            release.await();
+            break;
+          } catch (InterruptedException e) {
+            // Goes on waiting: the body ignores the cancellation's interrupt.
+          }
+        }
+        ended.countDown();
+      });
+      started.await();
+      boolean cancelled = future.cancel(true);
+      executor.shutdown();
+      boolean terminatedDuring = executor.isTerminated();
+      boolean awaitZero = executor.awaitTermination(0, TimeUnit.SECONDS);
+      boolean awaitShort = executor.awaitTermination(100, TimeUnit.MILLISECONDS);
+      release.countDown();
+      if (!ended.await(30, TimeUnit.SECONDS)) {
+        throw new IllegalStateException("the task's body did not end");
+      }
+      boolean awaitAfter = executor.awaitTermination(30, TimeUnit.SECONDS);
+      line("threadPerTaskCancel", labels[i], "cancel(true)=" + cancelled,
+          "isDone=" + future.isDone(), "body-running:isTerminated=" + terminatedDuring,
+          "awaitTermination(0)=" + awaitZero, "awaitTermination(100ms)=" + awaitShort,
+          "body-ended:awaitTermination(30s)=" + awaitAfter);
+    }
+  }
+
+  // Executors.newFixedThreadPool and AbstractExecutorService.invokeAll, as
+  // FileSystemValueCheckerInferringAncestors.java:189-215 (a fixed pool, invokeAll of its leaves)
+  // and FilesystemValueChecker.java:664-667 (a fixed pool with a Guava name format) use them:
+  // cases C1-C7.
+
+  /** A task with a fixed toString, so that a FutureTask's toString in a message is stable. */
+  static <T> Callable<T> namedCallable(String name, Callable<T> body) {
+    return new Callable<T>() {
+      @Override
+      public T call() throws Exception {
+        return body.call();
+      }
+
+      @Override
+      public String toString() {
+        return name;
+      }
+    };
+  }
+
+  static String outcome(Future<?> f) {
+    try {
+      return "value=" + f.get();
+    } catch (ExecutionException e) {
+      return thrown(e) + "\tcause=" + thrown(e.getCause());
+    } catch (Exception e) {
+      return thrown(e);
+    }
+  }
+
+  // C1: newFixedThreadPool(3): its class, sizes, keep-alive time, queue, and pool size before
+  // any task and after invokeAll of three tasks.
+  static void fixedThreadPoolShape() throws Exception {
+    ThreadPoolExecutor pool = (ThreadPoolExecutor) Executors.newFixedThreadPool(3);
+    String before = "poolSize-before=" + pool.getPoolSize();
+    List<Callable<String>> tasks = new ArrayList<>();
+    for (String s : new String[] {"a", "b", "c"}) {
+      tasks.add(() -> s);
+    }
+    pool.invokeAll(tasks);
+    line("r25.C1.fixedThreadPoolShape", "class=" + pool.getClass().getName(),
+        "core=" + pool.getCorePoolSize(), "max=" + pool.getMaximumPoolSize(),
+        "keepAlive(ns)=" + pool.getKeepAliveTime(TimeUnit.NANOSECONDS),
+        "queue=" + pool.getQueue().getClass().getName(),
+        "remainingCapacity=" + pool.getQueue().remainingCapacity(), before,
+        "poolSize-after-invokeAll(3)=" + pool.getPoolSize());
+    pool.shutdown();
+  }
+
+  // C2: invokeAll of three tasks returning "a", "b", "c" on newFixedThreadPool(2): the list's
+  // size, each future's get in list order, and isDone of each on return.
+  static void invokeAllValues() throws Exception {
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    List<Callable<String>> tasks = new ArrayList<>();
+    for (String s : new String[] {"a", "b", "c"}) {
+      tasks.add(() -> s);
+    }
+    List<Future<String>> futures = pool.invokeAll(tasks);
+    List<String> done = new ArrayList<>();
+    for (Future<String> f : futures) {
+      done.add(String.valueOf(f.isDone()));
+    }
+    List<String> values = new ArrayList<>();
+    for (Future<String> f : futures) {
+      values.add(f.get());
+    }
+    line("r25.C2.invokeAllValues", "size=" + futures.size(),
+        "isDone=" + String.join(",", done), "values=" + String.join(",", values));
+    pool.shutdown();
+  }
+
+  // C3: invokeAll of three tasks on newFixedThreadPool(2) where the second throws
+  // IllegalStateException("x"): invokeAll returns; each future's isDone, isCancelled and
+  // outcome, in list order.
+  static void invokeAllThrowingTask() throws Exception {
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    List<Callable<String>> tasks = new ArrayList<>();
+    tasks.add(() -> "a");
+    tasks.add(() -> {
+      throw new IllegalStateException("x");
+    });
+    tasks.add(() -> "c");
+    List<Future<String>> futures = pool.invokeAll(tasks);
+    for (int i = 0; i < futures.size(); i++) {
+      Future<String> f = futures.get(i);
+      line("r25.C3.invokeAllThrowingTask", "index=" + i, "isDone=" + f.isDone(),
+          "isCancelled=" + f.isCancelled(), outcome(f));
+    }
+    pool.shutdown();
+  }
+
+  // C4: on a pool built with newFixedThreadPool(1)'s arguments (Executors.java:89-91 at 25.0.2)
+  // whose newTaskFor also records each future it makes, a thread calls invokeAll of two tasks:
+  // the first waits on a latch, the second stays queued. The first task interrupts the caller
+  // once the caller waits (its state WAITING). Recorded: what invokeAll threw; each future's
+  // isCancelled and isDone; whether the first task's wait saw an interrupt; the caller's
+  // interrupt flag after the catch; whether the second task ran.
+  static void invokeAllInterrupted() throws Exception {
+    List<Future<?>> made = new ArrayList<>();
+    ThreadPoolExecutor pool =
+        new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<Runnable>()) {
+          @Override
+          protected <T> java.util.concurrent.RunnableFuture<T> newTaskFor(Callable<T> callable) {
+            java.util.concurrent.RunnableFuture<T> f = super.newTaskFor(callable);
+            synchronized (made) {
+              made.add(f);
+            }
+            return f;
+          }
+        };
+    CountDownLatch release = new CountDownLatch(1);
+    CountDownLatch firstEnded = new CountDownLatch(1);
+    AtomicReference<String> firstSaw = new AtomicReference<>("none");
+    AtomicReference<String> secondRan = new AtomicReference<>("false");
+    AtomicReference<String> callerResult = new AtomicReference<>();
+    AtomicReference<Thread> caller = new AtomicReference<>();
+    Thread callerThread = new Thread(() -> {
+      List<Callable<String>> tasks = new ArrayList<>();
+      tasks.add(() -> {
+        Thread c = caller.get();
+        while (c.getState() != Thread.State.WAITING) {
+          Thread.onSpinWait();
+        }
+        c.interrupt();
+        try {
+          release.await();
+          firstSaw.set("released");
+        } catch (InterruptedException e) {
+          firstSaw.set("interrupted");
+        }
+        firstEnded.countDown();
+        return "first";
+      });
+      tasks.add(() -> {
+        secondRan.set("true");
+        return "second";
+      });
+      try {
+        pool.invokeAll(tasks);
+        callerResult.set("returned");
+      } catch (Throwable t) {
+        callerResult.set(thrown(t) + "\tflag-after-catch="
+            + Thread.currentThread().isInterrupted());
+      }
+    });
+    caller.set(callerThread);
+    callerThread.start();
+    callerThread.join(30_000);
+    if (callerThread.isAlive() || !firstEnded.await(30, TimeUnit.SECONDS)) {
+      release.countDown();
+      pool.shutdownNow();
+      throw new IllegalStateException("C4 did not end");
+    }
+    List<String> states = new ArrayList<>();
+    synchronized (made) {
+      for (Future<?> f : made) {
+        states.add("isCancelled=" + f.isCancelled() + "/isDone=" + f.isDone());
+      }
+    }
+    line("r25.C4.invokeAllInterrupted", "invokeAll=" + callerResult.get(),
+        "futures=" + String.join(",", states), "first-task-wait=" + firstSaw.get(),
+        "second-ran=" + secondRan.get());
+    pool.shutdownNow();
+  }
+
+  // C5: invokeAll of one task on newFixedThreadPool(1) after shutdown(): what it throws, and
+  // whether the task ran.
+  static void invokeAllAfterShutdown() throws Exception {
+    ExecutorService pool = Executors.newFixedThreadPool(1);
+    pool.shutdown();
+    AtomicReference<String> ran = new AtomicReference<>("false");
+    List<Callable<String>> tasks = new ArrayList<>();
+    tasks.add(namedCallable("r25-task", () -> {
+      ran.set("true");
+      return "t";
+    }));
+    String result;
+    try {
+      pool.invokeAll(tasks);
+      result = "returned";
+    } catch (Throwable t) {
+      result = thrown(t);
+    }
+    line("r25.C5.invokeAllAfterShutdown", result, "ran=" + ran.get());
+  }
+
+  // C6: newFixedThreadPool(0).
+  static void fixedThreadPoolZero() {
+    String result;
+    try {
+      Executors.newFixedThreadPool(0);
+      result = "returned";
+    } catch (Throwable t) {
+      result = thrown(t);
+    }
+    line("r25.C6.fixedThreadPoolZero", result);
+  }
+
+  // C7: newFixedThreadPool(2, factory) with Guava's ThreadFactoryBuilder.setNameFormat("x %d")
+  // (FilesystemValueChecker.java:665-667): the names of the threads running two tasks that wait
+  // until both have started, in submission order.
+  static void fixedThreadPoolFactoryNames() throws Exception {
+    ThreadFactory factory = new ThreadFactoryBuilder().setNameFormat("x %d").build();
+    ExecutorService pool = Executors.newFixedThreadPool(2, factory);
+    CountDownLatch both = new CountDownLatch(2);
+    String[] names = new String[2];
+    List<Future<?>> futures = new ArrayList<>();
+    for (int i = 0; i < 2; i++) {
+      int index = i;
+      futures.add(pool.submit(() -> {
+        names[index] = Thread.currentThread().getName();
+        both.countDown();
+        try {
+          both.await();
+        } catch (InterruptedException e) {
+          throw new IllegalStateException(e);
+        }
+      }));
+    }
+    for (Future<?> f : futures) {
+      f.get(30, TimeUnit.SECONDS);
+    }
+    line("r25.C7.fixedThreadPoolFactoryNames", "names=" + names[0] + "," + names[1]);
+    pool.shutdown();
+  }
+
+  // Executors.newThreadPerTaskExecutor (platform and virtual threads), a task cancelled with
+  // cancel(true) before its thread reaches the future's run, as
+  // StarlarkBaseExternalContext.java:626 can cancel right after the submit: the factory's thread
+  // waits on a gate before it calls the runnable it was given, the test cancels, then opens the
+  // gate. Recorded: cancel's result; whether the factory's thread saw an interrupt while it
+  // waited at the gate; whether the body ran, and whether its thread was interrupted then;
+  // isCancelled; awaitTermination(30 s) after shutdown.
+  static void threadPerTaskCancelBeforeRun() throws Exception {
+    String[] labels = {"platform", "virtual"};
+    ThreadFactory[] bases = {
+      Thread.ofPlatform().daemon(true).factory(), Thread.ofVirtual().factory()
+    };
+    for (int i = 0; i < 2; i++) {
+      ThreadFactory base = bases[i];
+      CountDownLatch gate = new CountDownLatch(1);
+      CountDownLatch threadDone = new CountDownLatch(1);
+      AtomicReference<String> gateSaw = new AtomicReference<>("none");
+      AtomicReference<String> body = new AtomicReference<>("not-run");
+      ThreadFactory gated = r -> base.newThread(() -> {
+        boolean interrupted = false;
+        while (true) {
+          try {
+            gate.await();
+            break;
+          } catch (InterruptedException e) {
+            interrupted = true;
+          }
+        }
+        gateSaw.set(interrupted ? "interrupted" : "not-interrupted");
+        if (interrupted) {
+          Thread.currentThread().interrupt();
+        }
+        try {
+          r.run();
+        } finally {
+          threadDone.countDown();
+        }
+      });
+      ExecutorService executor = Executors.newThreadPerTaskExecutor(gated);
+      Future<?> future = executor.submit(() -> {
+        body.set("ran:interrupted=" + Thread.currentThread().isInterrupted());
+      });
+      boolean cancelled = future.cancel(true);
+      gate.countDown();
+      if (!threadDone.await(30, TimeUnit.SECONDS)) {
+        throw new IllegalStateException("N-3: the task's thread did not end");
+      }
+      executor.shutdown();
+      boolean terminated = executor.awaitTermination(30, TimeUnit.SECONDS);
+      line("recheck61.N3.threadPerTaskCancelBeforeRun", labels[i], "cancel(true)=" + cancelled,
+          "gate-wait=" + gateSaw.get(), "body=" + body.get(),
+          "isCancelled=" + future.isCancelled(), "awaitTermination(30s)=" + terminated);
+    }
+  }
+
   public static void main(String[] args) throws Exception {
     line("java.version", System.getProperty("java.version"));
     allowCoreThreadTimeOut();
@@ -441,5 +787,15 @@ public class ConcurrentRecord {
     forkJoinRejection();
     threadLocalRandom();
     futuresGetDone();
+    threadFactoryNames();
+    threadPerTaskCancel();
+    fixedThreadPoolShape();
+    invokeAllValues();
+    invokeAllThrowingTask();
+    invokeAllInterrupted();
+    invokeAllAfterShutdown();
+    fixedThreadPoolZero();
+    fixedThreadPoolFactoryNames();
+    threadPerTaskCancelBeforeRun();
   }
 }

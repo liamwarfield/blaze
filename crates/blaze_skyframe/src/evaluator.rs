@@ -522,6 +522,21 @@ struct WaitGraph {
     waiting: HashMap<ThreadId, Vec<(usize, WaitKeys)>>,
 }
 
+impl WaitGraph {
+    /// Whether `thread` is inside a dependency wait (from the wait's record to its removal) and no
+    /// frame was pushed since: its innermost wait was made by the frame on top of its stack. That
+    /// span also covers engine code before the block, between a batch's inline slots and after
+    /// the wake.
+    ///
+    /// PORT: no Java counterpart (blocking engine, deleted in stage 7).
+    fn blocked_in_dep_wait(&self, thread: ThreadId) -> bool {
+        self.waiting
+            .get(&thread)
+            .and_then(|waits| waits.last())
+            .is_some_and(|(frames, _)| *frames == self.stacks.get(&thread).map_or(0, Vec::len))
+    }
+}
+
 /// Keeps track of nested set visitation and warnings for purposes of deduplication.
 ///
 /// PORT: Java's `seenNodes` holds raw `NestedSet` nodes (`Object[]` by identity, elements by
@@ -1265,7 +1280,7 @@ impl Evaluator {
     /// `awaitQuiescence` and interrupts the workers (`AbstractQueueVisitor.awaitTermination`).
     pub fn interrupt(&self) {
         self.interrupted.store(true, Ordering::SeqCst);
-        self.interrupt_in_flight_tasks();
+        self.interrupt_in_flight_tasks(None);
         let invalidating = self.invalidating_thread.lock().clone();
         if let Some(thread) = invalidating {
             thread.interrupt();
@@ -2028,6 +2043,16 @@ impl Evaluator {
         self.threads.release(n);
     }
 
+    /// Whether the thread computing `key` is blocked in a dependency wait now (see
+    /// `WaitGraph::blocked_in_dep_wait`).
+    #[cfg(test)]
+    pub(crate) fn blocked_in_dep_wait_for_testing(&self, key: &SkyKey) -> bool {
+        let w = self.waits.lock();
+        w.key_owners
+            .get(key)
+            .is_some_and(|&(owner, _)| w.blocked_in_dep_wait(owner))
+    }
+
     /// The thread the wait graph's index names as computing `key`.
     #[cfg(test)]
     pub(crate) fn key_owner_for_testing(&self, key: &SkyKey) -> Option<ThreadId> {
@@ -2064,17 +2089,45 @@ impl Evaluator {
         JobGuard { ev: self, id }
     }
 
-    /// Interrupts every thread that runs a function, except the current one.
+    /// Interrupts every thread that runs a function, except the current one. With
+    /// `skip_dep_waits` (the stop of a failed evaluation, `Run::stop_in_flight_jobs`, which passes
+    /// its run's `parked_frames`), a thread blocked in a dependency wait, or whose stack is parked
+    /// as a frame ([`ParkedFrame`]: the state-1 park of `park_for_outcomes`, the wait for a parked
+    /// owner, the return to an inline parent by resume), is left alone.
+    ///
+    /// PORT: a function blocked in a dependency wait is, in Java, a function that has returned
+    /// null for that dep and is not running (blocking engine until stage 7; see `Run::wait_for`
+    /// on the frame that goes on after the stop). Java's stop interrupts its workers, which run
+    /// no such function, so nothing reaches it; the frame then ends as Java's run did, by its
+    /// null return, and counts as a parent in error bubbling (ParallelEvaluator.java:290-345). An
+    /// external interrupt (`Evaluator::interrupt`) still interrupts every thread: its waits then
+    /// end the run with `Interrupted`, as today. No interrupt is cleared here; the skipped thread
+    /// was never interrupted. A parked stack runs no function either: its top frame's function
+    /// waits for an outcome or has returned, as Java's run that returned null for the dep, or
+    /// whose node was committed, before its parent's re-run was enqueued
+    /// (ParallelEvaluatorContext.java:120-127). Not covered: a thread interrupted for the frame
+    /// on top keeps the interrupt when that frame returns to its requester on the same thread;
+    /// the requester's code may read it.
     // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:643 AbstractQueueVisitor.interruptInFlightTasks
-    fn interrupt_in_flight_tasks(&self) {
+    fn interrupt_in_flight_tasks(&self, skip_dep_waits: Option<&Mutex<HashSet<ThreadId>>>) {
         let this_thread = std::thread::current().id();
-        let threads: Vec<ThreadInterrupt> = self
+        let mut threads: Vec<(ThreadId, ThreadInterrupt)> = self
             .jobs
             .lock()
             .iter()
             .filter(|(id, _)| **id != this_thread)
-            .map(|(_, (thread, _))| thread.clone())
+            .map(|(id, (thread, _))| (*id, thread.clone()))
             .collect();
+        if let Some(parked_frames) = skip_dep_waits {
+            {
+                let w = self.waits.lock();
+                threads.retain(|(id, _)| !w.blocked_in_dep_wait(*id));
+            }
+            // Taken alone, after `waits` is released.
+            let parked = parked_frames.lock();
+            threads.retain(|(id, _)| !parked.contains(id));
+        }
+        let threads: Vec<ThreadInterrupt> = threads.into_iter().map(|(_, t)| t).collect();
         // Outside the lock: an interrupt runs the thread's listeners.
         for thread in threads {
             thread.interrupt();
@@ -2854,7 +2907,7 @@ impl<'e> Run<'e> {
     // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:593 AbstractQueueVisitor.reallyAwaitTermination
     fn stop_in_flight_jobs(&self) {
         if !self.jobs_stopped.swap(true, Ordering::SeqCst) {
-            self.ev.interrupt_in_flight_tasks();
+            self.ev.interrupt_in_flight_tasks(Some(&self.parked_frames));
         }
     }
 
@@ -3113,7 +3166,12 @@ impl<'e> Run<'e> {
                 && !self.interrupt_delivered.swap(true, Ordering::SeqCst)
             {
                 drop(outstanding);
-                self.ev.interrupt_in_flight_tasks();
+                // `None`: this is the evaluating thread's interrupt (`ev.interrupted`), Java's
+                // `setInterrupted` (AbstractQueueVisitor.java:277-281) and then the unfiltered
+                // `interruptInFlightTasks` of `reallyAwaitTermination` (:596-597): every job
+                // thread, in a dependency wait or not. Only the stop of a failed evaluation skips
+                // dependency waits and parked stacks.
+                self.ev.interrupt_in_flight_tasks(None);
                 outstanding = self.outstanding.lock();
             }
         }

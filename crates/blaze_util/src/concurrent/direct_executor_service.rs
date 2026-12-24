@@ -121,6 +121,14 @@ impl ExecutorService for DirectExecutorService {
     fn await_termination(&self, timeout: Option<Duration>) -> Result<bool, InterruptedException> {
         let deadline = timeout.and_then(|t| Instant::now().checked_add(t));
         let mut st = self.state.lock();
+        // :94-97: a terminated executor answers true and a used-up time limit false before any
+        // wait; only the wait sees an interrupt.
+        if st.shutdown && st.running_tasks == 0 {
+            return Ok(true);
+        }
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Ok(false);
+        }
         self.state.wait_while_interruptibly(
             &mut st,
             |st| !(st.shutdown && st.running_tasks == 0),

@@ -9,18 +9,15 @@ use std::fmt;
 use std::sync::Arc;
 
 use blaze_cmdline::Label;
-use blaze_packages::aspect::aspect_definition::AspectDefinition;
-use blaze_packages::attribute::dependency_filter::DependencyFilter;
 use blaze_packages::exceptions::{NoSuchPackageException, NoSuchTargetException};
 use blaze_packages::rule_class::advertised_provider_set::AdvertisedProviderSet;
 use blaze_packages::target::Target;
-use blaze_packages::target::label_visitation_utils;
 use blaze_skyframe::{
     ComputeError, Environment, FunctionHermeticity, Interrupted, Key, SkyFunctionException,
     SkyFunctionName, SkyKey, SkyframeLookupResult,
 };
-use indexmap::IndexSet;
 
+use crate::transitive_base_traversal;
 use crate::transitive_target::{LoadTargetError, TargetAndErrorIfAny, load_target};
 
 /// Function name of TRANSITIVE_TRAVERSAL (Java `Label.TRANSITIVE_TRAVERSAL`: a `Label` is its
@@ -231,7 +228,7 @@ pub fn transitive_traversal_function_with_load_target(
         env,
         &dep_map,
         &target_and_error_if_any,
-    );
+    )?;
     if env.values_missing() {
         return Ok(None);
     }
@@ -273,23 +270,38 @@ fn transitive_traversal_get_label_dep_keys(
     // TransitiveTraversalFunction#compute from this point forward.
     match get_deps_after_last_package_dep(env, /* offset= */ 1) {
         Some(old_dep_keys) => old_dep_keys,
-        None => get_label_dep_keys(target_and_error_if_any),
+        None => transitive_base_traversal::get_label_dep_keys(
+            target_and_error_if_any,
+            TransitiveTraversalKey::key,
+        )
+        .into_iter()
+        .map(SkyKey::new)
+        .collect(),
     }
 }
 
 // Java: com/google/devtools/build/lib/skyframe/TransitiveTraversalFunction.java:124 TransitiveTraversalFunction.getStrictLabelAspectDepKeys
 fn transitive_traversal_get_strict_label_aspect_dep_keys(
-    env: &Environment<'_>,
+    env: &mut Environment<'_>,
     dep_map: &SkyframeLookupResult,
     target_and_error_if_any: &TargetAndErrorIfAny,
-) -> Vec<SkyKey> {
+) -> Result<Vec<SkyKey>, Interrupted> {
     // As a performance optimization we may already know the deps we are  about to request from
     // last time #compute was called. By requesting these from the environment, we can avoid
     // repeating the label visitation step. For TransitiveTraversalFunction#compute, the label
     // aspect deps dependency group is requested two groups after the package.
     match get_deps_after_last_package_dep(env, /* offset= */ 2) {
-        Some(old_aspect_dep_keys) => old_aspect_dep_keys,
-        None => get_strict_label_aspect_keys(&target_and_error_if_any.target, dep_map),
+        Some(old_aspect_dep_keys) => Ok(old_aspect_dep_keys),
+        None => Ok(transitive_base_traversal::get_strict_label_aspect_keys(
+            &target_and_error_if_any.target,
+            dep_map,
+            env,
+            &TransitiveTraversalKey::key,
+            &mut get_advertised_provider_set,
+        )?
+        .into_iter()
+        .map(SkyKey::new)
+        .collect()),
     }
 }
 
@@ -316,85 +328,15 @@ fn get_last_package_value_index(direct_deps: &blaze_skyframe::GroupedDeps) -> Op
     })
 }
 
-// Java: com/google/devtools/build/lib/skyframe/TransitiveBaseTraversalFunction.java:139 TransitiveBaseTraversalFunction.getLabelDepKeys
-fn get_label_dep_keys(target_and_error_if_any: &TargetAndErrorIfAny) -> Vec<SkyKey> {
-    let mut deps: IndexSet<TransitiveTraversalKey> = IndexSet::new();
-    label_visitation_utils::visit_target(
-        &target_and_error_if_any.target,
-        &DependencyFilter::no_nodep_attributes_except_visibility(),
-        &mut |_from_target, _attribute, to_label| {
-            deps.insert(TransitiveTraversalKey::key(to_label.clone()));
-        },
-    );
-    deps.into_iter().map(SkyKey::new).collect()
-}
-
-/// Return the keys corresponding to the aspect-related dependencies of `target`.
-// Java: com/google/devtools/build/lib/skyframe/TransitiveBaseTraversalFunction.java:169 TransitiveBaseTraversalFunction.getStrictLabelAspectKeys
-fn get_strict_label_aspect_keys(target: &Target, dep_map: &SkyframeLookupResult) -> Vec<SkyKey> {
-    let Some(rule) = target.as_rule() else {
-        // Aspects can be declared only for Rules.
-        return Vec::new();
-    };
-    if !rule.has_aspects() {
-        return Vec::new();
-    }
-    let mut dep_keys: Vec<SkyKey> = Vec::new();
-    // Java's Multimap<Attribute, Label>: the labels of each attribute, attributes in first-seen
-    // order (PORT: java-hash-order, Java's is a HashMultimap; the keys requested are the same).
-    let transitions = rule.get_transitions(&DependencyFilter::no_nodep_attributes());
-    let mut attributes: Vec<&blaze_packages::attribute::Attribute> = Vec::new();
-    for (attribute, _) in &transitions {
-        if !attributes
-            .iter()
-            .any(|a| a.get_name() == attribute.get_name())
-        {
-            attributes.push(attribute);
-        }
-    }
-    for attribute in attributes {
-        let labels: Vec<&Label> = transitions
-            .iter()
-            .filter(|(a, _)| a.get_name() == attribute.get_name())
-            .map(|(_, l)| l)
-            .collect();
-        for aspect in attribute.get_aspects(rule) {
-            if has_dep_that_satisfies(&aspect, &labels, dep_map) {
-                AspectDefinition::for_each_label_dep_from_all_attributes_of_aspect(
-                    &aspect,
-                    &DependencyFilter::all_deps(),
-                    &mut |_aspect_attribute, aspect_label| {
-                        dep_keys.push(SkyKey::new(TransitiveTraversalKey::key(
-                            aspect_label.clone(),
-                        )));
-                    },
-                );
-            }
-        }
-    }
-    dep_keys
-}
-
-// Java: com/google/devtools/build/lib/skyframe/TransitiveBaseTraversalFunction.java:200 TransitiveBaseTraversalFunction.hasDepThatSatisfies
-fn has_dep_that_satisfies(
-    aspect: &blaze_packages::aspect::Aspect,
-    dep_labels: &[&Label],
-    full_dep_map: &SkyframeLookupResult,
-) -> bool {
-    for dep_label in dep_labels {
-        let key = TransitiveTraversalKey::key((*dep_label).clone());
-        let to_val = match full_dep_map.get_or_throw_with(&key, no_such_thing_message) {
-            Err(_) => continue,
-            Ok(v) => v,
-        };
-        // Java: com/google/devtools/build/lib/skyframe/TransitiveTraversalFunction.java:92 TransitiveTraversalFunction.getAdvertisedProviderSet
-        if let Some(to_val) = to_val
-            && AspectDefinition::satisfies(aspect, to_val.get_providers())
-        {
-            return true;
-        }
-    }
-    false
+/// The providers the dep advertises, from its value (a missing value gives none; the caller
+/// has checked that none is missing).
+// Java: com/google/devtools/build/lib/skyframe/TransitiveTraversalFunction.java:92 TransitiveTraversalFunction.getAdvertisedProviderSet
+fn get_advertised_provider_set(
+    _to_label: &Label,
+    to_val: Option<&TransitiveTraversalValue>,
+    _env: &mut Environment<'_>,
+) -> Result<Option<AdvertisedProviderSet>, Interrupted> {
+    Ok(to_val.map(|v| v.get_providers().clone()))
 }
 
 // Java: com/google/devtools/build/lib/skyframe/TransitiveTraversalFunction.java:55 TransitiveTraversalFunction.processTarget

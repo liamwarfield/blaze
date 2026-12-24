@@ -1862,8 +1862,16 @@ impl RemoteActionContextProvider {
             .with_hooks(self.env.hooks.clone())
             .with_bazel_output_service(self.env.output_service.clone()),
         );
-        // PORT: `env.getEventBus().register(remoteExecutionService)`: the integrator calls
-        // `on_build_interrupted` / `on_build_complete` (see `RemoteExecutionService`).
+        // `env.getEventBus().register(remoteExecutionService)`
+        // (RemoteActionContextProvider.java:189): the service hears the command's events from its
+        // creation on.
+        if let Some(register) = &self.env.hooks.register_event_subscriber {
+            register(Arc::new(
+                crate::remote_execution_service::RemoteExecutionServiceSubscriber::new(
+                    service.clone(),
+                ),
+            ));
+        }
         *slot = Some(service.clone());
         service
     }

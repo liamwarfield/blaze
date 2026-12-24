@@ -130,7 +130,9 @@ fn execute_after_instrumentation_filter(
     let mut analysis_result = None;
     if request.perform_analysis_phase {
         // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:140 AnalysisPhaseRunner.execute
-        Profiler::instance().mark_phase(ProfilePhase::ANALYZE);
+        Profiler::instance()
+            .mark_phase(ProfilePhase::ANALYZE)
+            .map_err(|_| BuildToolError::Interrupted)?;
         let result = {
             // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:142 AnalysisPhaseRunner.execute
             let _c = Profiler::instance().profile(ProfilerTask::INFO, "runAnalysisPhase");

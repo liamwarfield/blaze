@@ -66,6 +66,9 @@ pub struct BuildConfigurationSupplier {
     /// The command's UI, which takes the package locator when the supplier syncs package
     /// loading.
     ui_event_handler: Option<Arc<blaze_events::ui::UiEventHandler>>,
+    /// The command's `hasSyncedPackageLoading` flag (`CommandEnvironment`'s), which the
+    /// supplier's sync sets.
+    synced_package_loading: Arc<std::sync::atomic::AtomicBool>,
     /// `runtime.getRuleClassProvider()`.
     rule_class_provider: Arc<blaze_sky_top::rule_class_providers::RuleClassProviders>,
     configuration:
@@ -99,6 +102,7 @@ impl BuildConfigurationSupplier {
                 .with_merged_analysis_and_execution_source_of_truth(),
             package_locator: env.get_package_locator().cloned(),
             ui_event_handler: env.get_ui_event_handler().cloned(),
+            synced_package_loading: env.synced_package_loading().clone(),
             lockfile_module_installed: crate::commands::query::lockfile_module_installed(env),
             metrics: env.get_metrics().cloned(),
             graph_stats_posted: env.graph_stats_posted().clone(),
@@ -126,15 +130,19 @@ impl BuildConfigurationSupplier {
         // In order to be able to answer configuration-specific queries, we need to set up the
         // package path. Since info inherits all the build options, all the necessary information
         // is available here.
-        // ensureSyncPackageLoading(env, optionsParsingResult): Blaze creates the command's
-        // executor here; the per-command resets of SkyframeExecutor.preparePackageLoading run
-        // first.
-        // PORT: the supplier does not hold the environment, so `hasSyncedPackageLoading` is not
-        // set; the only other caller in `info` (`build-language`) is not ported.
-        crate::commands::query::prepare_package_loading(
-            self.package_locator.as_ref(),
-            self.ui_event_handler.as_ref(),
-        );
+        // ensureSyncPackageLoading(env, optionsParsingResult), on the command's flag, so that a
+        // later `build-language` item finds the sync done. Blaze creates the command's executor
+        // below; the per-command resets of SkyframeExecutor.preparePackageLoading run here.
+        if !self
+            .synced_package_loading
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            crate::command_environment::sync_package_loading_with(
+                &self.synced_package_loading,
+                self.package_locator.as_ref(),
+                self.ui_event_handler.as_ref(),
+            );
+        }
         // runtime.createBuildOptions(optionsParsingResult): the runtime's provider.
         let rule_class_provider = self.rule_class_provider.configuration.clone();
         // TODO(bazel-team): What if there are multiple configurations? [multi-config]
@@ -205,16 +213,29 @@ impl BuildConfigurationSupplier {
                         },
                     )));
                 }
-                self.reporter.handle(&Event::error(e.to_string()));
-                return Err(AbruptExitException::new(DetailedExitCode::of(FailureDetail {
-                    message: e.to_string(),
-                    category: Some(Category::BuildConfiguration(
-                        failure_details::BuildConfiguration {
-                            code: failure_details::build_configuration::Code::BuildConfigurationUnknown
-                                as i32,
-                        },
-                    )),
-                })));
+                match &e {
+                    // InfoCommand.java:191-193.
+                    blaze_sky_top::skyframe_executor::SkyframeExecutorCreationError::InvalidConfiguration(
+                        e,
+                    ) => return Err(self.invalid_configuration(e)),
+                    // InfoCommand.java:196-200.
+                    blaze_sky_top::skyframe_executor::SkyframeExecutorCreationError::Interrupted => {
+                        self.reporter.handle(&Event::error("interrupted"));
+                        return Err(AbruptExitException::new(
+                            crate::dispatcher::interrupted_detailed_exit_code(
+                                "command interrupted while syncing package loading",
+                            ),
+                        ));
+                    }
+                    // The failures of Java's beforeCommand that Blaze meets when it creates the
+                    // executor: an error event and the dispatcher's exit code, as for query.
+                    _ => {
+                        self.reporter.handle(&Event::error(e.to_string()));
+                        return Err(AbruptExitException::new(
+                            crate::commands::query::creation_error_detailed_exit_code(&e),
+                        ));
+                    }
+                }
             }
         };
         executor.set_lockfile_module_installed(self.lockfile_module_installed);

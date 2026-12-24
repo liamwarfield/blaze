@@ -408,8 +408,9 @@ fn environment_snapshot(entries: &[Vec<u8>]) -> Environment {
 
 /// `HashMap.clone()`: a new map presized for the size (`putMapEntries`), then the entries put in
 /// the original's iteration order.
-// Java (JDK 25.0.2): java.base/java/util/HashMap.java HashMap.clone, HashMap.putMapEntries;
-// java.base unix ProcessEnvironment.java:96-99 ProcessEnvironment.environment
+// Java (JDK 25.0.2): java.base/java/util/HashMap.java:1465 HashMap.clone, :503
+// HashMap.putMapEntries; java.base unix ProcessEnvironment.java:96-99
+// ProcessEnvironment.environment
 fn hash_map_clone(m: &Environment) -> Environment {
     let mut copy = JavaHashTable::new();
     copy.presize_for_put_all(m.len());
@@ -430,7 +431,7 @@ fn cleared_copy_length() -> usize {
 /// for a length above 0, `new HashMap<>(length)` allocates that length on its first put with the
 /// threshold the copy's own first put gave it (the same branch of `HashMap.resize`), and `clear`
 /// changes neither; for 0 (no table), `new HashMap<>()`.
-// Java (JDK 25.0.2): java.base/java/util/HashMap.java HashMap.clear, HashMap.resize
+// Java (JDK 25.0.2): java.base/java/util/HashMap.java:865 HashMap.clear, :684 HashMap.resize
 fn cleared(length: usize) -> Environment {
     if length == 0 {
         JavaHashTable::new()
@@ -530,8 +531,7 @@ fn error_detail(errnum: i32) -> String {
     // nor its pipe (the deviation at ExecPlan). Each caller here passes the errno of a call
     // that failed: os_errno (a failed call's raw errno), the two SpawnFailure::Child arms of
     // JavaProcessBuilder::start_impl (posix_spawn's result, or ENAMETOOLONG or ENOENT), and the
-    // raw errno of std's failed spawn at blaze_runtime runtime.rs and blaze_remote
-    // google_credentials.rs.
+    // raw errno of std's failed spawn at blaze_runtime runtime.rs.
     if errnum == 0 {
         unreachable!("errno 0 has no caller: the JDK's `none` comes only from its spawn helper");
     }

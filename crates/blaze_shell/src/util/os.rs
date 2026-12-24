@@ -65,9 +65,19 @@ impl OS {
         )
     }
 
-    /// `System.getProperty("os.version")`: the kernel release (`uname -r`) on Linux.
+    /// `System.getProperty("os.version")`.
+    ///
+    /// PORT: an unset `os.version` is the JVM's own value, which the system-property map does not
+    /// hold (blaze_util system_properties.rs). On Linux that is the kernel release, as `uname -r`
+    /// prints it: in server-5's record on the oracle's embedded JDK
+    /// (`~/.cache/blaze/work/server-5/jdk-props/`), the run without flags printed this machine's
+    /// `uname -r` text (plain.out, line 37), and the run with `-Dos.version=0.0.0-spmadeup`
+    /// printed the flag's value (summary-v2.txt, sha256 cbe03c70…, lines 24-25).
     // Java: com/google/devtools/build/lib/util/OS.java:61 OS.getVersion
     pub fn get_version() -> String {
+        if let Some(version) = blaze_util::system_properties::get("os.version") {
+            return version;
+        }
         // SAFETY: uname fills a zeroed struct.
         let mut uts: libc::utsname = unsafe { std::mem::zeroed() };
         // SAFETY: valid pointer.

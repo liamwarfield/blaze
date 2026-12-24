@@ -49,6 +49,13 @@ pub struct ProviderInfo {
     pub exported: bool,
 }
 
+/// The field names a provider with a schema allows, sorted (what StarlarkProvider.java:449
+/// `getFields` returns; null for a schemaless provider). A schemaful provider value provides it
+/// next to its [`ProviderInfo`]; a schemaless one does not. Crates that cannot see the provider
+/// type read it with [`provider_schema`], e.g. to lay out the table of a `StarlarkInfoWithSchema`.
+#[derive(Debug, Clone, PartialEq, Eq, ProvidesStaticType)]
+pub struct ProviderSchema(pub Arc<[Arc<str>]>);
+
 /// Marker provided by struct-like values (Java `Structure`): `json.encode` encodes them as
 /// objects of their `dir()` fields. `native_info` is Java's `NativeInfo` (callable fields are
 /// skipped when encoding).
@@ -110,6 +117,12 @@ pub fn starlark_info_or_materialized<'v>(
 /// Provider information of `v`, if it describes itself.
 pub fn provider_info(v: Value) -> Option<ProviderInfo> {
     v.request_value::<ProviderInfo>()
+}
+
+/// The [`ProviderSchema`] of a provider value: `None` for a schemaless provider and for values
+/// that are not providers.
+pub fn provider_schema(v: Value) -> Option<ProviderSchema> {
+    v.request_value::<ProviderSchema>()
 }
 
 /// Java `Starlark.isImmutable`, as far as starlark-rust can tell: frozen values, scalars and
@@ -221,21 +234,31 @@ impl<'v> StarlarkValue<'v> for StructProvider {
             printable_name: "struct".to_owned(),
             exported: true,
         });
-        // Java's toString: Object.toString with BuiltinProvider.hashCode, getClass().hashCode():
-        // the identity hash of the Class object.
-        // PORT: java-identity-hash. Java's value differs from JVM run to JVM run too (an identity
-        // hash: probe-pa/p1a.txt and p1b.txt print other identity hashes differently in two
-        // runs); the address of the class name stands in for the Class's identity.
-        // Java: com/google/devtools/build/lib/packages/BuiltinProvider.java:64 BuiltinProvider.hashCode
+        let hash_code = struct_provider_hash_code();
+        // Java's toString: Object.toString with BuiltinProvider.hashCode.
         // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1e.txt (r51_struct_provider).
-        const CLASS: &str = "com.google.devtools.build.lib.packages.StructProvider";
         demand.provide_value(crate::java_object::JavaToString(
-            blaze_util::java_class::object_to_string(
-                CLASS,
-                blaze_util::java_class::identity_hash_code(CLASS),
-            ),
+            blaze_util::java_class::object_to_string(STRUCT_PROVIDER_CLASS, hash_code),
         ));
+        // The same number for the hash of a struct (StructImpl.hashCode mixes in the provider's),
+        // so that the two agree within one process as Java's agree within one server.
+        demand.provide_value(crate::java_object::JavaHashCode(hash_code));
     }
+}
+
+/// The Java class of `struct`'s provider (`StructProvider.STRUCT`).
+static STRUCT_PROVIDER_CLASS: &str = "com.google.devtools.build.lib.packages.StructProvider";
+
+/// `BuiltinProvider.hashCode()` of `StructProvider.STRUCT`: `getClass().hashCode()`, the identity
+/// hash of the Class object.
+///
+/// PORT: java-identity-hash. Java's value differs from JVM run to JVM run too (an identity hash:
+/// probe-pa/p1a.txt and p1b.txt print other identity hashes differently in two runs); the address
+/// of the static holding the class name stands in for the Class's identity, one address for the
+/// whole process.
+// Java: com/google/devtools/build/lib/packages/BuiltinProvider.java:64 BuiltinProvider.hashCode
+fn struct_provider_hash_code() -> i32 {
+    blaze_util::java_class::identity_hash_code(&STRUCT_PROVIDER_CLASS)
 }
 
 /// Registers `struct` (Java: StarlarkGlobalsImpl puts it in the .bzl, .scl and cquery

@@ -19,12 +19,16 @@
 
 use blaze_analysis::aspect_key_creator::{AspectKey, TopLevelAspectsKey};
 use blaze_analysis::configured_target_key::ConfiguredTargetKey;
-use blaze_cmdline::Label;
 use blaze_packages::aspect::{
     AspectClass, AspectDescriptor, AspectParameters, StarlarkAspectClass,
 };
 use blaze_query_engine::java_concurrent_hash_map::java_internal_string_hash_code;
 pub use blaze_sky_exec::keys::BuildDriverKey;
+// `BzlLoadValue.Key`'s class and hash are blaze_packages's (shared with the hash of an exported
+// `StarlarkProvider`).
+pub use blaze_packages::bzl_load_keys::{
+    BzlLoadKeyClass, bzl_load_key_java_hash_code, java_class_identity_hash_code,
+};
 
 // The hash codes of strings, labels and configured target keys are blaze_analysis's (shared with
 // the `Actions` provider).
@@ -157,18 +161,6 @@ fn java_list_hash_code(element_hash_codes: impl IntoIterator<Item = i32>) -> i32
     hash_code
 }
 
-/// The subclasses of `BzlLoadValue.Key` a `StarlarkAspectClass` can hold
-/// (`StarlarkDefinedAspect.export` takes the key of the exporting `.bzl`; `BuildView` and
-/// `StarlarkAspectClass.getAspectClassFromName` use `keyForBuild`).
-// Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:107 BzlLoadValue.Key
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BzlLoadKeyClass {
-    /// `BzlLoadValue.KeyForBuild` (a `.bzl` loaded on behalf of a BUILD file).
-    KeyForBuild,
-    /// `BzlLoadValue.KeyForBuiltins` (a `.bzl` of `@_builtins`).
-    KeyForBuiltins,
-}
-
 /// The `BzlLoadValue.Key` class of the extension key of a `StarlarkAspectClass`.
 ///
 /// PORT: `blaze_packages::aspect::StarlarkAspectClass` keeps the label of its extension key, not
@@ -186,27 +178,6 @@ fn bzl_load_key_class_of(starlark_aspect_class: &StarlarkAspectClass) -> BzlLoad
         BzlLoadKeyClass::KeyForBuiltins
     } else {
         BzlLoadKeyClass::KeyForBuild
-    }
-}
-
-/// `Object.hashCode()` of the `java.lang.Class` object of a `BzlLoadValue.Key` subclass: its
-/// identity hash code, which `BzlLoadValue.Key.hashCode()` mixes in
-/// (`HashCodes.hashObjects(getClass(), getLabel())`).
-///
-/// PORT: java-hash-order, not replicable. An identity hash code is drawn by the JVM when it is
-/// first asked for (HotSpot: a thread-local xorshift generator), so it is fixed for one Bazel
-/// server and may differ between servers: every Java hash collection that holds an `AspectKey`
-/// or a `TopLevelAspectsKey` of a Starlark aspect iterates in an order Bazel itself does not
-/// guarantee (cquery with `--experimental_explicit_aspects`; `rdeps` through delegating
-/// configured targets; the result and error maps of a build with `--aspects`). Blaze takes one
-/// fixed value per class, 0xBAD and 0xBAE (0xBAD is a value HotSpot's generator itself yields,
-/// in place of 0), so its order is one of the orders a Bazel server can print. The formulas
-/// around the value are Java's.
-// Java (JDK): java/lang/Object.java Object.hashCode
-pub fn java_class_identity_hash_code(class: BzlLoadKeyClass) -> i32 {
-    match class {
-        BzlLoadKeyClass::KeyForBuild => 0xBAD,
-        BzlLoadKeyClass::KeyForBuiltins => 0xBAE,
     }
 }
 
@@ -247,30 +218,6 @@ fn test_native_aspect_class_identity_hash_code(name: &str) -> i32 {
         0 => 0xBAD,
         hash => hash,
     }
-}
-
-/// `BzlLoadValue.Key.hashCode()` of a key of class `class` for `label`, given the identity hash
-/// code of that class.
-// Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:190 BzlLoadValue.Key.hashCode
-pub fn bzl_load_key_java_hash_code(
-    class: BzlLoadKeyClass,
-    label: &Label,
-    class_identity_hash_code: &dyn Fn(BzlLoadKeyClass) -> i32,
-) -> i32 {
-    // KeyForBuild.isBuildPrelude() is false for the keys of exported aspects (keyForBuild);
-    // KeyForBuiltins.isBuildPrelude() is the default false.
-    let is_build_prelude = false;
-    let is_builtins = class == BzlLoadKeyClass::KeyForBuiltins;
-    // int result = HashCodes.hashObjects(getClass(), getLabel());
-    let mut result = hash_objects2(class_identity_hash_code(class), label_hash_code(label));
-    // result = 31 * result + Boolean.hashCode(isBuildPrelude());
-    result = result
-        .wrapping_mul(31)
-        .wrapping_add(boolean_hash_code(is_build_prelude));
-    // result = 31 * result + Boolean.hashCode(isBuiltins());
-    result
-        .wrapping_mul(31)
-        .wrapping_add(boolean_hash_code(is_builtins))
 }
 
 /// `StarlarkAspectClass.hashCode()`: `hashObjects(extensionKey, exportedName)`.

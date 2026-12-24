@@ -41,6 +41,12 @@ pub struct RemoteHooks {
     #[allow(clippy::type_complexity)]
     pub skyframe_delete_by_function_name:
         Option<Arc<dyn Fn(Arc<dyn Fn(&str) -> bool + Send + Sync>) + Send + Sync>>,
+    /// `env.getEventBus()` as `RemoteActionContextProvider.getRemoteExecutionService` uses it:
+    /// `register(remoteExecutionService)`, once, where the service is created. `None`: no
+    /// command event bus (the replay tool, unit tests); the service is then on no bus.
+    #[allow(clippy::type_complexity)]
+    pub register_event_subscriber:
+        Option<Arc<dyn Fn(Arc<dyn blaze_events::EventBus>) + Send + Sync>>,
     /// `RemoteModule.setChannelFactory(channelFactory)` (`@VisibleForTesting`): the factory of
     /// the module's gRPC channels. `None`: the module's own (`GoogleAuthUtils.newChannel`).
     // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1428 RemoteModule.setChannelFactory

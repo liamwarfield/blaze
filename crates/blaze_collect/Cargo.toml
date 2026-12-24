@@ -8,5 +8,6 @@ publish.workspace = true
 
 [dependencies]
 blaze_util = { path = "../blaze_util" }
+crossbeam-epoch.workspace = true
 indexmap.workspace = true
 parking_lot.workspace = true

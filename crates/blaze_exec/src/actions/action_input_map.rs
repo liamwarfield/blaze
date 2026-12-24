@@ -2,6 +2,7 @@
 //! runfiles trees) by exec path.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::Arc;
 
 use blaze_util::check_argument;
@@ -36,6 +37,9 @@ pub struct ActionInputMap {
     /// `paths[index]` to `(keys[index], values[index])`; a lookup is `getIndex(execPath)`.
     // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:188 ActionInputMap.getIndex
     map: HashMap<PathFragment, (ActionInputRef, ActionInputMapValue)>,
+    /// `runfilesTrees`: the runfiles trees in the order they were put, by the exec path of
+    /// their entry in `map`.
+    runfiles_trees: Vec<PathFragment>,
 }
 
 impl ActionInputMap {
@@ -68,11 +72,12 @@ impl ActionInputMap {
         self.map.len()
     }
 
-    /// `clear()`: removes every entry. Java also resets its tree-artifact trie and its list of
-    /// runfiles trees, which here are read from the same map.
+    /// `clear()`: removes every entry and starts a new list of runfiles trees. Java also resets
+    /// its tree-artifact trie, which here is read from the same map.
     // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:450 ActionInputMap.clear
     pub fn clear(&mut self) {
         self.map.clear();
+        self.runfiles_trees.clear();
     }
 
     // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:371 ActionInputMap.put
@@ -105,10 +110,13 @@ impl ActionInputMap {
     ) {
         check_argument!(is_runfiles_tree(&input), "{}", input);
 
+        let exec_path = input.get_exec_path().clone();
         let old_key = self.put_if_absent(input, ActionInputMapValue::Runfiles(metadata));
         blaze_util::check_state!(old_key.is_none());
-        // runfilesTrees.add(metadata.getRunfilesTree()): get_runfiles_trees reads them from the
-        // map.
+
+        // runfilesTrees.add(metadata.getRunfilesTree()): the tree is kept by its entry's exec
+        // path; get_runfiles_trees reads the entry back.
+        self.runfiles_trees.push(exec_path);
     }
 
     // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:403 ActionInputMap.putTreeArtifact
@@ -130,16 +138,16 @@ impl ActionInputMap {
     }
 
     /// `getRunfilesTrees()` with each tree's input (`getInput(runfilesTree.getExecPath())`) and
-    /// metadata (`getRunfilesMetadata`): the runfiles trees of the map.
-    ///
-    /// PORT: in the map's (hash) order, where Java keeps them in insertion order; the only
-    /// caller (`ActionRewindStrategy.calculateLostInputOwners`) builds a set from them.
+    /// metadata (`getRunfilesMetadata`): the runfiles trees of the map, in the order they were
+    /// put.
     // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:274 ActionInputMap.getRunfilesTrees
     pub fn get_runfiles_trees(&self) -> Vec<(ActionInputRef, Arc<RunfilesArtifactValue>)> {
-        self.map
-            .values()
-            .filter_map(|(input, value)| match value {
-                ActionInputMapValue::Runfiles(runfiles) => Some((input.clone(), runfiles.clone())),
+        self.runfiles_trees
+            .iter()
+            .filter_map(|exec_path| match self.map.get(exec_path) {
+                Some((input, ActionInputMapValue::Runfiles(runfiles))) => {
+                    Some((input.clone(), runfiles.clone()))
+                }
                 _ => None,
             })
             .collect()
@@ -197,11 +205,7 @@ impl ActionInputMap {
         }
         if let Some((_, value)) = self.map.get(input.get_exec_path()) {
             return match value {
-                ActionInputMapValue::Tree(tree_value) => {
-                    Some(tree_value.metadata.as_ref().unwrap_or_else(|| {
-                        panic!("NullPointerException: TreeArtifactValue.getMetadata() of {input}")
-                    }))
-                }
+                ActionInputMapValue::Tree(tree_value) => Some(tree_metadata(tree_value, input)),
                 ActionInputMapValue::File(value) => Some(value),
                 ActionInputMapValue::Runfiles(_) => {
                     panic!(
@@ -228,7 +232,7 @@ impl ActionInputMap {
     pub fn get_metadata(&self, exec_path: &PathFragment) -> Option<&FileArtifactValue> {
         if let Some((_, value)) = self.map.get(exec_path) {
             return match value {
-                ActionInputMapValue::Tree(tree_value) => tree_value.metadata.as_ref(),
+                ActionInputMapValue::Tree(tree_value) => Some(tree_metadata(tree_value, exec_path)),
                 ActionInputMapValue::File(value) => Some(value),
                 ActionInputMapValue::Runfiles(_) => {
                     panic!(
@@ -322,6 +326,19 @@ impl InputMetadataProvider for ActionInputMap {
         tree.find_child_entry_by_exec_path(exec_path)
             .map(|(key, _)| key.clone())
     }
+}
+
+/// `treeValue.getMetadata()`, the read of a tree's metadata in both `getInputMetadataChecked`
+/// (ActionInputMap.java:232) and `getMetadata` (:298). Java's tree value always has its
+/// metadata but for the `MISSING_TREE_ARTIFACT` marker, whose `getMetadata()` throws; Blaze's
+/// lacks it as that marker and in test fixtures built with `TreeArtifactValue::default()`.
+fn tree_metadata<'a>(
+    tree_value: &'a TreeArtifactValue,
+    what: &dyn fmt::Display,
+) -> &'a FileArtifactValue {
+    tree_value.metadata.as_ref().unwrap_or_else(|| {
+        panic!("NullPointerException: TreeArtifactValue.getMetadata() of {what}")
+    })
 }
 
 // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:492 ActionInputMap.isTreeArtifact

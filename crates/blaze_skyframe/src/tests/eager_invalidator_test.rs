@@ -12,6 +12,7 @@ use crate::invalidation::{DeletingInvalidationState, EagerInvalidator, Invalidat
 use crate::node_entry::NodeEntry;
 use crate::progress::DirtyAndInflightTrackingProgressReceiver;
 use blaze_util::concurrent::count_down_latch::CountDownLatch;
+use blaze_util::java_random::Random;
 use blaze_util::thread_interrupt::{self, InterruptedException, ThreadInterrupt};
 
 /// The suite: Java's `DeletingInvalidatorTest` or `DirtyingInvalidatorTest`.
@@ -214,7 +215,7 @@ impl Fixture {
 
     // Java: src/test/java/com/google/devtools/build/skyframe/EagerInvalidatorTest.java:440 EagerInvalidatorTest.constructLargeGraph
     fn construct_large_graph(&self, size: usize) -> Vec<SkyKey> {
-        let mut random = JavaRandom::new(random_seed());
+        let random = Random::new(random_seed());
         let mut values = Vec::with_capacity(size);
         for i in 0..size {
             let i_string = leak(i.to_string());
@@ -222,7 +223,7 @@ impl Fixture {
             self.tester.set_key(i_key.clone(), i_string);
             self.tester.set(i_string, i_string);
             for j in 0..i {
-                if random.next_int(3) == 0 {
+                if random.next_int_bound(3) == 0 {
                     self.tester
                         .add_dependency_key(i_key.clone(), nk(leak(j.to_string())));
                 }
@@ -236,9 +237,9 @@ impl Fixture {
     // Java: src/test/java/com/google/devtools/build/skyframe/EagerInvalidatorTest.java:459 EagerInvalidatorTest.getValuesToInvalidate
     fn get_values_to_invalidate(&self, nodes: &[SkyKey]) -> HashSet<(SkyKey, InvalidationType)> {
         let mut result = HashSet::new();
-        let mut random = JavaRandom::new(random_seed());
+        let random = Random::new(random_seed());
         for node in nodes {
-            if !self.is_invalidated(node) && (result.is_empty() || random.next_int(3) == 0) {
+            if !self.is_invalidated(node) && (result.is_empty() || random.next_int_bound(3) == 0) {
                 // Add at least one node, if we can.
                 result.insert((node.clone(), self.default_invalidation_type()));
             }
@@ -371,53 +372,6 @@ fn random_seed() -> i64 {
             .expect("RuntimeException: TEST_RANDOM_SEED must be an integer")
             .into(),
         _ => 301,
-    }
-}
-
-/// `java.util.Random` with a seed: the JDK's linear congruential generator (a copy of
-/// `blaze_remote/tests/util/java_random.rs`, `new` and `nextInt` only).
-// PORT: JDK class Random, behaviour from its documented contract; not a port of its source
-struct JavaRandom {
-    seed: u64,
-}
-
-impl JavaRandom {
-    const MULTIPLIER: u64 = 0x5DEECE66D;
-    const ADDEND: u64 = 0xB;
-    const MASK: u64 = (1 << 48) - 1;
-
-    fn new(seed: i64) -> JavaRandom {
-        JavaRandom {
-            seed: (seed as u64 ^ Self::MULTIPLIER) & Self::MASK,
-        }
-    }
-
-    fn next(&mut self, bits: u32) -> i32 {
-        self.seed = self
-            .seed
-            .wrapping_mul(Self::MULTIPLIER)
-            .wrapping_add(Self::ADDEND)
-            & Self::MASK;
-        (self.seed >> (48 - bits)) as i64 as i32
-    }
-
-    fn next_int(&mut self, bound: i32) -> i32 {
-        assert!(bound > 0, "bound must be positive");
-        let mut r = self.next(31);
-        let m = bound - 1;
-        if (bound & m) == 0 {
-            r = ((i64::from(bound) * i64::from(r)) >> 31) as i32;
-        } else {
-            let mut u = r;
-            loop {
-                r = u % bound;
-                if u.wrapping_sub(r).wrapping_add(m) >= 0 {
-                    break;
-                }
-                u = self.next(31);
-            }
-        }
-        r
     }
 }
 
@@ -745,7 +699,7 @@ fn interrupt_recovers_next_time(suite: Suite) {
 // Java: src/test/java/com/google/devtools/build/skyframe/EagerInvalidatorTest.java:538 EagerInvalidatorTest.interruptThreadInReceiver
 fn interrupt_thread_in_receiver(suite: Suite) {
     let f = Fixture::new(suite);
-    let mut random = JavaRandom::new(random_seed());
+    let random = Random::new(random_seed());
     let graph_size = 1000;
     let tries = 5;
     let values = f.construct_large_graph(graph_size);
@@ -763,7 +717,7 @@ fn interrupt_thread_in_receiver(suite: Suite) {
             }
         }
         let count_down_start = if valid_values_to_do > 0 {
-            random.next_int(i32::try_from(valid_values_to_do).unwrap())
+            random.next_int_bound(i32::try_from(valid_values_to_do).unwrap())
         } else {
             0
         };

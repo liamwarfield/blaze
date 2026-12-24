@@ -19,7 +19,6 @@
 // PORT: skipped (dead-at-pin): unused at the pin (no other class refers to it): PathFragmentFilter.convert, PathFragmentFilter.getTypeDescription
 // PORT: skipped (dead-at-pin): unused at the pin (no other class refers to it): PathFragmentFilter.isIncluded, PathFragmentFilter.toString
 // PORT: skipped (dead-at-pin): unused at the pin (no other class refers to it): ByteStringDeterministicWriter.writeTo, ByteStringDeterministicWriter.getBytes
-// PORT: skipped (dead-at-pin): no caller at the pin: UserUtils.getOriginatingUser
 // PORT: skipped (dead-at-pin): unused at the pin (no class outside util/io refers to it, so --test_output and worker logs never pass through it): StreamDemultiplexer.close, StreamDemultiplexer.flush, StreamDemultiplexer.write, StreamDemultiplexer.parseSize
 // PORT: skipped (dead-at-pin): unused at the pin (no class outside util/io refers to it, so --test_output and worker logs never pass through it): StreamDemultiplexer.parseMarkerByte, StreamDemultiplexer.parsePayload
 // PORT: skipped (dead-at-pin): unused at the pin (no class outside util/io refers to it, so --test_output and worker logs never pass through it): StreamMultiplexer.flushingHook, StreamMultiplexer.createStdout, StreamMultiplexer.createStderr, StreamMultiplexer.createControl

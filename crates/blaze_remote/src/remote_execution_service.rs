@@ -2364,6 +2364,76 @@ impl RemoteExecutionService {
     }
 }
 
+/// The `RemoteExecutionService` as a subscriber of the command's event bus, for its
+/// `@Subscribe onBuildInterrupted`: what `env.getEventBus().register(remoteExecutionService)`
+/// registers (see `RemoteActionContextProvider::get_remote_execution_service`).
+///
+/// PORT: `onBuildComplete` (the other subscription) is still called by the build command
+/// (blaze_runtime's `RemoteSupport::build_complete`). The service's method is held as a function
+/// so that a test can stand in for the service.
+pub struct RemoteExecutionServiceSubscriber {
+    /// `remoteExecutionService.onBuildInterrupted(event)`.
+    pub(crate) on_build_interrupted: Box<dyn Fn() + Send + Sync>,
+}
+
+impl RemoteExecutionServiceSubscriber {
+    /// The subscriber that is `service`.
+    pub fn new(service: Arc<RemoteExecutionService>) -> RemoteExecutionServiceSubscriber {
+        RemoteExecutionServiceSubscriber {
+            on_build_interrupted: Box::new(move || service.on_build_interrupted()),
+        }
+    }
+}
+
+// Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:2091 RemoteExecutionService.onBuildInterrupted
+impl blaze_events::EventBus for RemoteExecutionServiceSubscriber {
+    fn post(&self, event: Arc<dyn blaze_events::Postable>) {
+        let event: &dyn std::any::Any = event.as_ref();
+        // The `@Subscribe` method's parameter type selects the event
+        // (RemoteExecutionService.java:2090).
+        if event
+            .downcast_ref::<blaze_bep::events::buildtool_events::BuildInterruptedEvent>()
+            .is_some()
+        {
+            (self.on_build_interrupted)();
+        }
+    }
+}
+
+#[cfg(test)]
+mod remote_execution_service_subscriber_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use blaze_bep::events::buildtool_events::BuildInterruptedEvent;
+    use blaze_events::EventBus as _;
+
+    use super::RemoteExecutionServiceSubscriber;
+
+    /// An event the service does not subscribe to.
+    #[derive(Debug)]
+    struct OtherEvent;
+    impl blaze_events::Postable for OtherEvent {}
+
+    /// Not a Java test. One `BuildInterruptedEvent` reaches the remote execution service's
+    /// `onBuildInterrupted` once; another event does not. Not oracle-checked: the subscription
+    /// is RemoteExecutionService.java:2090-2091.
+    #[test]
+    fn blaze_only_remote_execution_service_hears_build_interrupted_once() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        let subscriber = RemoteExecutionServiceSubscriber {
+            on_build_interrupted: Box::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+            }),
+        };
+        subscriber.post(Arc::new(OtherEvent));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        subscriber.post(Arc::new(BuildInterruptedEvent));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+}
+
 #[cfg(test)]
 mod semaphore_tests {
     use std::time::Duration;

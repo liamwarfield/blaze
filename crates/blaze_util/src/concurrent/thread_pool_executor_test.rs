@@ -1,18 +1,24 @@
 //! Tests of `ThreadPoolExecutor` (thread_pool_executor.rs). Bazel's tree has no test of these
 //! JDK methods, hence the `blaze_only_` names; each follows the JDK 25.0.1 lines it cites
 //! (src.zip, java/util/concurrent/ThreadPoolExecutor.java). Not oracle-checked.
+//! The tests of the fixed pool and `invokeAll` at the end follow JDK 25.0.2 lines and a record
+//! of the JDK's behaviour, cited by line in each: record
+//! ~/.cache/blaze/work/i3/java-concurrent-record/r25-2026-12-24/record-r25.txt, sha256 34b505e6….
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
 use parking_lot::Mutex;
 
-use super::blocking_queue::LinkedBlockingQueue;
+use super::blocking_queue::{BlockingQueue, LinkedBlockingQueue};
+use super::count_down_latch::CountDownLatch;
 use super::executor::{Executor, ExecutorService, RejectedExecutionException};
+use super::future_task::{FutureGetError, FutureTask};
 use super::synchronous_queue::SynchronousQueue;
-use super::thread_pool_executor::{NameFormatThreadFactory, ThreadPoolExecutor};
+use super::thread_pool_executor::{NameFormatThreadFactory, ThreadFactory, ThreadPoolExecutor};
+use crate::thread_interrupt::InterruptedException;
 
 fn one_thread_pool() -> ThreadPoolExecutor {
     ThreadPoolExecutor::new(1, 1, Duration::ZERO, Box::new(LinkedBlockingQueue::new()))
@@ -548,5 +554,515 @@ fn blaze_only_submit_runs_the_task_as_a_future_task() {
         rejected
             .downcast_ref::<RejectedExecutionException>()
             .is_some()
+    );
+}
+
+/// A linked queue whose first two `take` calls each send on `entered`, then wait for `gate`
+/// before they take: two threads of a pool are held in `take` while the queue still holds one
+/// task.
+struct GatedQueue {
+    inner: LinkedBlockingQueue<super::executor::Runnable>,
+    takes: AtomicUsize,
+    entered: mpsc::Sender<()>,
+    gate: Arc<CountDownLatch>,
+}
+
+impl BlockingQueue<super::executor::Runnable> for GatedQueue {
+    fn offer_or_return(
+        &self,
+        e: super::executor::Runnable,
+    ) -> Result<(), super::executor::Runnable> {
+        self.inner.offer_or_return(e)
+    }
+
+    fn put(&self, e: super::executor::Runnable) -> Result<(), InterruptedException> {
+        self.inner.put(e)
+    }
+
+    fn take(&self) -> Result<super::executor::Runnable, InterruptedException> {
+        if self.takes.fetch_add(1, Ordering::SeqCst) < 2 {
+            self.entered.send(()).unwrap();
+            self.gate.await_()?;
+        }
+        self.inner.take()
+    }
+
+    fn poll(&self) -> Option<super::executor::Runnable> {
+        self.inner.poll()
+    }
+
+    fn poll_timeout(
+        &self,
+        timeout: Duration,
+    ) -> Result<Option<super::executor::Runnable>, InterruptedException> {
+        self.inner.poll_timeout(timeout)
+    }
+
+    fn size(&self) -> usize {
+        self.inner.size()
+    }
+
+    fn remaining_capacity(&self) -> usize {
+        self.inner.remaining_capacity()
+    }
+
+    fn drain_to(&self, c: &mut Vec<super::executor::Runnable>) -> usize {
+        self.inner.drain_to(c)
+    }
+}
+
+/// ThreadPoolExecutor.java:684-711 (`tryTerminate`, the call at :692), :746-766 and :943-956:
+/// after `shutdown` both threads of a two-thread pool finish their tasks and wait in `take`
+/// while one task is queued; one takes it, the other keeps waiting on the empty queue. When the
+/// first one ends, its exit wakes one idle thread (the one left waiting), which sees the pool shut
+/// down with nothing queued and ends too, so the pool terminates.
+#[test]
+fn blaze_only_shutdown_wakes_a_thread_left_waiting_in_take_after_another_took_the_last_task() {
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let gate = Arc::new(CountDownLatch::new(1));
+    let pool = ThreadPoolExecutor::new(
+        2,
+        2,
+        Duration::ZERO,
+        Box::new(GatedQueue {
+            inner: LinkedBlockingQueue::new(),
+            takes: AtomicUsize::new(0),
+            entered: entered_tx,
+            gate: Arc::clone(&gate),
+        }),
+    );
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release1_tx, release1_rx) = mpsc::channel::<()>();
+    let (release2_tx, release2_rx) = mpsc::channel::<()>();
+    pool.execute(blocker(started_tx.clone(), release1_rx));
+    pool.execute(blocker(started_tx, release2_rx));
+    for _ in 0..2 {
+        started_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    }
+    let ran = Arc::new(AtomicBool::new(false));
+    {
+        let ran = Arc::clone(&ran);
+        pool.execute(Box::new(move || ran.store(true, Ordering::SeqCst)));
+    }
+    // Both threads run a task, so `shutdown` interrupts neither.
+    pool.shutdown();
+    drop(release1_tx);
+    drop(release2_tx);
+    for _ in 0..2 {
+        entered_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    }
+    gate.count_down();
+    let terminated = pool
+        .await_termination(Some(Duration::from_secs(10)))
+        .expect("not interrupted");
+    let ran = ran.load(Ordering::SeqCst);
+    let is_terminated = pool.is_terminated();
+    // Frees a thread still waiting, so that a failure leaves no thread behind.
+    pool.shutdown_now();
+    assert!(ran, "the queued task ran");
+    assert!(
+        terminated,
+        "the pool did not terminate within 10 s after its last task: the thread left waiting in \
+         take was never woken"
+    );
+    assert!(is_terminated);
+}
+
+/// FutureTask.java:318-321: `run` on a future another thread already runs returns at once; here
+/// the task runs its own future again, and its value is still the outcome.
+#[test]
+fn blaze_only_run_on_a_future_already_running_returns_at_once() {
+    let cell = Arc::new(std::sync::OnceLock::<Arc<FutureTask<bool>>>::new());
+    let inner = Arc::clone(&cell);
+    let future = FutureTask::new(Box::new(move || {
+        inner.get().expect("set before run").run();
+        true
+    }));
+    assert!(cell.set(Arc::clone(&future)).is_ok());
+    future.run();
+    assert_eq!(future.get().ok(), Some(true));
+}
+
+/// FutureTask.java:166-184 with :345-346 and :392-397: a task that cancels its own future with
+/// an interrupt gets the interrupt; `run` returns once the cancel has delivered it (no wait on
+/// itself), the future is cancelled, and the thread's interrupt status is still set.
+#[test]
+fn blaze_only_a_task_cancelling_its_own_future_leaves_the_interrupt_set_after_run() {
+    let cell = Arc::new(std::sync::OnceLock::<Arc<FutureTask<()>>>::new());
+    let inner = Arc::clone(&cell);
+    let future = FutureTask::new(Box::new(move || {
+        assert!(inner.get().expect("set before run").cancel(true));
+    }));
+    assert!(cell.set(Arc::clone(&future)).is_ok());
+    let runner_future = Arc::clone(&future);
+    let still_interrupted = std::thread::spawn(move || {
+        runner_future.run();
+        crate::thread_interrupt::interrupted()
+    })
+    .join()
+    .expect("the runner thread did not panic");
+    assert!(future.is_cancelled());
+    assert!(still_interrupted);
+}
+
+/// Guava's ThreadFactoryBuilder.setNameFormat: a format with no conversion names every thread
+/// with its text, and one with a single `%d` counts from 0 (record
+/// ~/.cache/blaze/work/i3/java-concurrent-record/names-2026-12-24/record-names.txt, sha256
+/// 8c07264b…, lines 36 and 37; AsynchronousTreeDeleter.java:63 passes "tree-deleter").
+#[test]
+fn blaze_only_name_formats_with_no_conversion_and_with_one_d() {
+    let plain = NameFormatThreadFactory::new("tree-deleter");
+    let names: Vec<String> = (0..3).map(|_| plain.new_thread_name()).collect();
+    assert_eq!(names, ["tree-deleter", "tree-deleter", "tree-deleter"]);
+    let counted = NameFormatThreadFactory::new("x %d");
+    let names: Vec<String> = (0..3).map(|_| counted.new_thread_name()).collect();
+    assert_eq!(names, ["x 0", "x 1", "x 2"]);
+}
+
+/// ThreadPoolExecutor.java:1254-1262: the constructor refuses a maximum below the core size and
+/// a maximum of 0 with the JDK's messages (record
+/// ~/.cache/blaze/work/i3/java-concurrent-record/record-misc.txt, sha256 05dee4da…, lines 23 and
+/// 24).
+#[test]
+fn blaze_only_pool_constructor_refuses_bad_sizes_with_the_jdks_messages() {
+    let make = |core: usize, max: usize| {
+        let _ = ThreadPoolExecutor::new(
+            core,
+            max,
+            Duration::from_secs(1),
+            Box::new(LinkedBlockingQueue::new()),
+        );
+    };
+    assert_eq!(
+        panic_text(|| make(2, 1)),
+        "IllegalArgumentException: maximumPoolSize must be greater than or equal to corePoolSize"
+    );
+    assert_eq!(
+        panic_text(|| make(0, 0)),
+        "IllegalArgumentException: maximumPoolSize must be positive"
+    );
+}
+
+/// ThreadPoolExecutor.java:1412-1425: with a time limit of zero a pool that is not terminated
+/// answers false before any wait, so an interrupt status set on the caller is not seen and stays
+/// set. Not oracle-checked.
+#[test]
+fn blaze_only_await_termination_with_a_zero_limit_and_the_interrupt_set_answers_false() {
+    let pool = one_thread_pool();
+    let (answer, still_set) = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                crate::thread_interrupt::interrupt_current();
+                let answer = pool.await_termination(Some(Duration::ZERO));
+                (answer, crate::thread_interrupt::interrupted())
+            })
+            .join()
+            .expect("the waiting thread did not panic")
+    });
+    assert_eq!(answer.ok(), Some(false));
+    assert!(still_set);
+    pool.shutdown();
+}
+
+/// ThreadPoolExecutor.java:2029-2033 with :1873-1901: after `shutdown`, with its one thread
+/// still running a task, `execute` is rejected and the message names the state "Shutting down"
+/// and the counts (record ~/.cache/blaze/work/i3/java-concurrent-record/record.txt, sha256
+/// 9315013a…, line 4; the task and the pool written without Java's identities, see
+/// `AbortPolicy`).
+#[test]
+fn blaze_only_abort_policy_message_while_shutting_down_with_a_task_running() {
+    let pool = one_thread_pool();
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    pool.execute(blocker(started_tx, release_rx));
+    started_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    pool.shutdown();
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        pool.execute(Box::new(|| ()));
+    }))
+    .expect_err("rejected");
+    let message = payload
+        .downcast_ref::<RejectedExecutionException>()
+        .expect("a RejectedExecutionException")
+        .message
+        .clone();
+    release_tx.send(()).unwrap();
+    assert!(
+        pool.await_termination(Some(Duration::from_secs(30)))
+            .expect("not interrupted")
+    );
+    assert_eq!(
+        message,
+        "Task java.lang.Runnable rejected from java.util.concurrent.ThreadPoolExecutor[Shutting \
+         down, pool size = 1, active threads = 1, queued tasks = 0, completed tasks = 0]"
+    );
+}
+
+/// On a one-thread pool (core = maximum = 1 over a LinkedBlockingQueue, as
+/// `Executors.newSingleThreadExecutor` builds it), task 1 sets its own interrupt status and
+/// returns; task 2 runs on the same thread with its status clear, both when task 1 submitted it
+/// and when it was submitted after task 1 had ended (ThreadPoolExecutor.java:1082-1086; record
+/// ~/.cache/blaze/work/i3/java-concurrent-record/record-interrupt.txt, sha256 207a82d3…, lines 12
+/// and 13).
+#[test]
+fn blaze_only_a_single_thread_pool_starts_the_next_task_with_the_interrupt_clear() {
+    for submitted_by_task_1 in [true, false] {
+        let pool = Arc::new(one_thread_pool());
+        let (thread1_tx, thread1_rx) = mpsc::channel::<String>();
+        let (task2_tx, task2_rx) = mpsc::channel::<(String, bool)>();
+        let task2: super::executor::Runnable = Box::new(move || {
+            let name = std::thread::current()
+                .name()
+                .unwrap_or_default()
+                .to_string();
+            task2_tx
+                .send((name, crate::thread_interrupt::is_current_interrupted()))
+                .unwrap();
+        });
+        let mut task2 = Some(task2);
+        if submitted_by_task_1 {
+            let inner_pool = Arc::clone(&pool);
+            let task2 = task2.take();
+            pool.execute(Box::new(move || {
+                inner_pool.execute(task2.expect("task 2"));
+                crate::thread_interrupt::interrupt_current();
+                let name = std::thread::current()
+                    .name()
+                    .unwrap_or_default()
+                    .to_string();
+                thread1_tx.send(name).unwrap();
+            }));
+        } else {
+            pool.execute(Box::new(move || {
+                crate::thread_interrupt::interrupt_current();
+                let name = std::thread::current()
+                    .name()
+                    .unwrap_or_default()
+                    .to_string();
+                thread1_tx.send(name).unwrap();
+            }));
+        }
+        let thread1 = thread1_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        if let Some(task2) = task2.take() {
+            pool.execute(task2);
+        }
+        let (thread2, interrupted2) = task2_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        pool.shutdown();
+        assert!(
+            pool.await_termination(Some(Duration::from_secs(30)))
+                .expect("not interrupted")
+        );
+        assert_eq!(
+            thread1, thread2,
+            "submitted_by_task_1={submitted_by_task_1}"
+        );
+        assert!(!interrupted2, "submitted_by_task_1={submitted_by_task_1}");
+    }
+}
+
+/// Executors.java:88-91 (record-r25.txt, line 40): core size and maximum are the size, and each of
+/// three tasks given to `invoke_all` starts its own core thread, from none before. The keep-alive
+/// time and the queue are read from the function's arguments: the pool has no getter for either
+/// (the JDK's `getKeepAliveTime` and `getQueue` are left out, with no caller at the pin).
+#[test]
+fn blaze_only_a_fixed_thread_pool_has_its_size_as_core_and_maximum_and_a_thread_per_task() {
+    let pool = super::thread_pool_executor::new_fixed_thread_pool(3);
+    assert_eq!(pool.get_core_pool_size(), 3);
+    assert_eq!(pool.get_maximum_pool_size(), 3);
+    assert_eq!(pool.get_pool_size(), 0);
+    let tasks: Vec<super::fork_join_pool::Callable<u8>> =
+        vec![Box::new(|| 0), Box::new(|| 1), Box::new(|| 2)];
+    pool.invoke_all(tasks).expect("not interrupted");
+    assert_eq!(pool.get_pool_size(), 3);
+    pool.shutdown();
+    assert!(
+        pool.await_termination(Some(Duration::from_secs(30)))
+            .expect("not interrupted")
+    );
+}
+
+/// AbstractExecutorService.java:263-280 (record-r25.txt, line 41): the futures come back in the
+/// tasks' order, each done, with the tasks' values.
+#[test]
+fn blaze_only_invoke_all_returns_the_futures_in_order_all_done() {
+    let pool = super::thread_pool_executor::new_fixed_thread_pool(3);
+    let tasks: Vec<super::fork_join_pool::Callable<String>> = ["a", "b", "c"]
+        .into_iter()
+        .map(|v| -> super::fork_join_pool::Callable<String> { Box::new(move || v.to_string()) })
+        .collect();
+    let futures = pool.invoke_all(tasks).expect("not interrupted");
+    assert_eq!(futures.len(), 3);
+    assert!(futures.iter().all(|f| f.is_done()));
+    let values: Vec<String> = futures.iter().map(|f| f.get().expect("a value")).collect();
+    assert_eq!(values, ["a", "b", "c"]);
+    pool.shutdown();
+}
+
+/// AbstractExecutorService.java:273-279 (record-r25.txt, lines 42-44): a task that throws does not
+/// end the wait; its future holds an ExecutionException over what it threw, and the others hold
+/// their values; none is cancelled. The cause is checked by the crate's text of the panic (the
+/// JDK's class name without its package).
+#[test]
+fn blaze_only_invoke_all_waits_past_a_throwing_task() {
+    let pool = super::thread_pool_executor::new_fixed_thread_pool(3);
+    let tasks: Vec<super::fork_join_pool::Callable<String>> = vec![
+        Box::new(|| "a".to_string()),
+        Box::new(|| -> String {
+            crate::check_state!(false, "x");
+            String::new()
+        }),
+        Box::new(|| "c".to_string()),
+    ];
+    let futures = pool.invoke_all(tasks).expect("not interrupted");
+    assert!(futures.iter().all(|f| f.is_done() && !f.is_cancelled()));
+    assert_eq!(futures[0].get().ok().as_deref(), Some("a"));
+    match futures[1].get() {
+        Err(FutureGetError::Execution(t)) => {
+            assert_eq!(t.lock().message(), "IllegalStateException: x")
+        }
+        other => panic!("expected an ExecutionException, got {other:?}"),
+    }
+    assert_eq!(futures[2].get().ok().as_deref(), Some("c"));
+    pool.shutdown();
+}
+
+/// AbstractExecutorService.java:281-284 with :336 and :341 (record-r25.txt, line 45): on a pool of
+/// one thread, the first task waits and the second stays queued; an interrupt of the thread in
+/// `invoke_all` ends it with InterruptedException, the flag cleared, and every future is
+/// cancelled with an interrupt of its runner: the first task's wait sees the interrupt and the
+/// second task never runs. The futures' own states (the record's `isCancelled` and `isDone`) are
+/// not read here: this path returns no futures, and the port has no `newTaskFor` to override;
+/// their cancellation is checked through its effects.
+#[test]
+fn blaze_only_an_interrupted_invoke_all_cancels_every_future() {
+    let pool = Arc::new(super::thread_pool_executor::new_fixed_thread_pool(1));
+    let (started_tx, started_rx) = mpsc::channel();
+    let release = Arc::new(CountDownLatch::new(1));
+    let first_wait_interrupted = Arc::new(AtomicBool::new(false));
+    let second_ran = Arc::new(AtomicBool::new(false));
+    let tasks: Vec<super::fork_join_pool::Callable<()>> = {
+        let release = Arc::clone(&release);
+        let first_wait_interrupted = Arc::clone(&first_wait_interrupted);
+        let second_ran = Arc::clone(&second_ran);
+        vec![
+            Box::new(move || {
+                started_tx.send(()).unwrap();
+                let waited = release.await_();
+                first_wait_interrupted.store(waited.is_err(), Ordering::SeqCst);
+            }),
+            Box::new(move || second_ran.store(true, Ordering::SeqCst)),
+        ]
+    };
+    let (interrupt_tx, interrupt_rx) = mpsc::channel();
+    let caller = {
+        let pool = Arc::clone(&pool);
+        std::thread::spawn(move || {
+            interrupt_tx
+                .send(crate::thread_interrupt::ThreadInterrupt::current())
+                .unwrap();
+            let result = pool.invoke_all(tasks).map(|futures| futures.len());
+            (result, crate::thread_interrupt::is_current_interrupted())
+        })
+    };
+    let caller_interrupt = interrupt_rx.recv().unwrap();
+    started_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    caller_interrupt.interrupt();
+    let (result, flag_after) = caller.join().unwrap();
+    assert_eq!(result, Err(InterruptedException));
+    assert!(!flag_after, "the flag is cleared");
+    eventually(|| first_wait_interrupted.load(Ordering::SeqCst));
+    pool.shutdown();
+    assert!(
+        pool.await_termination(Some(Duration::from_secs(30)))
+            .expect("not interrupted")
+    );
+    assert!(
+        !second_ran.load(Ordering::SeqCst),
+        "the queued task never ran"
+    );
+}
+
+/// AbstractExecutorService.java:269-271 and :281-284 (record-r25.txt, line 46): after `shutdown`,
+/// the first `execute` is rejected, the rejection leaves `invoke_all` as the handler threw it,
+/// and the task never runs. Asserted from the record: the exception type, the message's start
+/// `Task `, its ` rejected from java.util.concurrent.ThreadPoolExecutor`, and its end, the pool's
+/// state and counts. Not asserted: the task part (the record has the `FutureTask`'s identity
+/// and state) and the pool's identity hash, which `AbortPolicy`'s PORT note covers.
+#[test]
+fn blaze_only_invoke_all_after_shutdown_is_rejected_and_runs_nothing() {
+    let pool = super::thread_pool_executor::new_fixed_thread_pool(1);
+    pool.shutdown();
+    let ran = Arc::new(AtomicBool::new(false));
+    let tasks: Vec<super::fork_join_pool::Callable<()>> = {
+        let ran = Arc::clone(&ran);
+        vec![Box::new(move || ran.store(true, Ordering::SeqCst))]
+    };
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = pool.invoke_all(tasks);
+    }))
+    .expect_err("rejected");
+    let message = &payload
+        .downcast_ref::<RejectedExecutionException>()
+        .expect("a RejectedExecutionException")
+        .message;
+    assert!(message.starts_with("Task "), "{message}");
+    assert!(
+        message.contains(" rejected from java.util.concurrent.ThreadPoolExecutor"),
+        "{message}"
+    );
+    assert!(
+        message.ends_with(
+            "[Terminated, pool size = 0, active threads = 0, queued tasks = 0, completed tasks = 0]"
+        ),
+        "{message}"
+    );
+    assert!(!ran.load(Ordering::SeqCst));
+}
+
+/// Executors.java:88-91 with ThreadPoolExecutor.java:1254-1262 (record-r25.txt, line 47): a size of
+/// 0 fails in the constructor with the JDK's message.
+#[test]
+fn blaze_only_a_fixed_thread_pool_of_zero_threads_fails_with_the_jdks_message() {
+    assert_eq!(
+        panic_text(|| {
+            let _ = super::thread_pool_executor::new_fixed_thread_pool(0);
+        }),
+        "IllegalArgumentException: maximumPoolSize must be positive"
+    );
+}
+
+/// Executors.java:151-156 (record-r25.txt, line 48): the factory names the pool's threads; two
+/// tasks that each wait until both run are on threads "x 0" and "x 1".
+#[test]
+fn blaze_only_a_fixed_thread_pool_with_a_factory_names_its_threads() {
+    let pool = super::thread_pool_executor::new_fixed_thread_pool_with_factory(
+        2,
+        Box::new(NameFormatThreadFactory::new("x %d")),
+    );
+    let both = Arc::new(CountDownLatch::new(2));
+    let (names_tx, names_rx) = mpsc::channel();
+    for _ in 0..2 {
+        let both = Arc::clone(&both);
+        let names_tx = names_tx.clone();
+        pool.execute(Box::new(move || {
+            names_tx
+                .send(std::thread::current().name().map(str::to_string))
+                .unwrap();
+            both.count_down();
+            assert!(
+                both.await_timeout(Duration::from_secs(30))
+                    .expect("not interrupted")
+            );
+        }));
+    }
+    let mut names: Vec<Option<String>> = (0..2)
+        .map(|_| names_rx.recv_timeout(Duration::from_secs(30)).unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, [Some("x 0".to_string()), Some("x 1".to_string())]);
+    pool.shutdown();
+    assert!(
+        pool.await_termination(Some(Duration::from_secs(30)))
+            .expect("not interrupted")
     );
 }

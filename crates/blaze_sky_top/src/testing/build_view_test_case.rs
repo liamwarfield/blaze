@@ -109,8 +109,8 @@ use parking_lot::Mutex;
 use crate::build_view::{self, AnalysisResult, BuildViewError, BuildViewUpdateOptions};
 use crate::incremental::{IncrementalCommand, KeepGraphMode, SkyframeIncrementalState};
 use crate::skyframe_executor::{
-    RuleClassProviders, SkyframeExecutor, SkyframeExecutorInputs, default_thread_count,
-    get_configuration_from_graph,
+    RuleClassProviders, SkyframeExecutor, SkyframeExecutorCreationError, SkyframeExecutorInputs,
+    default_thread_count, get_configuration_from_graph,
 };
 use crate::testing::analysis_mock::{
     BazelAnalysisMock, PRODUCT_SPECIFIC_BUILD_LANG_OPTIONS, PRODUCT_SPECIFIC_FLAGS,
@@ -1810,6 +1810,21 @@ impl BuildViewTestCase {
         self.command_token += 1;
     }
 
+    /// The end of a command whose executor was never made, because its creation failed in
+    /// the sync. The server ends every command the same way, with or without an executor:
+    /// `notifyCommandComplete` from `afterCommand` (BlazeRuntime.java:760), the kept-graph
+    /// check and the release of the kept graph's functions (blaze_runtime dispatcher.rs), and
+    /// the next command gets a new token (each `CommandEnvironment` takes its own). Without
+    /// this, the next sync would count as a second executor of the failed command and skip
+    /// `handleDiffs`, which Java's next `sync` runs.
+    fn end_failed_command(&mut self) {
+        self.incremental.notify_command_complete();
+        self.incremental
+            .check_kept_graph_unshared("BuildViewTestCase");
+        self.incremental.release_command_functions();
+        self.command_token += 1;
+    }
+
     /// Resets the SkyframeExecutor, as if a clean had been executed: the graph is dropped and
     /// the `BuildViewForTesting` is kept. The harness prepares package loading again at the next
     /// command (Java's `reinitializeSkyframeExecutor`).
@@ -2000,6 +2015,12 @@ impl BuildViewTestCase {
         self.own_diff_awareness_factories = true;
     }
 
+    /// The test case's incremental state (the server's graph, diff awareness and Skyfocus
+    /// state); a new one after [`Self::initialize_skyframe_executor`].
+    pub fn incremental_state(&self) -> &Arc<SkyframeIncrementalState> {
+        &self.incremental
+    }
+
     /// The test's `syncSkyframeExecutor()`: `skyframeExecutor.sync(...)` for a "build" command,
     /// which runs `handleDiffs` and evaluates nothing else. The command ends and the next
     /// executor is made (its sync is `build_evaluator`'s) without the main repository mapping
@@ -2008,13 +2029,27 @@ impl BuildViewTestCase {
     /// evaluator's differencer (`SkyframeExecutor::get_recorded_diff_for_testing`).
     // Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:2712 SequencedSkyframeExecutorTest.syncSkyframeExecutor
     pub fn sync_skyframe_executor(&mut self) {
+        if let Err(e) = self.try_sync_skyframe_executor() {
+            panic!("cannot create the SkyframeExecutor: {e}");
+        }
+    }
+
+    /// [`Self::sync_skyframe_executor`] for a test that expects the creation to fail: its
+    /// error, and no executor.
+    pub fn try_sync_skyframe_executor(&mut self) -> Result<(), SkyframeExecutorCreationError> {
         self.end_command();
         let options = Arc::new(self.parse_options());
         let build_options = Arc::new(blaze_build_config::top_level::create_build_options(
             &self.configuration_provider(),
             &options,
         ));
-        let executor = self.create_executor(&options, &build_options);
+        let executor = match self.try_create_executor(&options, &build_options) {
+            Ok(executor) => executor,
+            Err(e) => {
+                self.end_failed_command();
+                return Err(e);
+            }
+        };
         self.state = Some(ExecutorState {
             executor,
             target_config: None,
@@ -2023,6 +2058,7 @@ impl BuildViewTestCase {
             options,
         });
         self.check_fail_fast();
+        Ok(())
     }
 
     /// `invalidateFilesUnderPathForTesting(reporter, EVERYTHING_MODIFIED, root)`.
@@ -2227,6 +2263,16 @@ impl BuildViewTestCase {
         options: &Arc<OptionsParser>,
         build_options: &Arc<BuildOptions>,
     ) -> SkyframeExecutor {
+        self.try_create_executor(options, build_options)
+            .unwrap_or_else(|e| panic!("cannot create the SkyframeExecutor: {e}"))
+    }
+
+    /// [`Self::create_executor`], with the creation's error.
+    fn try_create_executor(
+        &self,
+        options: &Arc<OptionsParser>,
+        build_options: &Arc<BuildOptions>,
+    ) -> Result<SkyframeExecutor, SkyframeExecutorCreationError> {
         let inputs = SkyframeExecutorInputs {
             // The executor builder's default (SequencedSkyframeExecutor.java:838): no test case
             // injects a reporter.
@@ -2288,8 +2334,7 @@ impl BuildViewTestCase {
             }),
             Some(&extra_sky_functions),
             self.rule_class_providers.as_deref(),
-        )
-        .unwrap_or_else(|e| panic!("cannot create the SkyframeExecutor: {e}"));
+        )?;
         // workspaceStatusActionFactory = new AnalysisTestUtil.DummyWorkspaceStatusActionFactory(),
         // given to the executor's builder (setWorkspaceStatusActionFactory).
         // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:280 BuildViewTestCase.initializeSkyframeExecutor
@@ -2300,7 +2345,7 @@ impl BuildViewTestCase {
             ));
         }
         *self.rule_context_services.lock() = executor.get_analysis_services().cloned();
-        executor
+        Ok(executor)
     }
 
     /// `createBuildOptions(args)`: the build options of `args` (native and Starlark flags) parsed

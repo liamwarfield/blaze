@@ -1253,6 +1253,20 @@ impl blaze_util::bug_report::BugReporter for RecordingBugReporter {
     fn send_non_fatal_bug_report(&self, exception: &str) {
         self.exceptions.lock().push(exception.to_owned());
     }
+
+    /// `sendBugReport(new IllegalStateException(String.format(message, args)))`: the message
+    /// comes formatted.
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:1272 BuildIntegrationTestCase.RecordingBugReporter.logUnexpected
+    fn log_unexpected(&self, message: &str) {
+        self.send_bug_report(&format!("java.lang.IllegalStateException: {message}"));
+    }
+
+    /// `sendBugReport(new IllegalStateException(String.format(message, args), e))`: the
+    /// recorded `toString()` does not show the cause.
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:1278 BuildIntegrationTestCase.RecordingBugReporter.logUnexpected
+    fn log_unexpected_with_cause(&self, _exception: &str, message: &str) {
+        self.send_bug_report(&format!("java.lang.IllegalStateException: {message}"));
+    }
 }
 
 impl RecordingBugReporter {

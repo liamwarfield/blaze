@@ -35,6 +35,19 @@ pub fn java_to_string<'v>(v: Value<'v>) -> Option<String> {
         .map(|lazy| (lazy.0)())
 }
 
+/// Java's `hashCode()` of the object behind a Starlark value, provided by the value
+/// (`demand.provide_value(JavaHashCode(...))` in its `StarlarkValue::provide`) when the hash is a
+/// formula a crate above this one ports (a provider's), so that the transition printer in
+/// blaze_config can mix it in.
+#[derive(Clone, Copy, Debug, ProvidesStaticType)]
+pub struct JavaHashCode(pub i32);
+
+/// Java's `hashCode()` of the object behind `v`, if its type provides one ([`JavaHashCode`]).
+// PORT: no Java counterpart (Java calls the object's hashCode).
+pub fn java_hash_code(v: Value<'_>) -> Option<i32> {
+    v.request_value::<JavaHashCode>().map(|h| h.0)
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;

@@ -1694,6 +1694,8 @@ impl BzlLoadFunction {
             .with_symbol_owner(blaze_starlark::symbol_generator::SymbolOwner::BzlLoad {
                 label: label.clone(),
                 key: format!("{key:?}"),
+                key_class: key.class_name(),
+                is_build_prelude: key.is_build_prelude(),
             })
             .with_label_repo_context(LabelRepoContextImpl::of(
                 label.get_repository().clone(),

@@ -1493,12 +1493,13 @@ pub fn ntlm_type3_recomputed(msg: &[u8], type2: &[u8], password: &str) -> Option
     client.type3(type2, &nonce, time_millis).ok()
 }
 
-/// The JVM-wide state of one Bazel server: system properties set at run time, the default
+/// The JVM-wide state of one Bazel server: its system properties, the default
 /// `Authenticator`, the authentication cache, and `HttpURLConnection`'s statics.
 #[derive(Debug, Default)]
 pub struct JvmNetState {
-    /// System properties set by Bazel at run time (none are set on the command line).
-    system_properties: Mutex<HashMap<String, String>>,
+    /// The system properties: for [`JvmNetState::global`] the process's (the server's `-D`
+    /// flags and what Bazel puts there at run time); a fresh state's own table otherwise.
+    system_properties: SystemPropertiesSource,
     /// Initialised by the first `HttpURLConnection` (its class initialisation).
     http_url_connection_statics: OnceLock<HttpUrlConnectionStatics>,
     /// Initialised by the first Digest answer (`DigestAuthentication`'s class initialisation).
@@ -1520,6 +1521,48 @@ pub struct JvmNetState {
     auth_cache: Mutex<AuthCache>,
 }
 
+/// Where a [`JvmNetState`] keeps its system properties.
+#[derive(Debug)]
+enum SystemPropertiesSource {
+    /// The process's map (`blaze_util::system_properties`), which the server's `-D` flags
+    /// fill before any read: the state of [`JvmNetState::global`].
+    Process,
+    /// A table of its own: a fresh JVM ([`JvmNetState::new`], tests).
+    Own(Mutex<HashMap<String, String>>),
+}
+
+impl Default for SystemPropertiesSource {
+    fn default() -> Self {
+        SystemPropertiesSource::Own(Mutex::default())
+    }
+}
+
+impl SystemPropertiesSource {
+    /// `System.getProperty(key)`.
+    fn get(&self, key: &str) -> Option<String> {
+        match self {
+            SystemPropertiesSource::Process => blaze_util::system_properties::get(key),
+            SystemPropertiesSource::Own(table) => table.lock().unwrap().get(key).cloned(),
+        }
+    }
+
+    /// `System.getProperties().putIfAbsent(key, value)`.
+    fn put_if_absent(&self, key: &str, value: &str) {
+        match self {
+            SystemPropertiesSource::Process => {
+                blaze_util::system_properties::put_if_absent(key, value)
+            }
+            SystemPropertiesSource::Own(table) => {
+                table
+                    .lock()
+                    .unwrap()
+                    .entry(key.to_string())
+                    .or_insert_with(|| value.to_string());
+            }
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct AuthCache {
     by_realm: HashMap<(String, i32, String, AuthScheme), AuthenticationInfo>,
@@ -1532,33 +1575,30 @@ impl JvmNetState {
         JvmNetState::default()
     }
 
-    /// The state of this process (Bazel's server JVM).
+    /// The state of this process (Bazel's server JVM), with the process's system properties.
     pub fn global() -> &'static JvmNetState {
         static GLOBAL: OnceLock<JvmNetState> = OnceLock::new();
-        GLOBAL.get_or_init(JvmNetState::new)
+        GLOBAL.get_or_init(|| JvmNetState {
+            system_properties: SystemPropertiesSource::Process,
+            ..JvmNetState::default()
+        })
     }
 
     /// `System.getProperties().putIfAbsent(key, value)`.
     pub fn put_property_if_absent(&self, key: &str, value: &str) {
-        self.system_properties
-            .lock()
-            .unwrap()
-            .entry(key.to_string())
-            .or_insert_with(|| value.to_string());
+        self.system_properties.put_if_absent(key, value)
     }
 
-    /// `System.getProperty`: a system property set at run time (or given to a test).
+    /// `System.getProperty`: a system property (a `-D` flag of the server, one Bazel put there,
+    /// or one given to a test's state).
     pub(crate) fn system_property(&self, key: &str) -> Option<String> {
-        self.system_properties.lock().unwrap().get(key).cloned()
+        self.system_properties.get(key)
     }
 
     /// `NetProperties.get`: the system property, else `conf/net.properties`.
     fn net_property(&self, key: &str) -> Option<String> {
         self.system_properties
-            .lock()
-            .unwrap()
             .get(key)
-            .cloned()
             .or_else(|| net_properties_default(key).map(str::to_string))
     }
 
@@ -1732,15 +1772,18 @@ impl JvmNetState {
         String::from_utf16_lossy(&name)
     }
 
-    /// `StaticProperty.userName()` (`System.getProperty("user.name")` read at JVM start): a
-    /// value given as a system property (the tests' `-Duser.name`, see
-    /// [`Self::put_property_if_absent`]), else what the JVM takes from
-    /// `getpwuid(getuid())->pw_name`, decoded with `sun.jnu.encoding` (ISO-8859-1 in Bazel's
-    /// server), or "?" without a passwd entry.
+    /// `StaticProperty.userName()` (`System.getProperty("user.name")` read at JVM start). For
+    /// [`Self::global`] the server's property (`blaze_util::user_utils::user_name_property`).
+    /// For a fresh state: a value given as a system property (the tests' `-Duser.name`, see
+    /// [`Self::put_property_if_absent`]), else the name of the passwd entry of `getuid()`,
+    /// decoded as ISO-8859-1, or "?" without a passwd entry.
     // Java: jdk/internal/util/StaticProperty.java StaticProperty.userName (JDK 25.0.1)
     pub fn user_name_property(&self) -> String {
-        if let Some(v) = self.system_properties.lock().unwrap().get("user.name") {
-            return v.clone();
+        if let SystemPropertiesSource::Process = self.system_properties {
+            return blaze_util::user_utils::user_name_property();
+        }
+        if let Some(v) = self.system_properties.get("user.name") {
+            return v;
         }
         // SAFETY: getpwuid_r writes into the provided buffers; the result is checked before use.
         unsafe {

@@ -93,3 +93,24 @@ fn blaze_only_shutdown_with_a_task_running_terminates_when_it_ends() {
     runner.join().unwrap();
     assert!(e.is_terminated());
 }
+
+/// DirectExecutorService.java:90-103: with a time limit of zero an executor that is not
+/// terminated answers false before any wait, so an interrupt status set on the caller is not
+/// seen and stays set. Not oracle-checked.
+#[test]
+fn blaze_only_await_termination_with_a_zero_limit_and_the_interrupt_set_answers_false() {
+    let executor = new_direct_executor_service();
+    let (answer, still_set) = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                crate::thread_interrupt::interrupt_current();
+                let answer = executor.await_termination(Some(Duration::ZERO));
+                (answer, crate::thread_interrupt::interrupted())
+            })
+            .join()
+            .expect("the waiting thread did not panic")
+    });
+    assert_eq!(answer.ok(), Some(false));
+    assert!(still_set);
+    executor.shutdown();
+}

@@ -39,14 +39,24 @@ fn capture_log(
         .push((class.to_owned(), message.to_owned()));
 }
 
+/// Held by each test that reads `LOG_RECORDS`, from its call of
+/// [`divert_info_log_to_out_err`] through its last read. Those tests clear the shared list;
+/// without the lock one of them could clear it while another is between its build and its
+/// read, and that test would lose its records. The tests that do not read the list only add
+/// to it, which no reader's assertion can mistake for its own warning.
+static LOG_READERS: Mutex<()> = Mutex::new(());
+
 /// `divertInfoLogToOutErr()`: from now on the info records of `SkymeldModule` are collected;
 /// the returned closure gives their text (Java `recordedOutput.errAsLatin1()`).
 ///
 /// PORT: the records go to a process-wide sink (`blaze_util::server_logger`), which every
 /// test's fixture sets before it creates its runtime (the first one set in a process stays).
+/// The closure holds [`LOG_READERS`] until the test drops it.
 fn divert_info_log_to_out_err() -> impl Fn() -> String {
+    let readers = LOG_READERS.lock();
     LOG_RECORDS.lock().clear();
-    || {
+    move || {
+        let _readers = &readers;
         LOG_RECORDS
             .lock()
             .iter()

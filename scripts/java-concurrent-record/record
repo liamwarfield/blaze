@@ -10,17 +10,28 @@
 # and Guava's MoreExecutors.newDirectExecutorService as the install base's A-server.jar ships it
 # (rejections, a throwing task, termination); and ThreadPoolExecutor's size setters and its
 # constructor refusing a size; ForkJoinPool's rejection after shutdown; ThreadLocalRandom's
-# bound checks; and Guava's Futures.getDone on a pending SettableFuture. Identity hashes are
-# written as @HASH.
+# bound checks; and Guava's Futures.getDone on a pending SettableFuture; and the thread names
+# Guava's ThreadFactoryBuilder.setNameFormat gives ("tree-deleter", "x %d"); and
+# Executors.newThreadPerTaskExecutor (platform and virtual threads) after cancel(true) and
+# shutdown while the task's body still runs, and after it ends; and, as
+# FileSystemValueCheckerInferringAncestors.java:189-215 and FilesystemValueChecker.java:664-667
+# use them, Executors.newFixedThreadPool (shape, size zero, a Guava name format) and
+# AbstractExecutorService.invokeAll (values, a throwing task, an interrupted caller, after
+# shutdown); and a thread-per-task task cancelled before its thread runs it
+# (StarlarkBaseExternalContext.java:626 cancels right after the submit).
+# Identity hashes are written as @HASH. New cases go at the end.
 # Compiles with the compiler module of the system `java` (25); runs on the install base's
 # embedded java inside one systemd-run --user job (MemoryMax=1G). The JVM's stderr goes to
-# stderr.txt beside the record, not into it. No Bazel server, no network, no Cargo.
+# stderr.txt beside the record (in the --out file's directory), not into it; the record is
+# written there as record.tmp first, and the classes are compiled into classes/ there. A record,
+# record.tmp, stderr.txt or classes/ that exists there is not written over: the tool stops
+# first. No Bazel server, no network, no Cargo.
 # Usage: scripts/java-concurrent-record/record [help] [--out FILE]
 #   --out FILE  where the record goes
 #               (default: ~/.cache/blaze/work/i3/java-concurrent-record/record.txt)
 set -euo pipefail
 if [[ "${1:-}" == help || "${1:-}" == -h || "${1:-}" == --help ]]; then
-  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 fi
 here=$(cd "$(dirname "$0")" && pwd)
@@ -32,22 +43,30 @@ while [[ $# -gt 0 ]]; do
     *) echo "record: unknown argument $1 (see: record help)" >&2; exit 2 ;;
   esac
 done
+out_dir=$(dirname "$out")
+for f in "$out" "$out_dir/record.tmp" "$out_dir/stderr.txt" "$out_dir/classes"; do
+  if [[ -e "$f" ]]; then
+    echo "record: $f exists; not written over (give --out a path in a new directory)" >&2
+    exit 2
+  fi
+done
+mkdir -p "$out_dir"
 base=$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9
 java_bin=$base/embedded_tools/jdk/bin/java
-mkdir -p "$work/classes"
+mkdir -p "$out_dir/classes"
 server_jar=$base/A-server.jar
-java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -cp "$server_jar" -d "$work/classes" \
+java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -cp "$server_jar" -d "$out_dir/classes" \
   "$here/ConcurrentRecord.java"
 systemd-run --user --collect --wait --quiet -p MemoryMax=1G -p MemorySwapMax=0 -p RuntimeMaxSec=120 \
-  -p StandardOutput="truncate:$work/record.tmp" -p StandardError="truncate:$work/stderr.txt" \
-  "$java_bin" -Xmx128m -XX:+UseSerialGC -cp "$work/classes:$server_jar" ConcurrentRecord
-test -s "$work/record.tmp"
+  -p StandardOutput="truncate:$out_dir/record.tmp" -p StandardError="truncate:$out_dir/stderr.txt" \
+  "$java_bin" -Xmx128m -XX:+UseSerialGC -cp "$out_dir/classes:$server_jar" ConcurrentRecord
+test -s "$out_dir/record.tmp"
 # The record holds no home path.
-if grep -qF "$HOME" "$work/record.tmp"; then
+if grep -qF "$HOME" "$out_dir/record.tmp"; then
   echo "record: a home path in the record; not kept" >&2
   exit 1
 fi
-chmod 644 "$work/record.tmp"
-mv "$work/record.tmp" "$out"
+chmod 644 "$out_dir/record.tmp"
+mv "$out_dir/record.tmp" "$out"
 cat "$out"
 sha256sum "$out"

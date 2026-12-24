@@ -532,7 +532,9 @@ mod tests {
     //! with the parts of its helpers it uses (`TestAction`, `ActionsTestUtil.createArtifact`,
     //! `NULL_ARTIFACT_OWNER`, `NULL_ACTION_OWNER`).
 
-    use std::sync::Arc;
+    use std::sync::{Arc, LazyLock};
+
+    use blaze_util::java_random::Random;
 
     use blaze_actions::actions::action::{
         AbstractAction, Action, ComputeKeyError, InputMetadataProvider,
@@ -810,8 +812,7 @@ mod tests {
     // PORT: Java's `ActionRegisterer` registers from 200 threads of an `AbstractQueueVisitor`
     // into a concurrent graph; Blaze's `MapBasedActionGraph` is single-threaded (`&mut self`, its
     // callers own it), so the same 10,000 registrations (half of them an action already
-    // registered, half a new shareable action with the same output) run on one thread. The
-    // choice of `Math.random() < 0.5` is a fixed linear congruential sequence here.
+    // registered, half a new shareable action with the same output) run on one thread.
     #[test]
     fn test_shared_action_stress_test() {
         let action_key_context = ActionKeyContext::new();
@@ -822,7 +823,8 @@ mod tests {
         let output = create_artifact(&exec_root, "root", &path);
         let mut all_actions: Vec<ActionRef> =
             vec![TestAction::new(empty_set(), vec![output.clone()])];
-        let mut seed: u64 = 0x5DEECE66D;
+        // `Math.random()`: the JVM's one unseeded `java.util.Random`, drawn with `nextDouble`.
+        static MATH_RANDOM: LazyLock<Random> = LazyLock::new(Random::new_unseeded);
         let mut action_count = 0;
         // doRandom(), then each registration's doRandom(), until 10,000 registrations.
         loop {
@@ -830,10 +832,7 @@ mod tests {
             if action_count > 10000 {
                 break;
             }
-            seed = seed
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            let action = if (seed >> 33) % 2 == 0 {
+            let action = if MATH_RANDOM.next_double() < 0.5 {
                 all_actions[0].clone()
             } else {
                 let action = TestAction::new(empty_set(), vec![output.clone()]);

@@ -19,9 +19,11 @@ use std::sync::OnceLock;
 
 use allocative::Allocative;
 use blaze_cmdline::Label;
+use blaze_query_engine::java_concurrent_hash_map::java_internal_string_hash_code;
 use blaze_starlark::Location;
 use blaze_starlark::ThreadContext;
 use blaze_starlark::structs::ProviderInfo;
+use blaze_starlark::structs::ProviderSchema;
 use blaze_starlark::structs::StarlarkInfo;
 use blaze_starlark::symbol_generator::Symbol;
 use blaze_starlark::symbol_generator::SymbolOwner;
@@ -50,6 +52,10 @@ use starlark::values::typing::StarlarkCallable;
 use starlark_map::StarlarkHasher;
 
 use crate::bzl_context::BzlInitThreadContext;
+use crate::bzl_load_keys::BzlLoadKeyClass;
+use crate::bzl_load_keys::bzl_load_key_java_hash_code_of;
+use crate::bzl_load_keys::is_builtins_repo;
+use crate::bzl_load_keys::java_class_identity_hash_code;
 use crate::rule_class::ProviderKey;
 use crate::starlark_defs::builtin_providers::builtin_provider_key;
 use crate::starlark_defs::util::dict_cast;
@@ -439,6 +445,60 @@ impl<V: ValueLifetimeless> StarlarkProviderGen<V> {
             },
         }
     }
+
+    /// `hashCode()` of an exported provider: its `Key`'s, `hashObjects(key, exportedName)`. The
+    /// `BzlLoadValue.Key` is the one `export` takes from the identity token's owner, the key of
+    /// the .bzl load thread that made the provider. A provider built exported, or exported on a
+    /// thread of another owner, has the key Java's `export` builds then: `keyForBuiltins` of a
+    /// label in the builtins repository, `keyForBuild` of any other (StarlarkProvider.java:497-500;
+    /// the providers BazelProtoCommon builds exported have `keyForBuild` keys,
+    /// ProtoConstants.java:28-38). `None` while unexported: the identity token's hash is then
+    /// tied to this provider alone, so the value's identity hash, the printer's fallback, stands
+    /// for it.
+    ///
+    /// PORT: java-identity-hash (see `bzl_load_keys::java_class_identity_hash_code`). A key of
+    /// class `KeyForBzlmod` or `KeyForBzlmodBootstrap` (a .bzl loaded for MODULE.bazel or a module
+    /// extension) has no class hash code here; such a provider gives `None` too, so the printer
+    /// gives it the identity hash: two separate equal instances of it hash differently, where
+    /// Java's agree within a run.
+    // Java: com/google/devtools/build/lib/packages/StarlarkProvider.java:506 StarlarkProvider.hashCode
+    // Java: com/google/devtools/build/lib/packages/StarlarkProvider.java:629 StarlarkProvider.Key.hashCode
+    fn java_hash_code(&self) -> Option<i32> {
+        let ProviderKey::Starlark {
+            extension_label,
+            exported_name,
+        } = self.key.get()?
+        else {
+            // `key` is set in two places only, both with `ProviderKey::Starlark`: `export` and
+            // `StarlarkProviderBuilder::build_exported` (whose callers pass a Starlark key:
+            // `external_proto_infos` in builtin_providers.rs and tests).
+            unreachable!("a StarlarkProvider is exported with a StarlarkProvider.Key");
+        };
+        let (class, is_build_prelude) = match self.identity_token.as_ref().map(|t| &t.owner) {
+            Some(SymbolOwner::BzlLoad {
+                key_class,
+                is_build_prelude,
+                ..
+            }) => (
+                BzlLoadKeyClass::of_simple_name(key_class)?,
+                *is_build_prelude,
+            ),
+            _ if is_builtins_repo(extension_label.get_repository()) => {
+                (BzlLoadKeyClass::KeyForBuiltins, false)
+            }
+            _ => (BzlLoadKeyClass::KeyForBuild, false),
+        };
+        Some(blaze_util::hash_codes::hash_objects(&[
+            bzl_load_key_java_hash_code_of(
+                class,
+                extension_label,
+                is_build_prelude,
+                &java_class_identity_hash_code,
+            ),
+            // The exported name is an internal string.
+            java_internal_string_hash_code(exported_name),
+        ]))
+    }
 }
 
 impl<V: ValueLifetimeless> fmt::Display for StarlarkProviderGen<V> {
@@ -557,7 +617,7 @@ where
         // A provider made on a .bzl load thread is exported only by that file: checkArgument
         // throws an unchecked IllegalArgumentException, which crashes the server.
         // Java: com/google/devtools/build/lib/packages/StarlarkProvider.java:480 StarlarkProvider.export
-        if let Some(SymbolOwner::BzlLoad { label, key }) =
+        if let Some(SymbolOwner::BzlLoad { label, key, .. }) =
             self.identity_token.as_ref().map(|token| &token.owner)
             && *label != extension_label
         {
@@ -581,10 +641,24 @@ where
             printable_name: self.get_printable_name(),
             exported: self.is_exported(),
         });
+        // `getFields()` for crates below this one (the order is `build`'s sort of the schema).
+        if let Some(fields) = self.get_fields() {
+            demand.provide_value(ProviderSchema(
+                fields
+                    .iter()
+                    .map(|f| std::sync::Arc::<str>::from(f.as_str()))
+                    .collect(),
+            ));
+        }
         // Java: StarlarkProvider.isImmutable is isExported().
         // Java: com/google/devtools/build/lib/packages/StarlarkProvider.java:522 StarlarkProvider.isImmutable
         if self.is_exported() {
             demand.provide_value(blaze_starlark::structs::DeeplyImmutable);
+        }
+        // `hashCode()` for the transition printer (blaze_config), which mixes a provider's hash
+        // into the hash of each of its instances without a schema (StructImpl.hashCode).
+        if let Some(hash_code) = self.java_hash_code() {
+            demand.provide_value(blaze_starlark::java_object::JavaHashCode(hash_code));
         }
     }
 }
@@ -1428,6 +1502,30 @@ def initBC(*args, **kwargs):
     fn schemaless_provider_get_fields() {
         let provider: P = builder().build_with_identity_token(token(0));
         assert!(provider.get_fields().is_none());
+    }
+
+    /// A provider with a schema provides `getFields()` (StarlarkProvider.java:449; sorted by
+    /// `sortedCopyOf` at :238) as a [`ProviderSchema`].
+    #[test]
+    fn blaze_only_provider_with_schema_provides_its_sorted_fields() {
+        let heap = starlark::values::FrozenHeap::new();
+        let provider: P = builder()
+            .set_schema(vec!["c".to_owned(), "a".to_owned(), "b".to_owned()])
+            .build_with_identity_token(token(0));
+        let v = heap.alloc(provider).to_value();
+        let schema = blaze_starlark::structs::provider_schema(v).expect("a schema");
+        let names: Vec<&str> = schema.0.iter().map(|f| &**f).collect();
+        assert_eq!(names, ["a", "b", "c"]);
+    }
+
+    /// A schemaless provider (`getFields()` null, StarlarkProvider.java:449) provides no
+    /// [`ProviderSchema`].
+    #[test]
+    fn blaze_only_schemaless_provider_provides_no_schema() {
+        let heap = starlark::values::FrozenHeap::new();
+        let provider: P = builder().build_with_identity_token(token(0));
+        let v = heap.alloc(provider).to_value();
+        assert_eq!(blaze_starlark::structs::provider_schema(v), None);
     }
 
     #[test]

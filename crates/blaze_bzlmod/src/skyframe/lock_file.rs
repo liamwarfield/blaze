@@ -10,6 +10,7 @@ use blaze_bzlmod_model::{
 };
 use blaze_cmdline::label_constants::MODULE_LOCKFILE_NAME;
 use blaze_skyframe::{ComputeError, Environment, Evaluator, Key, SkyKey, Transience};
+use blaze_util::concurrent::count_down_latch::CountDownLatch;
 use blaze_util::profiler::{Profiler, ProfilerTask};
 use indexmap::IndexMap;
 
@@ -117,8 +118,9 @@ fn existing<K: Key>(evaluator: &Evaluator, key: K) -> Option<Arc<K::Value>> {
 /// `env.hasSyncedPackageLoading()`); other commands (e.g. `shutdown`) must skip it, since the
 /// values may be stale.
 ///
-/// PORT: Java writes both files on two virtual threads and joins them; they are written one after
-/// the other here. Java logs I/O errors at SEVERE and continues; they are dropped here.
+/// PORT: Java's two virtual threads are OS threads here, detached as Java's are. Each counts down
+/// a latch when it ends: the latch stands for the virtual thread's termination, which `join`
+/// waits on.
 // Java: com/google/devtools/build/lib/bazel/bzlmod/BazelLockFileModule.java:63 BazelLockFileModule.afterCommand
 pub fn after_command(
     evaluator: &Evaluator,
@@ -204,65 +206,142 @@ pub fn after_command(
         &relevant_hidden_facts,
     );
 
+    let new_extension_infos = Arc::new(new_extension_infos);
+    let update_lockfile_done = Arc::new(CountDownLatch::new(1));
+    let update_hidden_lockfile_done = Arc::new(CountDownLatch::new(1));
+
     // updateLockfile thread.
     {
-        let not_reproducible_extension_infos = BazelLockFileModule::combine_module_extensions(
-            &old_lockfile.module_extensions,
-            &new_extension_infos,
-            has_usages,
-            /* reproducible= */ false,
-        );
+        let done = CountDownOnDrop(update_lockfile_done.clone());
+        let old_lockfile = old_lockfile.clone();
+        let module_resolution_value = module_resolution_value.clone();
+        let dep_graph_value = dep_graph_value.clone();
+        let new_extension_infos = new_extension_infos.clone();
+        let workspace_root = workspace_root.to_path_buf();
+        std::thread::spawn(move || {
+            let _done = done;
+            blaze_util::uncaught_exception::run_catching(|| {
+                let has_usages = |id: &ModuleExtensionId| {
+                    dep_graph_value.extension_usages_table.contains_row(id)
+                };
+                let not_reproducible_extension_infos =
+                    BazelLockFileModule::combine_module_extensions(
+                        &old_lockfile.module_extensions,
+                        &new_extension_infos,
+                        has_usages,
+                        /* reproducible= */ false,
+                    );
 
-        // Bazel may track the hashes of files fetched from local registries for internal
-        // purposes, but those should never show up in the lockfile for two reasons:
-        // - they are not needed for reproducibility, as local registries are assumed to be under
-        //   the user's control, just like CLI flags;
-        // - they would contribute absolute paths and thus aren't portable.
-        let remote_registry_file_hashes = BazelLockFileModule::remote_registry_file_hashes(
-            &module_resolution_value.registry_file_hashes,
-        );
+                // Bazel may track the hashes of files fetched from local registries for internal
+                // purposes, but those should never show up in the lockfile for two reasons:
+                // - they are not needed for reproducibility, as local registries are assumed to be
+                //   under the user's control, just like CLI flags;
+                // - they would contribute absolute paths and thus aren't portable.
+                let remote_registry_file_hashes = BazelLockFileModule::remote_registry_file_hashes(
+                    &module_resolution_value.registry_file_hashes,
+                );
 
-        // Create an updated version of the lockfile, keeping only the extension results from the
-        // old lockfile that are still up-to-date and adding the newly resolved extension results,
-        // as long as any of them are not known to be reproducible.
-        let new_lockfile = BazelLockFileValue {
-            lock_file_version: LOCK_FILE_VERSION,
-            registry_file_hashes: remote_registry_file_hashes,
-            selected_yanked_versions: module_resolution_value.selected_yanked_versions.clone(),
-            module_extensions: not_reproducible_extension_infos,
-            facts: relevant_facts,
-            facts_versions: relevant_facts_versions,
-        };
+                // Create an updated version of the lockfile, keeping only the extension results
+                // from the old lockfile that are still up-to-date and adding the newly resolved
+                // extension results, as long as any of them are not known to be reproducible.
+                let new_lockfile = BazelLockFileValue {
+                    lock_file_version: LOCK_FILE_VERSION,
+                    registry_file_hashes: remote_registry_file_hashes,
+                    selected_yanked_versions: module_resolution_value
+                        .selected_yanked_versions
+                        .clone(),
+                    module_extensions: not_reproducible_extension_infos,
+                    facts: relevant_facts,
+                    facts_versions: relevant_facts_versions,
+                };
 
-        // Write the new values to the files, but only if needed. This is not just a performance
-        // optimization: whenever the lockfile is updated, most Skyframe nodes will be marked as
-        // dirty on the next build, which breaks commands such as `bazel config` that rely on
-        // com.google.devtools.build.skyframe.MemoizingEvaluator#getDoneValues.
-        if new_lockfile != *old_lockfile {
-            update_lockfile(workspace_root, &new_lockfile);
-        }
+                // Write the new values to the files, but only if needed. This is not just a
+                // performance optimization: whenever the lockfile is updated, most Skyframe nodes
+                // will be marked as dirty on the next build, which breaks commands such as `bazel
+                // config` that rely on
+                // com.google.devtools.build.skyframe.MemoizingEvaluator#getDoneValues.
+                if new_lockfile != *old_lockfile {
+                    update_lockfile(&workspace_root, &new_lockfile);
+                }
+            });
+        });
     }
 
     // updateHiddenLockfile thread.
     {
-        // Results of reproducible extensions do not need to be stored for reproducibility, but
-        // avoiding reevaluations on server startups helps cold build performance.
-        let reproducible_extension_infos = BazelLockFileModule::combine_module_extensions(
-            &old_hidden_lockfile.module_extensions,
-            &new_extension_infos,
-            has_usages,
-            /* reproducible= */ true,
-        );
-        let new_hidden_lockfile = BazelLockFileValue {
-            lock_file_version: LOCK_FILE_VERSION,
-            registry_file_hashes: IndexMap::new(),
-            selected_yanked_versions: IndexMap::new(),
-            module_extensions: reproducible_extension_infos,
-            facts: relevant_hidden_facts,
-            facts_versions: relevant_hidden_facts_versions,
-        };
-        if new_hidden_lockfile != *old_hidden_lockfile {
-            update_lockfile(output_base, &new_hidden_lockfile);
+        let done = CountDownOnDrop(update_hidden_lockfile_done.clone());
+        let output_base = output_base.to_path_buf();
+        std::thread::spawn(move || {
+            let _done = done;
+            blaze_util::uncaught_exception::run_catching(|| {
+                let has_usages = |id: &ModuleExtensionId| {
+                    dep_graph_value.extension_usages_table.contains_row(id)
+                };
+                // Results of reproducible extensions do not need to be stored for reproducibility,
+                // but avoiding reevaluations on server startups helps cold build performance.
+                let reproducible_extension_infos = BazelLockFileModule::combine_module_extensions(
+                    &old_hidden_lockfile.module_extensions,
+                    &new_extension_infos,
+                    has_usages,
+                    /* reproducible= */ true,
+                );
+                let new_hidden_lockfile = BazelLockFileValue {
+                    lock_file_version: LOCK_FILE_VERSION,
+                    registry_file_hashes: IndexMap::new(),
+                    selected_yanked_versions: IndexMap::new(),
+                    module_extensions: reproducible_extension_infos,
+                    facts: relevant_hidden_facts,
+                    facts_versions: relevant_hidden_facts_versions,
+                };
+                if new_hidden_lockfile != *old_hidden_lockfile {
+                    update_lockfile(&output_base, &new_hidden_lockfile);
+                }
+            });
+        });
+    }
+
+    join_lockfile_updates(&[&update_lockfile_done, &update_hidden_lockfile_done]);
+}
+
+/// Counts its latch down when dropped: when the thread that owns it ends, also by a panic (the
+/// termination latch of a virtual thread is counted down however its task ended).
+struct CountDownOnDrop(Arc<CountDownLatch>);
+
+impl Drop for CountDownOnDrop {
+    fn drop(&mut self) {
+        self.0.count_down();
+    }
+}
+
+/// `afterCommand`'s `updateLockfile.join(); updateHiddenLockfile.join();` and its catch
+/// (BazelLockFileModule.java:216-223), given each thread's termination latch.
+///
+/// For a virtual thread, `join()` waits on the thread's termination latch only while the thread
+/// is alive (JDK 25.0.2 Thread.java:1863 `join(long)`, VirtualThread.java:991 `joinNanos`), so
+/// joining a thread that has ended returns even with an interrupt pending, and the interrupt stays
+/// pending (record below, lines 24-26). Otherwise the latch's `await()` (CountDownLatch.java:229,
+/// AbstractQueuedSynchronizer.java:1135 `acquireSharedInterruptibly`) throws for an interrupt
+/// that is pending or arrives while it waits, and consumes it. The exception has no message:
+/// `getMessage()` is `null` and `toString()` the class name alone (record lines 7-11 and 16-20),
+/// which gives the log text and its cause below. The catch sets the interrupt again and logs; the
+/// second join is not reached.
+///
+/// Record: `~/.cache/blaze/work/server-5/thread-join-v1/summary.txt` (sha256 a642e8cb…), the
+/// oracle's embedded JDK 25.0.2, made by `scripts/server/thread-join-record`.
+fn join_lockfile_updates(updates: &[&CountDownLatch]) {
+    for done in updates {
+        if done.get_count() == 0 {
+            continue;
+        }
+        if done.await_().is_err() {
+            blaze_util::thread_interrupt::interrupt_current();
+            blaze_util::server_logger::severe(
+                "com.google.devtools.build.lib.bazel.bzlmod.BazelLockFileModule",
+                "afterCommand",
+                "Interrupted while updating MODULE.bazel.lock file: null",
+                Some("java.lang.InterruptedException"),
+            );
+            return;
         }
     }
 }
@@ -291,5 +370,140 @@ fn update_lockfile(lockfile_root: &Path, updated_lockfile: &BazelLockFileValue) 
                 &e,
             )),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Blaze-only tests of `afterCommand`'s joins (Java has none). What `join()` does with an
+    //! interrupt, the exception's text and the interrupt status afterwards come from the record
+    //! `~/.cache/blaze/work/server-5/thread-join-v1/summary.txt` (sha256 a642e8cb…, the oracle's
+    //! embedded JDK 25.0.2, `scripts/server/thread-join-record`): case a, lines 3-11 (an interrupt
+    //! pending when a running thread is joined); case b, lines 12-20 (an interrupt arriving while
+    //! `join()` waits); case c, lines 21-26 (an ended thread joined with an interrupt pending).
+    //! The log format is Bazel's (BazelLockFileModule.java:221-222).
+
+    use std::sync::Mutex;
+    use std::thread::ThreadId;
+    use std::time::Duration;
+
+    use blaze_util::server_logger::{self, Level};
+    use blaze_util::thread_interrupt::{self, ThreadInterrupt};
+
+    use super::*;
+
+    type Record = (Level, String, String, String, Option<String>);
+
+    static RECORDS: Mutex<Vec<(ThreadId, Record)>> = Mutex::new(Vec::new());
+
+    fn capture(level: Level, class: &str, method: &str, message: &str, cause: Option<&str>) {
+        RECORDS.lock().unwrap().push((
+            std::thread::current().id(),
+            (
+                level,
+                class.to_owned(),
+                method.to_owned(),
+                message.to_owned(),
+                cause.map(str::to_owned),
+            ),
+        ));
+    }
+
+    /// The records logged on the calling thread (the tests run in parallel).
+    fn records_of_this_thread() -> Vec<Record> {
+        let me = std::thread::current().id();
+        RECORDS
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(id, _)| *id == me)
+            .map(|(_, r)| r.clone())
+            .collect()
+    }
+
+    /// The SEVERE record of an interrupted join: record lines 7-10 (and 16-19), the message with
+    /// `getMessage()` `null` and the cause `java.lang.InterruptedException`.
+    fn interrupted_join_record() -> Record {
+        (
+            Level::Severe,
+            "com.google.devtools.build.lib.bazel.bzlmod.BazelLockFileModule".to_owned(),
+            "afterCommand".to_owned(),
+            "Interrupted while updating MODULE.bazel.lock file: null".to_owned(),
+            Some("java.lang.InterruptedException".to_owned()),
+        )
+    }
+
+    /// Record case a: the join throws and consumes the interrupt (line 11), the catch sets it
+    /// again and logs; the second join is not reached (its latch stays at 1 and the call returns).
+    #[test]
+    fn blaze_only_join_of_a_running_update_takes_the_interrupt() {
+        server_logger::set_sink(capture);
+        let running = CountDownLatch::new(1);
+        let second = CountDownLatch::new(1);
+        thread_interrupt::interrupt_current();
+        join_lockfile_updates(&[&running, &second]);
+        assert!(
+            thread_interrupt::interrupted(),
+            "the catch sets the interrupt again"
+        );
+        assert_eq!(records_of_this_thread(), vec![interrupted_join_record()]);
+        assert_eq!(second.get_count(), 1);
+    }
+
+    /// Record case b: an interrupt that arrives while the join waits ends it as in case a.
+    #[test]
+    fn blaze_only_interrupt_while_joining_an_update_is_taken() {
+        server_logger::set_sink(capture);
+        let running = CountDownLatch::new(1);
+        let joining_thread = ThreadInterrupt::current();
+        let interrupter = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            joining_thread.interrupt();
+        });
+        join_lockfile_updates(&[&running]);
+        interrupter.join().unwrap();
+        assert!(
+            thread_interrupt::interrupted(),
+            "the catch sets the interrupt again"
+        );
+        assert_eq!(records_of_this_thread(), vec![interrupted_join_record()]);
+    }
+
+    /// Record case c: joining threads that have ended does not look at the interrupt, which stays
+    /// pending (line 26), and nothing is logged.
+    #[test]
+    fn blaze_only_join_of_finished_updates_leaves_the_interrupt_pending() {
+        server_logger::set_sink(capture);
+        let first = CountDownLatch::new(1);
+        let second = CountDownLatch::new(1);
+        first.count_down();
+        second.count_down();
+        thread_interrupt::interrupt_current();
+        join_lockfile_updates(&[&first, &second]);
+        assert!(
+            thread_interrupt::interrupted(),
+            "the interrupt is still pending"
+        );
+        assert_eq!(records_of_this_thread(), vec![]);
+    }
+
+    /// Without an interrupt the joins wait for both threads.
+    #[test]
+    fn blaze_only_join_without_an_interrupt_waits_for_both() {
+        server_logger::set_sink(capture);
+        let first = Arc::new(CountDownLatch::new(1));
+        let second = Arc::new(CountDownLatch::new(1));
+        let (f, g) = (first.clone(), second.clone());
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            g.count_down();
+            std::thread::sleep(Duration::from_millis(50));
+            f.count_down();
+        });
+        join_lockfile_updates(&[&first, &second]);
+        assert_eq!((first.get_count(), second.get_count()), (0, 0));
+        assert!(!thread_interrupt::interrupted());
+        assert_eq!(records_of_this_thread(), vec![]);
+        writer.join().unwrap();
     }
 }

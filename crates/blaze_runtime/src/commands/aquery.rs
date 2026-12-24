@@ -52,6 +52,12 @@ impl BlazeCommand for AqueryCommand {
         // BuildSummaryStatsModule's state for this request: executorInit when the ExecutionTool
         // is constructed, buildComplete in stopRequest.
         let collector = blaze_buildtool::buildtool::execution_tool::ExecutionEventCollector::new();
+        // The constructed ExecutionTool: the `executionTool` of
+        // BuildTool.buildTargetsWithoutMergedAnalysisExecution, whose `finally` shuts it down
+        // (see `stop_request` below).
+        let constructed_execution_tool: std::cell::RefCell<
+            Option<blaze_buildtool::buildtool::execution_tool::PreparedExecution>,
+        > = std::cell::RefCell::new(None);
         let execution_tool = || {
             construct_execution_tool(
                 env,
@@ -64,6 +70,7 @@ impl BlazeCommand for AqueryCommand {
                     .expect("analysis services after analysis")
                     .artifact_factory
                     .clone(),
+                &constructed_execution_tool,
             )
         };
         // BuildRequest.getOptionsDescription(): the command's options.
@@ -143,6 +150,12 @@ impl BlazeCommand for AqueryCommand {
             available_processors: crate::local_resources::available_processors(),
             quiescing_executors: env.get_quiescing_executors(),
             stop_request: &|detailed_exit_code| {
+                // ExecutionTool.shutdown() in the `finally` of
+                // buildTargetsWithoutMergedAnalysisExecution (BuildTool.java:587-590), which
+                // returns before processRequest's stopRequest.
+                if let Some(tool) = constructed_execution_tool.borrow().as_ref() {
+                    tool.shutdown();
+                }
                 crate::commands::build::stop_request_without_execution(
                     env,
                     &build_result,

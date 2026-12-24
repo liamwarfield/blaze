@@ -14,11 +14,7 @@ use blaze_remote::util::listenable_future::{
 };
 use blaze_remote::util::task_deduplicator::TaskDeduplicator;
 
-#[allow(dead_code)]
-#[path = "util/java_random.rs"]
-mod java_random;
-
-use java_random::JavaRandom;
+use blaze_util::java_random::Random;
 
 // Executions in the tests that use attributes have an integer strength, as in MerkleTreeComputer:
 // an execution started with a higher strength produces all that a weaker one does, so a caller
@@ -541,8 +537,8 @@ fn execute_concurrent_weaker_execution_never_joins_it() {
 fn execute_execute_and_cancel_loop_no_errors() {
     let task_count = 1000;
     let max_key = 20;
-    let random = Arc::new(Mutex::new(unseeded_random()));
-    let math_random = Arc::new(Mutex::new(unseeded_random()));
+    let random = Arc::new(Mutex::new(Random::new_unseeded()));
+    let math_random = Arc::new(Mutex::new(Random::new_unseeded()));
     let deduplicator = Arc::new(TaskDeduplicator::<String, (), ()>::new());
     let throwables = Arc::new(Mutex::new(Vec::<String>::new()));
 
@@ -558,13 +554,13 @@ fn execute_execute_and_cancel_loop_no_errors() {
         );
         test_executor_service.execute(move || {
             let outcome = catch_throwable(|| {
-                let key = format!("key{}", random.lock().unwrap().next_int(max_key));
+                let key = format!("key{}", random.lock().unwrap().next_int_bound(max_key));
                 let future = deduplicator.execute(key, (), join_any, || {
                     submit(
                         move || {
                             // `Thread.sleep((long) (Math.random() * 100))`.
-                            let millis = math_random.lock().unwrap().next_int(100);
-                            std::thread::sleep(Duration::from_millis(millis as u64));
+                            let millis = (math_random.lock().unwrap().next_double() * 100.0) as u64;
+                            std::thread::sleep(Duration::from_millis(millis));
                             Ok(())
                         },
                         &task_executor_service,
@@ -594,7 +590,7 @@ fn execute_execute_and_cancel_loop_no_errors() {
 fn mixed_operations_execute_and_cancel_loop_no_errors() {
     let task_count = 20000;
     let max_key = 20;
-    let random = Arc::new(Mutex::new(unseeded_random()));
+    let random = Arc::new(Mutex::new(Random::new_unseeded()));
     let deduplicator = Arc::new(TaskDeduplicator::<String, i32, i32>::new());
     let throwables = Arc::new(Mutex::new(Vec::<String>::new()));
 
@@ -609,8 +605,8 @@ fn mixed_operations_execute_and_cancel_loop_no_errors() {
         );
         test_executor_service.execute(move || {
             let outcome = catch_throwable(|| {
-                let key = format!("key{}", random.lock().unwrap().next_int(max_key));
-                let strength = random.lock().unwrap().next_int(3);
+                let key = format!("key{}", random.lock().unwrap().next_int_bound(max_key));
+                let strength = random.lock().unwrap().next_int_bound(3);
                 let future = deduplicator.execute(key, strength, at_least(strength), || {
                     submit(
                         move || {
@@ -660,19 +656,6 @@ fn catch_throwable(body: impl FnOnce() -> Result<(), String>) -> Result<(), Stri
             .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
             .unwrap_or_else(|| "a panic".to_string())),
     }
-}
-
-/// `new Random()`: an unseeded generator.
-///
-/// PORT: Java seeds it from a uniquifier and `System.nanoTime()`; here from the clock. The tests
-/// only need values that differ between runs. `Math.random() * 100` cast to `long` is
-/// `nextInt(100)` of a second such generator.
-fn unseeded_random() -> JavaRandom {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    JavaRandom::new(nanos as i64)
 }
 
 /// `Futures.submit(callable, executor)`: a future for `callable`, run on `executor` unless the

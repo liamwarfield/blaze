@@ -16,6 +16,11 @@
 //! - `submit` gives back a [`FutureTask`] run by the task's own thread, so that `cancel(true)`
 //!   interrupts that thread (`ThreadBoundFuture`, :304-328). `submit` of a `Runnable` is
 //!   `submit` of `Executors.callable(task)` (:269; RemoteExecutionCache.java:269 calls it).
+//!   A cancelled task's thread leaves the executor when the task's body returns, not at the
+//!   cancel, so a shut-down executor terminates only then (:325-332, :207-213; with platform
+//!   and with virtual threads in the record
+//!   ~/.cache/blaze/work/i3/java-concurrent-record/names-2026-12-24/record-names.txt, sha256
+//!   8c07264b…, lines 38-39).
 //! - `close` shuts down and waits for termination; the first interrupt while it waits
 //!   interrupts the threads, the wait goes on, and the interrupt is set again at the end
 //!   (:166-191).

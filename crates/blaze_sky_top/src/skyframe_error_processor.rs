@@ -346,6 +346,235 @@ fn classify<'a>(exception: &'a (dyn std::error::Error + 'static)) -> AnalysisExc
     AnalysisException::Other
 }
 
+/// `getClass().getName()` and `getMessage()` (`None` is Java's null) of an exception that can
+/// sit at a top-level key, for the Rust types that name their Java class; `None` for any other
+/// type. Each class was read at the pin (REMAINING row 49, step 0 table). The message is the
+/// value's Display, which equals Java's `getMessage()` for every type listed, except where the
+/// Java message is null: `new RuleErrorException()` and `InconsistentNullConfigException`.
+fn java_class_and_message(
+    cause: &(dyn std::error::Error + 'static),
+) -> Option<(&'static str, Option<String>)> {
+    use blaze_analysis::toolchains::toolchain_exception::{
+        ToolchainException, ToolchainExceptionKind, no_such_thing_java_class_name,
+    };
+    use blaze_sky_loading::io::IOException;
+
+    let message = || Some(cause.to_string());
+    let no_such_thing =
+        |n: &NoSuchThingException| (no_such_thing_java_class_name(n), Some(n.get_message()));
+    // AspectFunctionException (AspectFunction.java:1059): one variant per wrapped Java class.
+    if let Some(e) = cause.downcast_ref::<AspectFunctionException>() {
+        return Some(match e {
+            AspectFunctionException::NoSuchThing(n) => no_such_thing(n),
+            AspectFunctionException::AspectCreation(_) => (
+                "com.google.devtools.build.lib.skyframe.AspectCreationException",
+                message(),
+            ),
+            AspectFunctionException::ConfiguredValueCreation(_) => (
+                "com.google.devtools.build.lib.skyframe.ConfiguredValueCreationException",
+                message(),
+            ),
+            AspectFunctionException::InvalidExecGroup(_) => (
+                "com.google.devtools.build.lib.analysis.ExecGroupCollection$InvalidExecGroupException",
+                message(),
+            ),
+            AspectFunctionException::ActionConflict(_) => (
+                "com.google.devtools.build.lib.actions.ActionConflictException",
+                message(),
+            ),
+            // RuleClass.ConfiguredTargetFactory.RuleErrorException (RuleClass.java:227).
+            AspectFunctionException::RuleError(e) => (
+                "com.google.devtools.build.lib.packages.RuleClass$ConfiguredTargetFactory$RuleErrorException",
+                e.message.clone(),
+            ),
+        });
+    }
+    if let Some(e) = cause.downcast_ref::<ConfiguredTargetFunctionException>() {
+        return Some(match e {
+            ConfiguredTargetFunctionException::Reported(_)
+            | ConfiguredTargetFunctionException::Unreported(_) => (
+                "com.google.devtools.build.lib.skyframe.ConfiguredValueCreationException",
+                message(),
+            ),
+            ConfiguredTargetFunctionException::ActionConflict(_) => (
+                "com.google.devtools.build.lib.actions.ActionConflictException",
+                message(),
+            ),
+            ConfiguredTargetFunctionException::NoSuchThing(n) => no_such_thing(n),
+            // No constructor of the class sets a message (InconsistentNullConfigException.java:17).
+            ConfiguredTargetFunctionException::InconsistentNullConfig(_) => (
+                "com.google.devtools.build.lib.analysis.InconsistentNullConfigException",
+                None,
+            ),
+        });
+    }
+    if let Some(e) = cause.downcast_ref::<TopLevelStarlarkAspectFunctionException>() {
+        return Some(match e {
+            // ActionConflictException.withAspectKeyInfo returns its subclass WithAspectKeyInfo
+            // (ActionConflictException.java:89, :339).
+            TopLevelStarlarkAspectFunctionException::ActionConflictWithAspectKeyInfo { .. } => (
+                "com.google.devtools.build.lib.actions.ActionConflictException$WithAspectKeyInfo",
+                message(),
+            ),
+            TopLevelStarlarkAspectFunctionException::TopLevelAspectsDetailsBuildFailed(_) => (
+                "com.google.devtools.build.lib.skyframe.TopLevelAspectsDetailsBuildFailedException",
+                message(),
+            ),
+        });
+    }
+    if let Some(n) = cause.downcast_ref::<NoSuchThingException>() {
+        return Some(no_such_thing(n));
+    }
+    if let Some(e) = cause.downcast_ref::<NoSuchPackageException>() {
+        return Some((e.kind().java_class_name(), message()));
+    }
+    if let Some(e) = cause.downcast_ref::<ToolchainException>() {
+        let class = match e.kind() {
+            ToolchainExceptionKind::InvalidPlatform => {
+                "com.google.devtools.build.lib.skyframe.toolchains.PlatformLookupUtil$InvalidPlatformException"
+            }
+            ToolchainExceptionKind::InvalidConstraintValue => {
+                "com.google.devtools.build.lib.skyframe.toolchains.ConstraintValueLookupUtil$InvalidConstraintValueException"
+            }
+            ToolchainExceptionKind::InvalidToolchainType => {
+                "com.google.devtools.build.lib.skyframe.toolchains.ToolchainTypeLookupUtil$InvalidToolchainTypeException"
+            }
+            ToolchainExceptionKind::InvalidToolchainLabel => {
+                "com.google.devtools.build.lib.skyframe.toolchains.RegisteredToolchainsFunction$InvalidToolchainLabelException"
+            }
+            ToolchainExceptionKind::InvalidExecutionPlatformLabel => {
+                "com.google.devtools.build.lib.skyframe.toolchains.RegisteredExecutionPlatformsFunction$InvalidExecutionPlatformLabelException"
+            }
+            ToolchainExceptionKind::NoMatchingPlatform => {
+                "com.google.devtools.build.lib.skyframe.toolchains.NoMatchingPlatformException"
+            }
+            ToolchainExceptionKind::UnresolvedToolchains => {
+                "com.google.devtools.build.lib.skyframe.toolchains.ToolchainResolutionFunction$UnresolvedToolchainsException"
+            }
+            ToolchainExceptionKind::InvalidConfigurationDuringToolchainResolution => {
+                "com.google.devtools.build.lib.skyframe.toolchains.SingleToolchainResolutionFunction$InvalidConfigurationDuringToolchainResolutionException"
+            }
+            ToolchainExceptionKind::TargetNotToolchain => {
+                "com.google.devtools.build.lib.analysis.ResolvedToolchainContext$TargetNotToolchainException"
+            }
+            ToolchainExceptionKind::MissingToolchainTypeRequirement => {
+                "com.google.devtools.build.lib.analysis.ResolvedToolchainContext$MissingToolchainTypeRequirementException"
+            }
+        };
+        return Some((class, message()));
+    }
+    // The class the type records (an OS error gets the one the native layer picks).
+    if let Some(e) = cause.downcast_ref::<IOException>() {
+        return Some((e.java_class_name(), message()));
+    }
+    if let Some(e) =
+        cause.downcast_ref::<blaze_sky_loading::project_function::ProjectFunctionException>()
+    {
+        return Some((e.java_class_name(), message()));
+    }
+    if let Some(e) = cause.downcast_ref::<blaze_sky_loading::exceptions::AlreadyReportedException>()
+    {
+        return Some((e.java_class(), message()));
+    }
+    if let Some(e) = cause.downcast_ref::<blaze_build_config::skyframe::ConfigurationError>() {
+        use blaze_build_config::skyframe::ConfigurationError;
+        let class = match e {
+            ConfigurationError::InvalidConfiguration(_) => {
+                "com.google.devtools.build.lib.analysis.config.InvalidConfigurationException"
+            }
+            ConfigurationError::OptionsParsing(_) => {
+                "com.google.devtools.common.options.OptionsParsingException"
+            }
+            ConfigurationError::PlatformMapping(_) => {
+                "com.google.devtools.build.lib.skyframe.config.PlatformMappingException"
+            }
+            ConfigurationError::StarlarkExecTransitionLoading(_) => {
+                "com.google.devtools.build.lib.analysis.config.StarlarkExecTransitionLoader$StarlarkExecTransitionLoadingException"
+            }
+        };
+        return Some((class, message()));
+    }
+    macro_rules! classes {
+        ($($t:ty => $class:expr),* $(,)?) => {
+            $(if cause.downcast_ref::<$t>().is_some() {
+                return Some(($class, message()));
+            })*
+        };
+    }
+    classes! {
+        AspectCreationException => "com.google.devtools.build.lib.skyframe.AspectCreationException",
+        TopLevelAspectsDetailsBuildFailedException =>
+            "com.google.devtools.build.lib.skyframe.TopLevelAspectsDetailsBuildFailedException",
+        ConfiguredValueCreationException =>
+            "com.google.devtools.build.lib.skyframe.ConfiguredValueCreationException",
+        ActionConflictException => "com.google.devtools.build.lib.actions.ActionConflictException",
+        NoSuchTargetException => "com.google.devtools.build.lib.packages.NoSuchTargetException",
+        ExternalDepsException => "com.google.devtools.build.lib.bazel.bzlmod.ExternalDepsException",
+        BzlLoadFailedException => "com.google.devtools.build.lib.skyframe.BzlLoadFailedException",
+        crate::top_level_conflict_exception::TopLevelConflictException =>
+            "com.google.devtools.build.lib.skyframe.TopLevelConflictException",
+        blaze_analysis::constraints::top_level_constraint_semantics::TargetCompatibilityCheckException =>
+            "com.google.devtools.build.lib.analysis.constraints.TopLevelConstraintSemantics$TargetCompatibilityCheckException",
+        blaze_options::OptionsParsingException =>
+            "com.google.devtools.common.options.OptionsParsingException",
+        blaze_analysis::config::starlark_transition::TransitionException =>
+            "com.google.devtools.build.lib.analysis.starlark.StarlarkTransition$TransitionException",
+        blaze_cmdline::TargetParsingException =>
+            "com.google.devtools.build.lib.cmdline.TargetParsingException",
+        ActionExecutionException => "com.google.devtools.build.lib.actions.ActionExecutionException",
+        blaze_sky_exec::artifact_function::SourceArtifactException =>
+            "com.google.devtools.build.lib.skyframe.ArtifactFunction$SourceArtifactException",
+        blaze_sky_exec::artifact_function::ArtifactNestedSetEvalException =>
+            "com.google.devtools.build.lib.skyframe.ArtifactNestedSetFunction$ArtifactNestedSetEvalException",
+        blaze_sky_exec::completion_function::InputFileErrorException =>
+            "com.google.devtools.build.lib.actions.InputFileErrorException",
+        blaze_sky_exec::completion_function::TopLevelOutputException =>
+            "com.google.devtools.build.lib.actions.TopLevelOutputException",
+        blaze_sky_exec::recursive_filesystem_traversal_function::RecursiveFilesystemTraversalException =>
+            "com.google.devtools.build.lib.skyframe.RecursiveFilesystemTraversalFunction$RecursiveFilesystemTraversalException",
+        blaze_sky_loading::bzl_compile::FailedIOException =>
+            "com.google.devtools.build.lib.skyframe.BzlCompileFunction$FailedIOException",
+        blaze_sky_loading::starlark_builtins::BuiltinsFailedException =>
+            "com.google.devtools.build.lib.skyframe.StarlarkBuiltinsFunction$BuiltinsFailedException",
+        blaze_sky_loading::ignored_subdirectories::InvalidIgnorePathException =>
+            "com.google.devtools.build.lib.skyframe.IgnoredSubdirectoriesValue$InvalidIgnorePathException",
+        blaze_sky_loading::repo_file::BadRepoFileException =>
+            "com.google.devtools.build.lib.skyframe.RepoFileFunction$BadRepoFileException",
+        blaze_sky_loading::repo_file::BadPackageArgsException =>
+            "com.google.devtools.build.lib.skyframe.RepoPackageArgsFunction$BadPackageArgsException",
+        blaze_packages::package::package_piece::NoSuchPackagePieceException =>
+            "com.google.devtools.build.lib.packages.NoSuchPackagePieceException",
+        blaze_sky_loading::package_pieces::NoSuchMacroInstanceException =>
+            "com.google.devtools.build.lib.skyframe.MacroInstanceFunction$NoSuchMacroInstanceException",
+        blaze_sky_loading::prepare_deps::PrepareDepsOfPatternException =>
+            "com.google.devtools.build.lib.skyframe.PrepareDepsOfPatternFunction$PrepareDepsOfPatternException",
+        blaze_sky_loading::project_function::UnexpectedProjectFileTypeException =>
+            "com.google.devtools.build.lib.skyframe.ProjectFilesLookupFunction$UnexpectedProjectFileTypeException",
+        blaze_repo_rules::bzlmod::vendor_file_function::BadVendorFileException =>
+            "com.google.devtools.build.lib.bazel.bzlmod.VendorFileFunction$BadVendorFileException",
+        blaze_repo_rules::bzlmod::vendor_file_function::IllegalStateException =>
+            "java.lang.IllegalStateException",
+    }
+    // PORT: blaze_starlark's EvalError (EvalException.java:33) is not listed: EvalException
+    // overrides toString (EvalException.java:135, the message with its stack), whose one port is
+    // private to blaze_repo_rules (exceptions.rs:230). It, and every type not listed, take the
+    // no-class form (REMAINING row 52).
+    None
+}
+
+/// `cause.toString()` of an exception at a top-level key, and whether its Rust type named the
+/// Java class ([`java_class_and_message`]). A type that names none gives its Display alone (the
+/// message without the class; REMAINING row 52).
+fn java_throwable_to_string(cause: &(dyn std::error::Error + 'static)) -> (String, bool) {
+    match java_class_and_message(cause) {
+        Some((class, message)) => (
+            blaze_util::java_exception::throwable_text(class, message.as_deref()),
+            true,
+        ),
+        None => (cause.to_string(), false),
+    }
+}
+
 /// `exception instanceof AbstractSaneAnalysisException` for the classes [`classify`] recognises
 /// (`BuildDriverFunction`'s `env.getValueOrThrow(actionLookupKey,
 /// AbstractSaneAnalysisException.class)`).
@@ -601,10 +830,6 @@ fn process_result(
 /// non-infrastructure error with non-null exit code, then `NON_ACTION_EXECUTION_FAILURE`.
 ///
 /// `error_map` is `result.errorMap()` in Java's iteration order (the caller orders it).
-///
-/// PORT: skipped, the warning of a cause worth logging (`isExecutionCauseWorthLogging`, :952-955):
-/// its record carries the cause's `toString()`, whose Java class the error value does not carry
-/// (ruling 2026-12-04).
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:936 SkyframeErrorProcessor.getDetailedExitCodeKeepGoing
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:1026 SkyframeErrorProcessor.createDetailedExitCodeForUndetailedExecutionCauseKeepGoing
 fn get_detailed_exit_code_keep_going(
@@ -613,11 +838,12 @@ fn get_detailed_exit_code_keep_going(
 ) -> blaze_util::DetailedExitCode {
     let mut detailed_exit_code: Option<blaze_util::DetailedExitCode> = None;
     let mut undetailed_cause: Option<&SkyError> = None;
-    for (_, error_info) in error_map {
+    for (key, error_info) in error_map {
         let cause = error_info.get_exception();
+        let execution_exception = cause.and_then(ExecutionExceptionCause::of);
         // cause instanceof DetailedException. ArtifactNestedSetEvalException is an execution
         // exception (isExecutionException) but not a DetailedException.
-        let detailed = cause.and_then(|cause| match ExecutionExceptionCause::of(cause) {
+        let detailed = cause.and_then(|cause| match &execution_exception {
             Some(execution_exception) => execution_exception.get_detailed_exit_code(),
             None => detailed_exception_failure_detail(cause).map(blaze_util::DetailedExitCode::of),
         });
@@ -627,6 +853,22 @@ fn get_detailed_exit_code_keep_going(
                     detailed_exit_code.take(),
                     Some(detailed),
                 );
+            // isExecutionCauseWorthLogging(cause) (:687): not an ActionExecutionException,
+            // InputFileErrorException or TopLevelOutputException, the detailed execution
+            // exceptions. The entry prints as `key=value` (Map.Entry.toString); the key and the
+            // ErrorInfo print with {:?} (REMAINING row 48). SkyframeErrorProcessor.java:952-955.
+            if execution_exception.is_none() {
+                let (cause_text, _) =
+                    java_throwable_to_string(&**cause.expect("a DetailedException cause"));
+                blaze_util::server_logger::warning(
+                    "com.google.devtools.build.lib.skyframe.SkyframeErrorProcessor",
+                    "getDetailedExitCodeKeepGoing",
+                    &format!(
+                        "Non-action-execution/input-error exception for {key:?}={error_info:?}"
+                    ),
+                    Some(&cause_text),
+                );
+            }
         } else if !error_info.get_cycle_info().is_empty() {
             detailed_exit_code =
                 blaze_util::DetailedExitCode::choose_more_important_with_first_if_tie(
@@ -647,29 +889,14 @@ fn get_detailed_exit_code_keep_going(
             ));
             "keep_going execution failed without an action failure".to_owned()
         }
-        // `undetailedCause.getMessage() + " (" + undetailedCause.getClass().getSimpleName() + ")"`.
-        // In an execution evaluation without merged analysis and execution the only cause that
-        // is not a DetailedException is ArtifactNestedSetFunction's ArtifactNestedSetEvalException
-        // (ArtifactNestedSetFunction.java:146): RecursiveFilesystemTraversalException is caught by
-        // ArtifactFunction (ArtifactFunction.java:339), and TopLevelConflictException and
-        // BuildDriverFunction's other causes belong to the merged path (processErrors).
-        Some(cause) => match ExecutionExceptionCause::of(cause) {
-            Some(ExecutionExceptionCause::ArtifactNestedSetEval(e)) => {
-                // `new IllegalStateException(message, undetailedCause)`, whose `toString()` does
-                // not show the cause.
-                blaze_util::bug_report::send_bug_report_throwable(&format!(
-                    "java.lang.IllegalStateException: No detailed exception found in {result:?}"
-                ));
-                format!(
-                    "keep_going execution failed without an action failure: {e} \
-                     (ArtifactNestedSetEvalException)"
-                )
-            }
-            _ => unreachable!(
-                "an undetailed cause other than ArtifactNestedSetEvalException in an execution \
-                 evaluation: {cause}"
-            ),
-        },
+        Some(cause) => {
+            // `new IllegalStateException(message, undetailedCause)`, whose `toString()` does not
+            // show the cause.
+            blaze_util::bug_report::send_bug_report_throwable(&format!(
+                "java.lang.IllegalStateException: No detailed exception found in {result:?}"
+            ));
+            undetailed_execution_cause_message(&**cause)
+        }
     };
     blaze_util::DetailedExitCode::of(FailureDetail {
         message,
@@ -677,6 +904,24 @@ fn get_detailed_exit_code_keep_going(
             code: failure_details::execution::Code::NonActionExecutionFailure as i32,
         })),
     })
+}
+
+/// The message of the exit code for an undetailed cause: `"keep_going execution failed without
+/// an action failure: " + undetailedCause.getMessage() + " (" +
+/// undetailedCause.getClass().getSimpleName() + ")"`, a null message printing as `null`. A cause
+/// whose type names no Java class ([`java_class_and_message`]) gives its Display and no class
+/// part (REMAINING row 52). Part of createDetailedExitCodeForUndetailedExecutionCauseKeepGoing
+/// (SkyframeErrorProcessor.java:1036-1042), whose marker is on
+/// [`get_detailed_exit_code_keep_going`].
+fn undetailed_execution_cause_message(cause: &(dyn std::error::Error + 'static)) -> String {
+    match java_class_and_message(cause) {
+        Some((class, message)) => format!(
+            "keep_going execution failed without an action failure: {} ({})",
+            message.as_deref().unwrap_or("null"),
+            blaze_util::java_exception::simple_class_name(class)
+        ),
+        None => format!("keep_going execution failed without an action failure: {cause}"),
+    }
 }
 
 /// `rethrow(Throwable)` of any cause: an execution exception as [`rethrow`]; a
@@ -1267,40 +1512,22 @@ fn process_individual_error(
         }
         // Unexpected causes: `BugReport.logUnexpected(exception, "Unexpected cause encountered
         // while evaluating: %s", errorKey)`, the exception's `toString()` (its Java class, then
-        // its message) as the record's cause.
+        // its message; [`java_throwable_to_string`]) as the record's cause.
+        // SkyframeErrorProcessor.java:630-632.
         // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:302 SkyframeErrorProcessor.processErrors
         AnalysisException::BzlLoadFailed(_)
         | AnalysisException::AspectCreation(_)
         | AnalysisException::TopLevelAspectsDetailsBuildFailed(_)
-        | AnalysisException::InvalidExecGroup(_) => {
-            let exception_text = match exception_class {
-                AnalysisException::BzlLoadFailed(e) => format!(
-                    "com.google.devtools.build.lib.skyframe.BzlLoadFailedException: {}",
-                    e.get_message()
-                ),
-                AnalysisException::AspectCreation(e) => format!(
-                    "com.google.devtools.build.lib.skyframe.AspectCreationException: {}",
-                    e.get_message()
-                ),
-                AnalysisException::TopLevelAspectsDetailsBuildFailed(e) => format!(
-                    "com.google.devtools.build.lib.skyframe.TopLevelAspectsDetailsBuildFailedException: {}",
-                    e.get_message()
-                ),
-                AnalysisException::InvalidExecGroup(message) => format!(
-                    "com.google.devtools.build.lib.analysis.ExecGroupCollection$InvalidExecGroupException: {message}"
-                ),
-                _ => unreachable!("matched above"),
-            };
+        | AnalysisException::InvalidExecGroup(_)
+        | AnalysisException::Other => {
+            // An error without an exception has a cycle (ErrorInfo.java:119) and took the cycle
+            // arm above.
+            let exception = exception.expect("an error without a cycle has an exception");
+            let (exception_text, _) = java_throwable_to_string(&**exception);
             blaze_util::bug_report::log_unexpected_with_cause(
                 &exception_text,
                 &format!("Unexpected cause encountered while evaluating: {error_key:?}"),
             );
-            analysis_root_causes = Vec::new();
-        }
-        // PORT: skipped, the same bug report for an exception class `classify` does not
-        // recognise: its Java class is not carried by the error value (ruling 2026-12-04: the
-        // class travels with the error; not yet for these).
-        AnalysisException::Other => {
             analysis_root_causes = Vec::new();
         }
     }
@@ -1692,6 +1919,230 @@ pub fn is_execution_cycle(cycle_info_collection: &[CycleInfo]) -> bool {
 mod tests {
     use super::*;
     use blaze_events::StoredEventHandler;
+
+    /// Blaze-only test: `new RuleErrorException()` has a null message, so its `toString()` is
+    /// the class alone; `new RuleErrorException(message)` adds the message
+    /// (RuleClass.java:227-233).
+    #[test]
+    fn blaze_only_rule_error_exception_to_string() {
+        use blaze_analysis::rule::rule_error_consumer::RuleErrorException;
+        let class = "com.google.devtools.build.lib.packages.RuleClass$ConfiguredTargetFactory$RuleErrorException";
+        assert_eq!(
+            java_throwable_to_string(&AspectFunctionException::RuleError(
+                RuleErrorException::empty()
+            )),
+            (class.to_owned(), true)
+        );
+        assert_eq!(
+            java_throwable_to_string(&AspectFunctionException::RuleError(
+                RuleErrorException::new("bad rule")
+            )),
+            (format!("{class}: bad rule"), true)
+        );
+    }
+
+    /// Blaze-only test: no constructor of InconsistentNullConfigException sets a message
+    /// (InconsistentNullConfigException.java:17), so its `toString()` is the class alone.
+    #[test]
+    fn blaze_only_inconsistent_null_config_exception_to_string() {
+        use blaze_sky_analysis::producers::errors::InconsistentNullConfigException;
+        assert_eq!(
+            java_throwable_to_string(&ConfiguredTargetFunctionException::InconsistentNullConfig(
+                InconsistentNullConfigException
+            )),
+            (
+                "com.google.devtools.build.lib.analysis.InconsistentNullConfigException".to_owned(),
+                true
+            )
+        );
+    }
+
+    /// Blaze-only test: each ToolchainException subclass by its declaring class
+    /// (PlatformLookupUtil.java:176, ConstraintValueLookupUtil.java:95,
+    /// ToolchainTypeLookupUtil.java:144, RegisteredToolchainsFunction.java:229,
+    /// RegisteredExecutionPlatformsFunction.java:250, NoMatchingPlatformException.java:19,
+    /// ToolchainResolutionFunction.java:381, and SingleToolchainResolutionFunction's and
+    /// ResolvedToolchainContext's nested classes).
+    #[test]
+    fn blaze_only_toolchain_exception_to_string() {
+        use blaze_analysis::toolchains::toolchain_exception::{
+            ToolchainException, ToolchainExceptionKind as K,
+        };
+        let p = "com.google.devtools.build.lib.skyframe.toolchains.";
+        for (kind, class) in [
+            (K::InvalidPlatform, format!("{p}PlatformLookupUtil$InvalidPlatformException")),
+            (
+                K::InvalidConstraintValue,
+                format!("{p}ConstraintValueLookupUtil$InvalidConstraintValueException"),
+            ),
+            (
+                K::InvalidToolchainType,
+                format!("{p}ToolchainTypeLookupUtil$InvalidToolchainTypeException"),
+            ),
+            (
+                K::InvalidToolchainLabel,
+                format!("{p}RegisteredToolchainsFunction$InvalidToolchainLabelException"),
+            ),
+            (
+                K::InvalidExecutionPlatformLabel,
+                format!(
+                    "{p}RegisteredExecutionPlatformsFunction$InvalidExecutionPlatformLabelException"
+                ),
+            ),
+            (K::NoMatchingPlatform, format!("{p}NoMatchingPlatformException")),
+            (
+                K::UnresolvedToolchains,
+                format!("{p}ToolchainResolutionFunction$UnresolvedToolchainsException"),
+            ),
+            (
+                K::InvalidConfigurationDuringToolchainResolution,
+                format!(
+                    "{p}SingleToolchainResolutionFunction$InvalidConfigurationDuringToolchainResolutionException"
+                ),
+            ),
+            (
+                K::TargetNotToolchain,
+                "com.google.devtools.build.lib.analysis.ResolvedToolchainContext$TargetNotToolchainException".to_owned(),
+            ),
+            (
+                K::MissingToolchainTypeRequirement,
+                "com.google.devtools.build.lib.analysis.ResolvedToolchainContext$MissingToolchainTypeRequirementException".to_owned(),
+            ),
+        ] {
+            assert_eq!(
+                java_throwable_to_string(&ToolchainException::new(kind, "m")),
+                (format!("{class}: m"), true)
+            );
+        }
+    }
+
+    /// Blaze-only test: an IOException by the class it records (java.io.IOException;
+    /// InconsistentFilesystemException.java:22; an `ENOENT` OS error is thrown as
+    /// java.io.FileNotFoundException, unix_jni.cc:91).
+    #[test]
+    fn blaze_only_io_exception_to_string() {
+        use blaze_sky_loading::io::IOException;
+        assert_eq!(
+            java_throwable_to_string(&IOException::new("m")),
+            ("java.io.IOException: m".to_owned(), true)
+        );
+        assert_eq!(
+            java_throwable_to_string(&IOException::from_io(&std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "/w/BUILD (No such file or directory)",
+            ))),
+            (
+                "java.io.FileNotFoundException: /w/BUILD (No such file or directory)".to_owned(),
+                true
+            )
+        );
+        let inconsistent = IOException::inconsistent_filesystem("x");
+        assert_eq!(
+            java_throwable_to_string(&inconsistent),
+            (
+                format!(
+                    "com.google.devtools.build.lib.io.InconsistentFilesystemException: {}",
+                    inconsistent.get_message()
+                ),
+                true
+            )
+        );
+    }
+
+    /// Blaze-only test: a type that names no Java class (a test-local one) gives its Display and
+    /// the flag false; a listed one-class type gives its class (StarlarkTransition.java:91), and
+    /// ProjectFunctionException the class of its kind (BadProjectFileException,
+    /// ProjectFunction.java:479).
+    #[test]
+    fn blaze_only_unlisted_type_is_its_message_alone() {
+        #[derive(Debug, thiserror::Error)]
+        #[error("m")]
+        struct Unlisted;
+        assert_eq!(java_throwable_to_string(&Unlisted), ("m".to_owned(), false));
+        assert_eq!(
+            java_throwable_to_string(&blaze_sky_loading::project_function::ProjectFunctionException {
+                kind: blaze_sky_loading::project_function::ProjectFunctionExceptionKind::BadProjectFile,
+                message: "p".to_owned(),
+            }),
+            (
+                "com.google.devtools.build.lib.skyframe.ProjectFunction$BadProjectFileException: p"
+                    .to_owned(),
+                true
+            )
+        );
+        assert_eq!(
+            java_throwable_to_string(
+                &blaze_analysis::config::starlark_transition::TransitionException("t".to_owned())
+            ),
+            (
+                "com.google.devtools.build.lib.analysis.starlark.StarlarkTransition$TransitionException: t"
+                    .to_owned(),
+                true
+            )
+        );
+    }
+
+    /// Blaze-only test (the Java test class has no test of it): an undetailed cause other than
+    /// ArtifactNestedSetEvalException gives Java's NON_ACTION_EXECUTION_FAILURE with
+    /// `getMessage() + " (" + getSimpleName() + ")"`, after the "No detailed exception found"
+    /// bug report (SkyframeErrorProcessor.java:1034-1042). RecursiveFilesystemTraversalException
+    /// is not a DetailedException (RecursiveFilesystemTraversalFunction.java:90).
+    ///
+    /// The bug report is the static `BugReport.sendBugReport`, which takes no reporter. In a test
+    /// (TEST_TMPDIR set and ENABLE_BUG_REPORT_LOGGING_IN_TEST unset, BugReport.java:78-79) it
+    /// rethrows its exception, so the call ends there: the test checks that panic's text and
+    /// cannot reach the exit code. Without TEST_TMPDIR the report is not thrown and the test
+    /// checks the exit code (REMAINING row 50).
+    #[test]
+    fn blaze_only_keep_going_exit_code_of_any_undetailed_cause() {
+        use blaze_sky_exec::recursive_filesystem_traversal_function::{
+            RecursiveFilesystemTraversalException, RecursiveFilesystemTraversalExceptionType,
+        };
+        let error_info = ErrorInfo::from_exception(
+            &SkyFunctionException::new(
+                RecursiveFilesystemTraversalException::new(
+                    "dangling".to_owned(),
+                    RecursiveFilesystemTraversalExceptionType::DanglingSymlink,
+                ),
+                Transience::Persistent,
+            ),
+            /* is_transitively_transient= */ false,
+        );
+        let error_map = [(SkyKey::new(analysis_error_key()), error_info)];
+        let result = result_of(&error_map);
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            get_detailed_exit_code_keep_going(&result, &error_map)
+        }));
+        let bug_report_rethrown = blaze_util::test_type::TestType::is_in_test()
+            && std::env::var_os("ENABLE_BUG_REPORT_LOGGING_IN_TEST").is_none();
+        if bug_report_rethrown {
+            let payload = outcome.expect_err("the bug report is rethrown in a test");
+            assert_eq!(
+                payload.downcast_ref::<String>().map(String::as_str),
+                Some(
+                    format!(
+                        "java.lang.IllegalStateException: No detailed exception found in \
+                         {result:?}"
+                    )
+                    .as_str()
+                )
+            );
+        } else {
+            let detailed_exit_code =
+                outcome.unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+            assert_eq!(
+                detailed_exit_code.get_failure_detail(),
+                Some(&FailureDetail {
+                    message: "keep_going execution failed without an action failure: dangling \
+                              (RecursiveFilesystemTraversalException)"
+                        .to_owned(),
+                    category: Some(Category::Execution(failure_details::Execution {
+                        code: failure_details::execution::Code::NonActionExecutionFailure as i32,
+                    })),
+                })
+            );
+        }
+    }
 
     /// `EvaluationResult.builder().addError(key, errorInfo).build()` for each entry.
     fn result_of(error_map: &[(SkyKey, ErrorInfo)]) -> EvaluationResult {

@@ -7,6 +7,9 @@
 //! `SkyframeActionExecutor::discover_inputs` through this scoped, thread-local slot (the pattern
 //! of `blaze_analysis::skyframe_env`): discovery runs synchronously on the function's thread
 //! while the function's `&mut Environment` is borrowed by [`with_discovery_env`].
+//! Only that thread reaches the environment: a lookup of input metadata that misses on
+//! another thread (an include-scanner task on its pool) records its key instead, and this
+//! thread requests it (`ActionInputMetadata::request_through_discovery_env`).
 
 use std::cell::Cell;
 use std::ptr::NonNull;
@@ -71,6 +74,9 @@ pub fn try_get_discovery_env<R>(f: impl for<'e> FnOnce(&mut Environment<'e>) -> 
 /// The reads of input discovery over a Skyframe environment.
 pub struct SkyframeDiscoveryEnvironment<'a, 'e> {
     pub env: &'a mut Environment<'e>,
+    /// A lookup of input metadata missed on another thread in this window
+    /// (`ActionInputMetadata::missed_off_thread`).
+    pub missed_off_thread: bool,
 }
 
 impl DiscoveryEnvironment for SkyframeDiscoveryEnvironment<'_, '_> {
@@ -138,7 +144,8 @@ impl DiscoveryEnvironment for SkyframeDiscoveryEnvironment<'_, '_> {
 
     // Java: com/google/devtools/build/skyframe/SkyFunction.java Environment.valuesMissing
     fn values_missing(&self) -> bool {
-        self.env.values_missing()
+        // A miss on another thread counts: in Java that thread's env.getValue returned null.
+        self.env.values_missing() || self.missed_off_thread
     }
 
     // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:310 Hints.getPathLevelHintedInclusions

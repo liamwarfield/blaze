@@ -35,13 +35,21 @@ pub enum SymbolOwner {
     Label(Label),
     /// The owner of a .bzl file's load thread (Java `BzlLoadThreadOwner`): the file's label and
     /// `key`, the `toString` of its `BzlLoadValue.Key` (which `StarlarkProvider.export`'s owner
-    /// check prints).
+    /// check prints). `key_class` is the simple name of the key's class (`KeyForBuild`,
+    /// `KeyForBuiltins`, `KeyForBzlmod`, `KeyForBzlmodBootstrap`) and `is_build_prelude` its
+    /// `isBuildPrelude()`: the parts of the key, besides the label, that `BzlLoadValue.Key.hashCode`
+    /// reads (an exported provider's hash takes in its key's).
     ///
     /// PORT: Java's record also holds the module, so each evaluation is an owner of its own;
     /// here two evaluations of one key share an owner, and two keys of one file (a build key and
     /// a prelude or Bzlmod key) do not, as their Java records do not.
     // Java: com/google/devtools/build/lib/skyframe/BzlLoadThreadOwner.java:56 BzlLoadThreadOwner
-    BzlLoad { label: Label, key: String },
+    BzlLoad {
+        label: Label,
+        key: String,
+        key_class: &'static str,
+        is_build_prelude: bool,
+    },
     /// An owner keyed by a value, `SymbolGenerator.create(owner)` (Java: `owner.equals`).
     /// `class` names the Java class of the owner, so that keys of different classes stay
     /// unequal; `key` is the owner's identity within its class.

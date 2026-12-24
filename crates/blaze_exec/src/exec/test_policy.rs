@@ -22,34 +22,6 @@ pub const RUNFILES_DIR: &str = "${RUNFILES_DIR}";
 // Java: com/google/devtools/build/lib/exec/TestPolicy.java:40 TestPolicy.INHERITED
 pub const INHERITED: &str = "${inherited}";
 
-/// `UserUtils.getUserName()`: the JVM's `user.name` system property, which is the name of the
-/// effective user (`getpwuid(geteuid())`).
-// Java: com/google/devtools/build/lib/util/UserUtils.java:37 UserUtils.getUserName
-pub fn get_user_name() -> String {
-    // SAFETY: getpwuid_r writes into the buffers we own; the result pointer is checked.
-    unsafe {
-        let mut pwd: libc::passwd = std::mem::zeroed();
-        let mut buf = vec![0 as libc::c_char; 16384];
-        let mut result: *mut libc::passwd = std::ptr::null_mut();
-        let rc = libc::getpwuid_r(
-            libc::geteuid(),
-            &mut pwd,
-            buf.as_mut_ptr(),
-            buf.len(),
-            &mut result,
-        );
-        if rc == 0 && !result.is_null() && !pwd.pw_name.is_null() {
-            // `user.name`: a platform string, decoded with `sun.jnu.encoding` (ISO-8859-1).
-            return blaze_util::string_encoding::latin1_decode(
-                std::ffi::CStr::from_ptr(pwd.pw_name).to_bytes(),
-            )
-            .into_owned();
-        }
-    }
-    // The JVM falls back to "?" when the user cannot be looked up.
-    "?".to_string()
-}
-
 /// A policy for running tests. It currently only encompasses the environment computation for the
 /// test.
 // Java: com/google/devtools/build/lib/exec/TestPolicy.java:27 TestPolicy
@@ -87,7 +59,7 @@ impl TestPolicy {
         let mut env: IndexMap<String, String> = IndexMap::new();
 
         // Add all env variables, allow some string replacements and inheritance.
-        let user_prop = get_user_name();
+        let user_prop = blaze_util::user_utils::get_user_name();
         let tmp_dir_path = tmp_dir.get_path_string();
         let runfiles_dir_path = relative_runfiles_dir.get_path_string();
         for (key, value) in &self.env_variables {

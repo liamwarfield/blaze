@@ -51,12 +51,14 @@ pub struct PostAnalysisCommandEnvironment<'a> {
     /// `BuildTool.stopRequest(result, crash, detailedExitCode)`, called with the exit code of
     /// `BuildTool.processRequest` where Java's `processRequest` calls it (its `finally` block):
     /// the `BuildCompleteEvent` subscribers print the build summary (`BuildSummaryStatsModule`,
-    /// the UI's `Build completed successfully` / `Build did NOT complete successfully`).
+    /// the UI's `Build completed successfully` / `Build did NOT complete successfully`). It
+    /// returns the result's exit code after the call, which `stopRequest` changes when its
+    /// `markPhase(FINISH)` is interrupted (BuildTool.java:1190-1195).
     ///
     /// PORT: blaze_sky_top's `BuildTool.process_request` ends before `stopRequest`; the
     /// subscribers live in the command's crate (blaze_runtime), above this one.
     // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:1155 BuildTool.stopRequest
-    pub stop_request: &'a dyn Fn(&DetailedExitCode),
+    pub stop_request: &'a dyn Fn(&DetailedExitCode) -> DetailedExitCode,
     /// The command's options.
     pub options: &'a OptionsParser,
     /// `env.getQuiescingExecutors()`.
@@ -174,8 +176,9 @@ pub(crate) fn process_request(
     };
     let build_tool = build_tool.with_aquery_dump_after_build(env.aquery_dump_after_build);
     let detailed_exit_code = build_tool.process_request(request);
-    (env.stop_request)(&detailed_exit_code);
-    detailed_exit_code
+    // processRequest(...).getDetailedExitCode(): the result's code after stopRequest, which the
+    // commands return (AqueryCommand.java:168, CqueryCommand.java:197).
+    (env.stop_request)(&detailed_exit_code)
 }
 
 /// The main repository mapping as the post-analysis commands compute it, or the command's

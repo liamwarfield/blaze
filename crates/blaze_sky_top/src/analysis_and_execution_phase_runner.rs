@@ -63,7 +63,9 @@ pub fn execute(
 
     let mut analysis_and_execution_result = None;
     if request.perform_analysis_phase {
-        Profiler::instance().mark_phase(ProfilePhase::ANALYZE_AND_EXECUTE);
+        Profiler::instance()
+            .mark_phase(ProfilePhase::ANALYZE_AND_EXECUTE)
+            .map_err(|_| BuildToolError::Interrupted)?;
 
         let result = {
             let _c = Profiler::instance().profile_info("runAnalysisAndExecutionPhase");

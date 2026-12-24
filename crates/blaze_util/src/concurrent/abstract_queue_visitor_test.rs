@@ -972,3 +972,72 @@ fn blaze_only_a_hand_off_nested_in_the_runnable_does_not_see_the_outer_refusal_h
     );
     assert!(nested_saw.load(Ordering::SeqCst));
 }
+
+/// A capture of a task that records the visitor's task count when it is dropped.
+struct RecordTaskCountOnDrop {
+    name: &'static str,
+    visitor: AbstractQueueVisitor,
+    seen: Arc<Mutex<Vec<(&'static str, i64)>>>,
+}
+
+impl Drop for RecordTaskCountOnDrop {
+    fn drop(&mut self) {
+        let count = self.visitor.get_task_count();
+        self.seen.lock().push((self.name, count));
+    }
+}
+
+// PORT test (no Java counterpart): the count protocol `await_no_remaining_tasks` relies on. A
+// task's captures are dropped while the task still counts, whether the task ran, was blocked by
+// a fail-fast error (`WrappedRunnable.run` returns before calling it), panicked, or was refused
+// by the executor (`record_error` takes it off the count after the refusal dropped it); then the
+// count is zero. On a direct executor every step finishes before `execute` returns.
+#[test]
+fn blaze_only_a_task_is_dropped_before_it_stops_counting() {
+    let executor = Arc::new(super::direct_executor_service::new_direct_executor_service());
+    let visitor = concrete_queue_visitor_on(executor.clone(), ExceptionHandlingMode::FailFast);
+    let seen: Arc<Mutex<Vec<(&'static str, i64)>>> = Arc::new(Mutex::new(Vec::new()));
+    let capture = |name| RecordTaskCountOnDrop {
+        name,
+        visitor: visitor.clone(),
+        seen: seen.clone(),
+    };
+
+    let ran = capture("ran");
+    visitor.execute(Box::new(move || {
+        std::hint::black_box(&ran);
+    }));
+
+    let panicked = capture("panicked");
+    visitor.execute(Box::new(move || {
+        std::hint::black_box(&panicked);
+        std::panic::panic_any(TestThrowable);
+    }));
+    assert!(QuiescingExecutor::block_new_actions(&visitor));
+
+    let blocked_ran = Arc::new(AtomicBool::new(false));
+    let blocked = capture("blocked");
+    {
+        let blocked_ran = blocked_ran.clone();
+        visitor.execute(Box::new(move || {
+            std::hint::black_box(&blocked);
+            blocked_ran.store(true, Ordering::SeqCst);
+        }));
+    }
+    assert!(
+        !blocked_ran.load(Ordering::SeqCst),
+        "a blocked task does not run"
+    );
+
+    executor.shutdown();
+    let refused = capture("refused");
+    visitor.execute(Box::new(move || {
+        std::hint::black_box(&refused);
+    }));
+
+    assert_eq!(
+        *seen.lock(),
+        vec![("ran", 1), ("panicked", 1), ("blocked", 1), ("refused", 1)]
+    );
+    assert_eq!(visitor.get_task_count(), 0);
+}

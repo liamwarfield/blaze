@@ -586,6 +586,7 @@ name = "blaze_collect"
 version = "0.1.0"
 dependencies = [
  "blaze_util",
+ "crossbeam-epoch",
  "indexmap",
  "parking_lot",
 ]
@@ -960,6 +961,7 @@ dependencies = [
  "hex",
  "indexmap",
  "libc",
+ "md-5",
  "num-bigint",
  "once_cell",
  "parking_lot",
@@ -1349,7 +1351,6 @@ dependencies = [
  "hex",
  "indexmap",
  "libc",
- "md-5",
  "parking_lot",
  "serde_json",
  "sha1",
