@@ -8127,3 +8127,36 @@ Each entry: date, decision, why, who decided.
   (6) Commits: 3603a73d, fc55aea8 (probe tools), 2154d752, af305b7a (missing-features, 302
   rows), 0ff63f6f.
   B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
+- 2026-12-23, 21:21. **Six more steps landed; P-env Blaze side; held-run and marker rulings.**
+  (1) Landed and checked from disk (tree sums, summed result lines, no "0 passed" line):
+  config's ugd (the second unix_glob copy; 144 passed; root then deleted
+  `crates/blaze_sky_loading/src/unix_glob.rs` by its full path, as try-swap-test cannot),
+  server-5's F4-1 (39 passed), query-6's lv2 (371 passed), the patch owner's x5a (patch 0108,
+  182 passed), config's rnd (2 passed), Analysis 2's rwst-b (comment lines, 1 passed). With
+  the seven of the 20:48 entry: thirteen steps since the suite of checkpoint 59.
+  (2) P-env, Blaze side (server-5, record 9d95e8f2…, kept out of the repository like the
+  oracle's 3eeddaf3…): the run binary's environment has the same names in the same order as
+  the oracle's on both cases (18 names by default, 19 in batch mode). Blaze lacks only the
+  oracle's three "server needs to be killed" lines, because the probe's in-process mode leaves
+  no server; the lines are ported (blaze_client blaze.rs, blaze.cc:1090). The daemon-mode rule
+  for multi-command probes does not bind a probe whose tool sets in-process mode on purpose.
+  F4-2 (the two tests on that record) is approved with two held copies: an expectation swap
+  for the default case and one removed source line for the batch case.
+  (3) Rulings. A held-back run shows the new test red on today's code (tests-only staging);
+  the fix swapped in with a last judge that cannot pass is not a held run (config's r16 and
+  r15 sent back for this). One marker per Java method, on the function that holds the body;
+  a wrapper or an inner call site gets prose (r27, dc and B1 corrected). A carrier that stands
+  for what `catch (Exception e)` catches is described as a RuntimeException, not an Error
+  (dc). Grant: config's r23 changes blaze_rules java_helper.rs (one port of
+  detokenizeJavaOptions, in blaze_build_config). exec-6's bc (rows 28/29 on the bounded cache
+  type) needs no held run; a negative `--cache_computed_file_digests` gets a DEVIATION row
+  until an oracle run. The probe slot went to exec-6 for the Blaze side of the Windows-sandbox
+  probe (RuntimeMaxSec=900).
+  (4) Faults. Root's yes on query-6's A2 test rested on a Java reading root had not checked:
+  ActionKeyComputer.getKey (:42-46) catches the expansion failure and returns the error key,
+  so the after-build dump does not fail there. query-6 found it before its step swapped
+  anything; the test was recut (computed substitutions with a bad map_each) and approved on
+  the lines read. Sweep's piece (c) step failed in its new test, which gave the group an
+  unexpanded set; fixed with expandSet as BuildEventStreamer.java:488 does; nothing landed.
+  (5) Disk: target cleaned at 20:58 (63 to 126 GB free) and again from 21:21.
+  B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
