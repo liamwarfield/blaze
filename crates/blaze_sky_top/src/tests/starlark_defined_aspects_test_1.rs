@@ -178,12 +178,7 @@ fn string_field(info: &OwnedFrozenValue, name: &str) -> String {
 fn depset_elements<R>(v: Value, f: impl Fn(Value) -> R) -> Vec<R> {
     let depset =
         Depset::from_value(v).unwrap_or_else(|| panic!("ClassCastException: {v} is not a Depset"));
-    depset
-        .to_list()
-        .unwrap_or_else(|e| panic!("{e}"))
-        .into_iter()
-        .map(f)
-        .collect()
+    depset.map_elements(f).unwrap_or_else(|e| panic!("{e}"))
 }
 
 fn label_of(v: Value) -> blaze_cmdline::Label {

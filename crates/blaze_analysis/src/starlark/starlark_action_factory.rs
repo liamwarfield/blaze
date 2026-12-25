@@ -1006,7 +1006,7 @@ fn register_starlark_action<'v>(
         let tools: Vec<Value<'v>> = if is_sequence(tools_unchecked) {
             sequence_elements(tools_unchecked, eval)?
         } else if Depset::from_value(tools_unchecked).is_some() {
-            depset_to_list(tools_unchecked)?
+            depset_to_list(tools_unchecked, eval.heap())?
         } else {
             return Err(errorf(format!(
                 "for tools, got {}, want a depset of Object",

@@ -444,7 +444,7 @@ fn depset_survives_freezing_and_converts_to_nested_set() {
     for name in ["a", "b", "c"] {
         let v = m.get(name).unwrap();
         let d = Depset::from_value(v.value()).unwrap();
-        let starlark: Vec<String> = d.to_list().unwrap().iter().map(|v| v.to_str()).collect();
+        let starlark: Vec<String> = d.map_elements(|v| v.to_str()).unwrap();
         let ns = d
             .to_nested_set(&mut |v| Ok(v.unpack_str().unwrap().to_owned()))
             .unwrap();
@@ -639,11 +639,8 @@ fn starlark_list(m: &starlark::environment::FrozenModule, name: &str) -> Vec<Str
     let v = m.get(name).unwrap();
     Depset::from_value(v.value())
         .unwrap()
-        .to_list()
+        .map_elements(|x| x.unpack_str().unwrap().to_owned())
         .unwrap()
-        .into_iter()
-        .map(|x| x.unpack_str().unwrap().to_owned())
-        .collect()
 }
 
 /// Review N-9 (docs/reviews/2026-12-13-performance-commits-recheck5.md): a children array that
@@ -724,37 +721,33 @@ fn depset_over_the_array_of_an_incompatible_order_converts() {
     }
 }
 
-/// Review T-1 (docs/reviews/2026-12-13-depset-conversion-n9-n10.md): the filtered conversion over the
-/// array of a depset of an incompatible order. `Filtered` is an element type of its own, so no
-/// set cached by another conversion answers the call (the cache is keyed by element type), and
-/// `v` reaches the preorder part `x` twice (through `y`, which shares `x`'s array, and inside
-/// `y2`'s array), so the second reach is answered by the filtered memo of `x` and is given the
-/// node's order again. Before the repair the conversion panicked with "Order mismatch: preorder
-/// != postorder".
-// PORT: the filtered conversion has no Java counterpart (performance, d52c52e1); its result
-// must equal the depset's own expansion (Depset.toList).
+/// Review T-1 (docs/reviews/2026-12-13-depset-conversion-n9-n10.md), for the walk that took the
+/// place of the filtered conversion: it finds the rare elements in the order of `to_list`, over
+/// the array of a depset of an incompatible order too, and again once the arrays without one are
+/// marked.
 #[test]
-fn depset_filtered_over_the_array_of_an_incompatible_order_converts() {
-    #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-    struct Filtered(String);
+fn rare_elements_of_a_converted_depset() {
     let m = exec(
         "x = depset(['a', 'b'], order = 'preorder')\n\
          y = depset(transitive = [x])\n\
-         y2 = depset(['d'], transitive = [x])\n\
+         y2 = depset(['rare d'], transitive = [x])\n\
          z = depset(transitive = [y], order = 'postorder')\n\
          w = depset(['c'], transitive = [y], order = 'postorder')\n\
-         v = depset(['e'], transitive = [y, y2], order = 'postorder')\n",
+         v = depset(['rare e'], transitive = [y, y2, w], order = 'postorder')\n\
+         t = depset(['rare f'], transitive = [y2], order = 'topological')\n",
     )
     .unwrap();
-    for name in ["z", "w", "v"] {
-        let value = m.get(name).unwrap();
-        let filtered = Depset::from_value(value.value())
-            .unwrap()
-            .to_nested_set_filtered_cached(&mut |x| {
-                Ok(Some(Filtered(x.unpack_str().unwrap().to_owned())))
-            })
-            .unwrap();
-        let expected: Vec<Filtered> = starlark_list(&m, name).into_iter().map(Filtered).collect();
-        assert_eq!(filtered.to_list().to_vec(), expected, "{name}, filtered");
+    for name in ["z", "w", "v", "y2", "t", "v"] {
+        let set = strings_of(&m, name, true);
+        let is_rare = |s: &String| s.starts_with("rare");
+        let mut found = Vec::new();
+        set.for_each_rare(is_rare, &mut |s| {
+            if !found.contains(s) {
+                found.push(s.clone());
+            }
+        });
+        let mut expected = starlark_list(&m, name);
+        expected.retain(is_rare);
+        assert_eq!(found, expected, "{name}");
     }
 }

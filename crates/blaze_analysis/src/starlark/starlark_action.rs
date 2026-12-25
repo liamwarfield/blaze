@@ -25,7 +25,7 @@ use starlark::values::{
 use starlark_map::StarlarkHasher;
 
 use super::util::{alloc_immutable_dict, alloc_immutable_list, errorf};
-use crate::rule::depsets::{artifacts_to_depset, depset_value};
+use crate::rule::depsets::artifacts_depset_value;
 
 /// An action as Starlark sees it (type `Action`).
 // Java: com/google/devtools/build/lib/starlarkbuildapi/ActionApi.java:30 ActionApi
@@ -102,14 +102,11 @@ impl StarlarkAction {
             // Java: com/google/devtools/build/lib/actions/ActionExecutionMetadata.java getMnemonic
             MNEMONIC => heap.alloc_str(&action.get_mnemonic()).to_value(),
             // Java: com/google/devtools/build/lib/actions/AbstractAction.java:613 AbstractAction.getStarlarkInputs
-            INPUTS => depset_value(heap, &artifacts_to_depset(&action.get_inputs())),
+            INPUTS => artifacts_depset_value(heap, &action.get_inputs()),
             // Java: com/google/devtools/build/lib/actions/AbstractAction.java:618 AbstractAction.getStarlarkOutputs
-            OUTPUTS => depset_value(
+            OUTPUTS => artifacts_depset_value(
                 heap,
-                &artifacts_to_depset(&NestedSetBuilder::<Artifact>::wrap(
-                    Order::STABLE_ORDER,
-                    action.get_outputs(),
-                )),
+                &NestedSetBuilder::<Artifact>::wrap(Order::STABLE_ORDER, action.get_outputs()),
             ),
             // `allowReturnNones = true`: null is None.
             ARGV => match action.get_starlark_argv().map_err(api_error)? {

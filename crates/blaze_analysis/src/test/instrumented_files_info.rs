@@ -33,7 +33,7 @@ use crate::providers::file_provider::FileProvider;
 use crate::providers::run_environment_info::{dict_cast_string_string, sequence_cast_strings};
 use crate::rule::builtin_restriction;
 use crate::rule::config_util;
-use crate::rule::depsets::{artifacts_to_depset, depset_to_artifacts, depset_value};
+use crate::rule::depsets::{artifacts_depset_value, artifacts_to_depset, depset_to_artifacts};
 use crate::rule::rule_context::RuleContext;
 
 fn errorf(msg: String) -> starlark::Error {
@@ -201,9 +201,9 @@ fn instrumented_files_info_methods(builder: &mut MethodsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> starlark::Result<Value<'v>> {
         builtin_restriction::fail_if_called_outside_default_allowlist(eval)?;
-        Ok(depset_value(
+        Ok(artifacts_depset_value(
             eval.heap(),
-            &artifacts_to_depset(&this_instrumented_files_info(this).coverage_support_files),
+            &this_instrumented_files_info(this).coverage_support_files,
         ))
     }
 }
@@ -214,14 +214,11 @@ impl<'v> StarlarkValue<'v> for InstrumentedFilesInfo {
     fn get_attr(&self, attribute: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attribute {
             // Java: com/google/devtools/build/lib/analysis/test/InstrumentedFilesInfo.java:78 InstrumentedFilesInfo.getInstrumentedFilesForStarlark
-            "instrumented_files" => Some(depset_value(
-                heap,
-                &artifacts_to_depset(&self.instrumented_files),
-            )),
+            "instrumented_files" => Some(artifacts_depset_value(heap, &self.instrumented_files)),
             // Java: com/google/devtools/build/lib/analysis/test/InstrumentedFilesInfo.java:88 InstrumentedFilesInfo.getInstrumentationMetadataFilesForStarlark
-            "metadata_files" => Some(depset_value(
+            "metadata_files" => Some(artifacts_depset_value(
                 heap,
-                &artifacts_to_depset(&self.instrumentation_metadata_files),
+                &self.instrumentation_metadata_files,
             )),
             _ => None,
         }

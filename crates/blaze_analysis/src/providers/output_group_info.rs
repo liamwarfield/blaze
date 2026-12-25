@@ -22,7 +22,7 @@ use starlark::values::{
 };
 
 use crate::info::{InfoProviderKey, freeze_native_info};
-use crate::rule::depsets::{artifacts_to_depset, depset_to_artifacts, depset_value};
+use crate::rule::depsets::{artifacts_depset_value, artifacts_to_depset, depset_to_artifacts};
 
 fn errorf(msg: String) -> starlark::Error {
     starlark::Error::new_other(anyhow::anyhow!("{msg}"))
@@ -389,10 +389,9 @@ impl OutputGroupInfo {
         if result.is_empty() && !self.contains_key(name) {
             return None;
         }
-        let depset = artifacts_to_depset(&result);
         Some(match heap {
-            Some(heap) => depset_value(heap, &depset),
-            None => crate::rule::depsets::depset_value_in_command(&depset),
+            Some(heap) => artifacts_depset_value(heap, &result),
+            None => crate::rule::depsets::depset_value_in_command(&artifacts_to_depset(&result)),
         })
     }
 }

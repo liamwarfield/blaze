@@ -121,13 +121,12 @@ fn depset_cast_starlark_info(
             v.get_type()
         ));
     };
-    let elements = depset.to_list().map_err(|e| e.to_string())?;
+    let elements = depset
+        .map_elements(|e| StarlarkInfo::from_value(e).and_then(|_| e.unpack_frozen()))
+        .map_err(|e| e.to_string())?;
     // Java: Depset.getSet(type) (Depset.java:207): a non-empty depset whose element type is not
     // StarlarkInfo throws TypeException.
-    if elements
-        .iter()
-        .any(|e| StarlarkInfo::from_value(*e).is_none())
-    {
+    if elements.iter().any(Option::is_none) {
         return Err(format!(
             "for '{what}', got a depset of '{}', expected a depset of 'struct'",
             depset.element_type()
@@ -136,9 +135,7 @@ fn depset_cast_starlark_info(
     Ok(elements
         .into_iter()
         .map(|e| {
-            let e = e
-                .unpack_frozen()
-                .expect("an element of a frozen depset is frozen");
+            let e = e.expect("an element of a frozen depset is frozen");
             value.map(|_| e)
         })
         .collect())
@@ -165,17 +162,16 @@ pub fn get_depset_artifacts(info: &OwnedFrozenValue, key: &str) -> Vec<Artifact>
         );
     };
     let elements = depset
-        .to_list()
+        .map_elements(artifact_from_value)
         .unwrap_or_else(|e| panic!("net.starlark.java.eval.EvalException: {e}"));
     // Starlark.classType(Artifact.class) is "File".
-    if elements.iter().any(|e| artifact_from_value(*e).is_none()) {
-        panic!(
-            "TypeException: got a depset of '{}', expected a depset of 'File'",
-            depset.element_type()
-        );
-    }
     elements
         .into_iter()
-        .map(|e| artifact_from_value(e).expect("checked above"))
-        .collect()
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_else(|| {
+            panic!(
+                "TypeException: got a depset of '{}', expected a depset of 'File'",
+                depset.element_type()
+            )
+        })
 }

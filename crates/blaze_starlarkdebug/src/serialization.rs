@@ -263,7 +263,7 @@ fn get_debug_attributes<'v>(
     depset: &Depset<'v>,
     heap: Heap<'v>,
 ) -> Vec<ValueProto> {
-    let (order_name, directs, transitives) = depset.debug_attributes();
+    let (order_name, directs, transitives) = depset.debug_attributes(heap);
     let order = depset.order();
     vec![
         get_value_proto(

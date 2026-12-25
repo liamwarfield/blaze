@@ -1618,12 +1618,7 @@ def initBC(*args, **kwargs):
                     Some(d) => format!(
                         "depset {} [{}]",
                         d.element_type(),
-                        d.to_list()
-                            .unwrap()
-                            .iter()
-                            .map(|e| e.to_repr())
-                            .collect::<Vec<_>>()
-                            .join(", ")
+                        d.map_elements(|e| e.to_repr()).unwrap().join(", ")
                     ),
                     None => v.to_repr(),
                 },

@@ -190,9 +190,9 @@ pub(crate) fn depset_get_set_artifacts(x: Value) -> Result<NestedSet<Artifact>, 
 }
 
 /// `Depset.cast(x, Object.class, what).toList()` for the elements of a depset of any type.
-pub(crate) fn depset_to_list<'v>(x: Value<'v>) -> starlark::Result<Vec<Value<'v>>> {
+pub(crate) fn depset_to_list<'v>(x: Value<'v>, heap: Heap<'v>) -> starlark::Result<Vec<Value<'v>>> {
     let d = Depset::from_value(x).expect("depset");
-    d.to_list()
+    d.to_list(heap)
 }
 
 /// A `NestedSet<Artifact>` of `artifacts` in stable order (Java

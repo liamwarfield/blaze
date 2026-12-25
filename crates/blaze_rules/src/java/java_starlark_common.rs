@@ -17,7 +17,7 @@ use blaze_analysis::configuredtargets::{get_rule_class_string, target_from_starl
 use blaze_analysis::info::{info_provider_key, is_info};
 use blaze_analysis::rule::RuleContext;
 use blaze_analysis::rule::builtin_restriction::fail_if_called_outside_default_allowlist;
-use blaze_analysis::rule::depsets::{artifacts_to_depset, depset_value};
+use blaze_analysis::rule::depsets::artifacts_depset_value;
 use blaze_analysis::starlark::starlark_rule_context::rule_context_from_ctx;
 use blaze_cmdline::Label;
 use blaze_collect::{NestedSet, NestedSetBuilder, Order};
@@ -754,7 +754,7 @@ fn java_common_methods(builder: &mut MethodsBuilder) {
                 libraries.get_type()
             ))
         })?;
-        let elements = depset.to_list()?;
+        let elements = depset.to_list(eval.heap())?;
         let native_libraries = get_dynamic_libraries_for_linking(&elements);
         let mut unique_dirs: Vec<String> = Vec::new();
         for native_library in native_libraries {
@@ -812,9 +812,9 @@ fn java_common_methods(builder: &mut MethodsBuilder) {
             .filter(|a| !excluded_set.contains(*a))
             .cloned()
             .collect();
-        Ok(depset_value(
+        Ok(artifacts_depset_value(
             eval.heap(),
-            &artifacts_to_depset(&NestedSetBuilder::wrap(Order::STABLE_ORDER, filtered)),
+            &NestedSetBuilder::wrap(Order::STABLE_ORDER, filtered),
         ))
     }
 

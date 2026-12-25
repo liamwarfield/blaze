@@ -25,7 +25,7 @@ use starlark::values::{
 use crate::info::{InfoProviderKey, freeze_native_info};
 use crate::providers::file_provider::{FilesToRunProvider, RunfilesProvider};
 use crate::providers::starlark_runfiles::StarlarkRunfiles;
-use crate::rule::depsets::{artifacts_to_depset, depset_value};
+use crate::rule::depsets::{artifacts_depset_value, artifacts_to_depset};
 
 fn errorf(msg: String) -> starlark::Error {
     starlark::Error::new_other(anyhow::anyhow!("{msg}"))
@@ -180,7 +180,7 @@ impl<'v, V: ValueLike<'v>> DefaultInfoGen<V> {
         match &self.data {
             DefaultInfoData::Default { .. } => self.get_files(),
             DefaultInfoData::Delegating { files_to_build, .. } => {
-                Some(depset_value(heap, &artifacts_to_depset(files_to_build)))
+                Some(artifacts_depset_value(heap, files_to_build))
             }
         }
     }

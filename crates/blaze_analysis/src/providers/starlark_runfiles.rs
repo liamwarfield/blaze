@@ -23,7 +23,7 @@ use blaze_collect::NestedSet;
 use starlark::values::{FrozenHeap, OwnedFrozenValue};
 
 use crate::rule::depsets::{
-    artifacts_to_depset, depset_value, nested_set_to_depset, strings_to_depset,
+    artifacts_depset_value, depset_value, nested_set_to_depset, strings_to_depset,
 };
 
 fn errorf(msg: String) -> starlark::Error {
@@ -82,10 +82,7 @@ impl<'v> StarlarkValue<'v> for StarlarkRunfiles {
     fn get_attr(&self, attribute: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attribute {
             // Java: com/google/devtools/build/lib/analysis/Runfiles.java:228 Runfiles.getArtifactsForStarlark
-            "files" => Some(depset_value(
-                heap,
-                &artifacts_to_depset(self.0.get_artifacts()),
-            )),
+            "files" => Some(artifacts_depset_value(heap, self.0.get_artifacts())),
             // Java: com/google/devtools/build/lib/analysis/Runfiles.java:238 Runfiles.getSymlinksForStarlark
             "symlinks" => Some(depset_value(
                 heap,

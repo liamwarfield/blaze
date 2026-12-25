@@ -80,6 +80,21 @@ impl<'fv> Freezer<'fv> {
         }
     }
 
+    /// The frozen copy of `value`, if it is frozen or this freezer has frozen it: such a value
+    /// can no longer be read through its unfrozen pointer.
+    // Blaze patch 0115.
+    pub fn already_frozen(&self, value: Value) -> Option<FrozenValue> {
+        if let Some(x) = value.unpack_frozen() {
+            return Some(x);
+        }
+        match value.0.unpack_ptr().unwrap().unpack() {
+            AValueOrForwardUnpack::Forward(x) => {
+                Some(unsafe { x.forward_ptr().unpack_frozen_value() })
+            }
+            AValueOrForwardUnpack::Header(_) => None,
+        }
+    }
+
     /// Frozen heap where the values are frozen to.
     ///
     /// Can be used to allocate additional values while freezing.

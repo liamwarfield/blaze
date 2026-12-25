@@ -37,7 +37,7 @@ use crate::configuredtargets::{
     get_default_info_on_heap, get_info, get_legacy, get_rule_class_string,
 };
 use crate::providers::default_info::DefaultInfo;
-use crate::rule::depsets::{artifacts_to_depset, depset_value};
+use crate::rule::depsets::artifacts_depset_value;
 use crate::starlark::starlark_action::actions_to_starlark;
 use blaze_actions::ActionRef;
 
@@ -233,7 +233,7 @@ impl StarlarkTarget {
                     crate::providers::file_provider::FileProvider,
                 >(&self.target)
                 .map(|p| p.get_files_to_build().clone())?;
-                Some(depset_value(heap, &artifacts_to_depset(&files)))
+                Some(artifacts_depset_value(heap, &files))
             }
             DEFAULT_RUNFILES_FIELD => {
                 let d = get_default_info_on_heap(&self.target, heap);

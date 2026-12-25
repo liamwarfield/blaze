@@ -840,16 +840,13 @@ fn my_info_depset_paths(my_info: &starlark::values::OwnedFrozenValue, field: &st
         .unwrap_or_else(|| panic!("no field {field}"));
     blaze_starlark::depset::Depset::from_value(value)
         .unwrap_or_else(|| panic!("ClassCastException: {} is not a Depset", value.get_type()))
-        .to_list()
-        .unwrap_or_else(|e| panic!("{e}"))
-        .into_iter()
-        .map(|x| {
+        .map_elements(|x| {
             blaze_actions::analysis::starlark::starlark_file::artifact_from_value(x)
                 .unwrap_or_else(|| panic!("ClassCastException: {} is not a File", x.get_type()))
                 .get_exec_path_string()
                 .to_string()
         })
-        .collect()
+        .unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// Truth `containsExactlyElementsIn` (any order, same multiset).
@@ -1606,14 +1603,11 @@ fn my_info_depset_base_names(
     let artifacts: Vec<blaze_actions::actions::artifact::Artifact> =
         blaze_starlark::depset::Depset::from_value(value)
             .unwrap_or_else(|| panic!("ClassCastException: {} is not a Depset", value.get_type()))
-            .to_list()
-            .unwrap_or_else(|e| panic!("{e}"))
-            .into_iter()
-            .map(|x| {
+            .map_elements(|x| {
                 blaze_actions::analysis::starlark::starlark_file::artifact_from_value(x)
                     .unwrap_or_else(|| panic!("ClassCastException: {} is not a File", x.get_type()))
             })
-            .collect();
+            .unwrap_or_else(|e| panic!("{e}"));
     crate::testing::base_artifact_names(artifacts.iter())
 }
 

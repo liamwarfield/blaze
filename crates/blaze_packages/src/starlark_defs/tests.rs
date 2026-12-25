@@ -2655,9 +2655,10 @@ fn test_depset_good_composite_item() {
     );
     let s = m.get("s").unwrap();
     let depset = blaze_starlark::depset::Depset::from_value(s.value().to_value()).unwrap();
-    let result = depset.to_list().unwrap();
-    assert_eq!(result.len(), 1);
-    assert!(blaze_starlark::structs::StarlarkInfo::from_value(result[0]).is_some());
+    let are_infos = depset
+        .map_elements(|e| blaze_starlark::structs::StarlarkInfo::from_value(e).is_some())
+        .unwrap();
+    assert_eq!(are_infos, [true]);
 }
 
 // Java: StarlarkRuleClassFunctionsTest.extendRule_execGroups_overwritten. The relative labels

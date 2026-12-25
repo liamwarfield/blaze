@@ -73,14 +73,11 @@ fn depset_artifacts(value: &OwnedFrozenValue) -> Vec<Artifact> {
     let v = unsafe { value.unchecked_frozen_value() }.to_value();
     Depset::from_value(v)
         .unwrap_or_else(|| panic!("ClassCastException: {} is not a Depset", v.get_type()))
-        .to_list()
-        .unwrap_or_else(|e| panic!("{e}"))
-        .into_iter()
-        .map(|x| {
+        .map_elements(|x| {
             artifact_from_value(x)
                 .unwrap_or_else(|| panic!("ClassCastException: {} is not a File", x.get_type()))
         })
-        .collect()
+        .unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// The pretty names of the artifacts of a frozen `runfiles` value.

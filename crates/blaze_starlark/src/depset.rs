@@ -102,7 +102,7 @@ use crate::structs::DeeplyImmutable;
 use crate::structs::is_immutable;
 use crate::thread::ThreadContext;
 
-use blaze_collect::nestedset::NestedSetChild;
+use blaze_collect::nestedset::{NestedSetChild, NestedSetChildren, NestedSetKind};
 use blaze_collect::nestedset::{empty_set_identity, new_set_identity};
 
 fn err(msg: String) -> starlark::Error {
@@ -415,6 +415,8 @@ enum DepsetChildrenRef<'a, V: starlark::values::ValueLifetimeless> {
     Leaf(&'a V),
     Array(&'a ThinDepsetArray<V>),
     Shared(&'a V),
+    /// See [`NativeElement`].
+    Native,
 }
 
 /// The word of a [`DepsetNode`]; its `kind` tells which field was written.
@@ -428,6 +430,8 @@ const EMPTY: u8 = 0;
 const LEAF: u8 = 1;
 const ARRAY: u8 = 2;
 const SHARED: u8 = 3;
+/// An array that is only in the node's native set ([`NativeElement`]); the slot is not written.
+const NATIVE: u8 = 4;
 
 /// A node's order, element type, depth and [`DepsetChildren`] in two words: the tag of the
 /// children shares a word with the other three. A build holds millions of depsets.
@@ -475,6 +479,17 @@ impl<V: starlark::values::ValueLifetimeless> DepsetNode<V> {
         }
     }
 
+    /// A node whose array is in its native set ([`NativeElement`]).
+    fn native(order: Order, elem_type: ElemType, depth: i32) -> Self {
+        DepsetNode {
+            slot: MaybeUninit::uninit(),
+            depth,
+            elem_type,
+            order: order.ordinal() as u8,
+            kind: NATIVE,
+        }
+    }
+
     fn order(&self) -> Order {
         Order::VALUES[self.order as usize]
     }
@@ -486,6 +501,7 @@ impl<V: starlark::values::ValueLifetimeless> DepsetNode<V> {
                 EMPTY => DepsetChildrenRef::Empty,
                 LEAF => DepsetChildrenRef::Leaf(&self.slot.assume_init_ref().value),
                 ARRAY => DepsetChildrenRef::Array(&self.slot.assume_init_ref().array),
+                NATIVE => DepsetChildrenRef::Native,
                 _ => DepsetChildrenRef::Shared(&self.slot.assume_init_ref().value),
             }
         }
@@ -498,6 +514,7 @@ impl<V: starlark::values::ValueLifetimeless> DepsetNode<V> {
             let kind = this.kind;
             match kind {
                 EMPTY => DepsetChildren::Empty,
+                NATIVE => unreachable!("a native node is frozen as it is"),
                 ARRAY => DepsetChildren::Array(ManuallyDrop::take(
                     &mut this.slot.assume_init_mut().array,
                 )),
@@ -519,7 +536,7 @@ impl<V: starlark::values::ValueLifetimeless> Drop for DepsetNode<V> {
         // SAFETY: `kind` tells which field `new` wrote; the slot is not used again.
         unsafe {
             match self.kind {
-                EMPTY => {}
+                EMPTY | NATIVE => {}
                 ARRAY => ManuallyDrop::drop(&mut self.slot.assume_init_mut().array),
                 _ => ManuallyDrop::drop(&mut self.slot.assume_init_mut().value),
             }
@@ -533,7 +550,7 @@ unsafe impl<'v, V: Trace<'v> + starlark::values::ValueLifetimeless> Trace<'v> fo
         // SAFETY: `kind` tells which field `new` wrote.
         unsafe {
             match self.kind {
-                EMPTY => {}
+                EMPTY | NATIVE => {}
                 ARRAY => {
                     let array: &mut ThinDepsetArray<V> = &mut self.slot.assume_init_mut().array;
                     array.trace(tracer);
@@ -565,6 +582,7 @@ impl<V: starlark::values::ValueLifetimeless> fmt::Debug for DepsetNode<V> {
             DepsetChildrenRef::Leaf(v) => write!(f, "Leaf({v:?})")?,
             DepsetChildrenRef::Array(a) => write!(f, "Array({a:?})")?,
             DepsetChildrenRef::Shared(v) => write!(f, "Shared({v:?})")?,
+            DepsetChildrenRef::Native => f.write_str("Native")?,
         }
         f.write_str(" }")
     }
@@ -578,6 +596,10 @@ impl<V: starlark::values::ValueLifetimeless> fmt::Debug for DepsetNode<V> {
 struct ElemType(u16);
 
 static ELEM_TYPES: [OnceLock<&'static str>; 1024] = [const { OnceLock::new() }; 1024];
+
+/// By the index of an [`ElemType`]: how its depsets are held natively, if they are
+/// ([`NativeElement`]); decided by the first element of the type that is seen.
+static NATIVE_TYPES: [OnceLock<Option<NativeDepsets>>; 1024] = [const { OnceLock::new() }; 1024];
 
 impl ElemType {
     fn of(name: Option<&'static str>) -> ElemType {
@@ -595,6 +617,147 @@ impl ElemType {
         let i = self.0.checked_sub(1)?;
         ELEM_TYPES[i as usize].get().copied()
     }
+
+    /// `None` also if no element of the type was seen yet.
+    fn native(self) -> Option<&'static NativeDepsets> {
+        let i = self.0.checked_sub(1)?;
+        NATIVE_TYPES[i as usize].get()?.as_ref()
+    }
+
+    fn set_native(self, native: impl FnOnce() -> Option<NativeDepsets>) {
+        if let Some(i) = self.0.checked_sub(1) {
+            NATIVE_TYPES[i as usize].get_or_init(native);
+        }
+    }
+}
+
+/// The Rust form of the elements of one Starlark type, for depsets that need no Starlark value.
+///
+/// PORT: no Java counterpart (memory). Java's depset has only its `NestedSet`. Here a depset is
+/// made with its elements as Starlark values (module documentation); when a depset of a type
+/// that provides [`NativeDepsets`] is frozen and owns or shares an array, its set of
+/// [`DepsetGen::to_nested_set_cached`] takes the place of the array (same structure, same
+/// identity), and the values of its elements are made again when Starlark reads them. A type
+/// can be native if a value made again is the same to Starlark (it is immutable and compared by
+/// value).
+pub trait NativeElement: Clone + Eq + std::hash::Hash + Send + Sync + 'static {
+    /// The Starlark type name of the values ([`DepsetGen::element_type`]).
+    const STARLARK_TYPE: &'static str;
+
+    fn from_value(v: Value) -> Option<Self>;
+
+    fn to_value<'v>(&self, heap: Heap<'v>) -> Value<'v>;
+
+    fn to_frozen_value(&self, heap: &FrozenHeap) -> FrozenValue;
+}
+
+/// The depsets of a [`NativeElement`]; a value of the type provides it
+/// ([`StarlarkValue::provide`]).
+#[derive(Clone, Copy, ProvidesStaticType)]
+pub struct NativeDepsets {
+    /// Makes the set of a depset that is being frozen; whether it has one now.
+    freeze: for<'v> fn(&Depset<'v>, &Freezer) -> bool,
+    /// The elements, as values of the heap; `None` if one is not of the Rust type.
+    to_list: for<'v> fn(&Depset<'v>, Heap<'v>) -> Option<Vec<Value<'v>>>,
+    /// The depset with its elements as values.
+    to_plain: for<'v> fn(&Depset<'v>) -> OwnedFrozenValue,
+}
+
+impl NativeDepsets {
+    pub const fn of<E: NativeElement>() -> NativeDepsets {
+        NativeDepsets {
+            freeze: |d, freezer| native_set_of_freezing::<E>(d, freezer).is_some(),
+            to_list: |d, heap| {
+                let set = d
+                    .to_nested_set_cached::<E>(&mut |v| {
+                        E::from_value(v).ok_or_else(|| err("not a native element".to_owned()))
+                    })
+                    .ok()?;
+                Some(set.to_list().iter().map(|e| e.to_value(heap)).collect())
+            },
+            to_plain: |d| {
+                let set = d.sets.get::<E>().expect("the set of a native depset");
+                let heap = FrozenHeap::new();
+                let mut arrays = blaze_util::FastHashMap::default();
+                let plain = plain_depset(&set, &heap, &mut arrays);
+                // SAFETY: allocated on this heap.
+                unsafe { OwnedFrozenValue::new(heap.into_ref(), plain) }
+            },
+        }
+    }
+}
+
+/// [`DepsetGen::to_nested_set_cached`] of a depset that `freezer` is freezing: a value under it
+/// may have been frozen already.
+fn native_set_of_freezing<'v, E: NativeElement>(
+    d: &Depset<'v>,
+    freezer: &Freezer,
+) -> Option<NestedSet<E>> {
+    let readable = |v: Value<'v>| match freezer.already_frozen(v) {
+        Some(frozen) => frozen.to_value(),
+        None => v,
+    };
+    let set_of = |owner: Value<'v>| {
+        native_set_of_freezing(
+            Depset::from_value(readable(owner)).expect("depset"),
+            freezer,
+        )
+    };
+    if let Some(set) = d.sets.get::<E>() {
+        return Some(set);
+    }
+    let set = match d.node.children() {
+        DepsetChildrenRef::Shared(owner) => {
+            NestedSet::over_children_of(d.order(), d.node.depth, &set_of(*owner)?)
+        }
+        DepsetChildrenRef::Array(array) => {
+            let entries = child_refs(array)
+                .map(|child| {
+                    Some(match child {
+                        ChildRef::Leaf(v) => NestedSetChild::Leaf(E::from_value(readable(v))?),
+                        ChildRef::Array(owner) => NestedSetChild::Set(set_of(owner)?),
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?;
+            NestedSet::over_array_entries(d.order(), d.node.depth, entries)
+        }
+        _ => unreachable!("an array, or a set that is there"),
+    };
+    Some(d.sets.put(set.with_identity(d.identity)))
+}
+
+/// The depset of `set` with the elements as values, one node per array in `arrays`.
+fn plain_depset<E: NativeElement>(
+    set: &NestedSet<E>,
+    heap: &FrozenHeap,
+    arrays: &mut blaze_util::FastHashMap<usize, FrozenValue>,
+) -> FrozenValue {
+    if let Some(&node) = arrays.get(&set.node_id()) {
+        return node;
+    }
+    let children = match set.children() {
+        NestedSetChildren::Empty => DepsetChildren::Empty,
+        NestedSetChildren::Leaf(e) => DepsetChildren::Leaf(e.to_frozen_value(heap)),
+        NestedSetChildren::Array(entries) => DepsetChildren::from_array(
+            entries
+                .into_iter()
+                .map(|entry| match entry {
+                    NestedSetChild::Leaf(e) => DepsetChild::Leaf(e.to_frozen_value(heap)),
+                    NestedSetChild::Set(sub) => {
+                        DepsetChild::Array(plain_depset(&sub, heap, arrays))
+                    }
+                })
+                .collect(),
+        ),
+    };
+    let node = heap.alloc(FrozenDepset::new_frozen(
+        set.get_order(),
+        Some(E::STARLARK_TYPE),
+        set.get_approx_depth(),
+        children,
+    ));
+    arrays.insert(set.node_id(), node);
+    node
 }
 
 /// An element type that sets were kept for ([`NestedSetCache`]).
@@ -864,9 +1027,65 @@ impl FrozenDepset {
     }
 }
 
+impl<V: starlark::values::ValueLifetimeless> DepsetGen<V> {
+    /// The depset of a set that has an array.
+    fn native_node<E: NativeElement>(set: &NestedSet<E>) -> DepsetGen<V> {
+        let elem_type = ElemType::of(Some(E::STARLARK_TYPE));
+        elem_type.set_native(|| Some(NativeDepsets::of::<E>()));
+        let sets = NestedSetCache::default();
+        sets.put(set.clone());
+        DepsetGen {
+            node: DepsetNode::native(set.get_order(), elem_type, set.get_approx_depth()),
+            sets,
+            identity: set.identity(),
+        }
+    }
+}
+
+impl FrozenDepset {
+    /// [`Depset::of_native`] on a frozen heap.
+    // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:161 Depset.of
+    pub fn of_native_frozen<E: NativeElement>(
+        heap: &FrozenHeap,
+        set: &NestedSet<E>,
+    ) -> FrozenValue {
+        let children = match set.children_kind() {
+            NestedSetKind::Empty => DepsetChildren::Empty,
+            NestedSetKind::Leaf(e) => DepsetChildren::Leaf(e.to_frozen_value(heap)),
+            NestedSetKind::Array => return heap.alloc(Self::native_node(set)),
+        };
+        let elem_type = (!set.is_empty()).then_some(E::STARLARK_TYPE);
+        heap.alloc(Self::new_frozen_wrapping(
+            set.get_order(),
+            elem_type,
+            set.get_approx_depth(),
+            children,
+            set.clone(),
+        ))
+    }
+}
+
 impl<'v> Freeze for Depset<'v> {
     type Frozen = FrozenDepset;
     fn freeze(self, freezer: &Freezer) -> FreezeResult<FrozenDepset> {
+        let native = match self.node.kind {
+            NATIVE => true,
+            ARRAY | SHARED => {
+                let native = self.node.elem_type.native();
+                native.is_some_and(|native| (native.freeze)(&self, freezer))
+            }
+            _ => false,
+        };
+        if native {
+            let DepsetNode {
+                elem_type, depth, ..
+            } = self.node;
+            return Ok(DepsetGen {
+                node: DepsetNode::native(self.node.order(), elem_type, depth),
+                sets: self.sets,
+                identity: self.identity,
+            });
+        }
         let f = |v: Value<'v>| freezer.freeze(v);
         let (order, elem_type) = (self.node.order(), self.node.elem_type.get());
         let depth = self.node.depth;
@@ -954,8 +1173,32 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
             DepsetChildrenRef::Shared(owner) => {
                 Depset::from_value(owner.to_value()).and_then(|d| d.array())
             }
+            DepsetChildrenRef::Native => unreachable!("read through `plain` or `native`"),
             _ => None,
         }
+    }
+
+    /// This depset, frozen or not.
+    fn as_unfrozen(&self) -> &Depset<'v> {
+        // SAFETY: `V` is `Value` or `FrozenValue`; see `Coerce` for `DepsetGen`.
+        unsafe { &*std::ptr::from_ref(self).cast::<Depset<'v>>() }
+    }
+
+    /// How this depset's elements are held natively, if its elements are in an array and their
+    /// type is a [`NativeElement`].
+    fn native(&self) -> Option<&'static NativeDepsets> {
+        match self.node.kind {
+            ARRAY | SHARED | NATIVE => self.node.elem_type.native(),
+            _ => None,
+        }
+    }
+
+    /// For a depset that has only its native set, the same depset with its elements as values.
+    fn plain(&self) -> Option<OwnedFrozenValue> {
+        (self.node.kind == NATIVE).then(|| {
+            let native = self.native().expect("the type of a native depset");
+            (native.to_plain)(self.as_unfrozen())
+        })
     }
 
     fn single_leaf(&self) -> Option<Value<'v>> {
@@ -965,9 +1208,39 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
         }
     }
 
-    /// Java `Depset.toList` / `NestedSet.toList`: unique elements in traversal order.
+    /// Java `Depset.toList` / `NestedSet.toList`: unique elements in traversal order. Those of a
+    /// [`NativeElement`] type are values of `heap`.
     // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:245 Depset.toList
-    pub fn to_list(&self) -> starlark::Result<Vec<Value<'v>>> {
+    pub fn to_list(&self, heap: Heap<'v>) -> starlark::Result<Vec<Value<'v>>> {
+        if let Some(native) = self.native()
+            && let Some(list) = (native.to_list)(self.as_unfrozen(), heap)
+        {
+            return Ok(list);
+        }
+        self.values_to_list()
+    }
+
+    /// `f` of each element of [`DepsetGen::to_list`], for a caller without a heap.
+    pub fn map_elements<R>(
+        &self,
+        mut f: impl for<'x> FnMut(Value<'x>) -> R,
+    ) -> starlark::Result<Vec<R>> {
+        Heap::temp(|heap| {
+            if let Some(native) = self.native() {
+                // SAFETY: only the lifetime of the depset's own values changes, which outlive
+                // this call; `f` keeps none of them.
+                let this =
+                    unsafe { std::mem::transmute::<&Depset<'v>, &Depset<'_>>(self.as_unfrozen()) };
+                if let Some(list) = (native.to_list)(this, heap) {
+                    return Ok(list.into_iter().map(&mut f).collect());
+                }
+            }
+            Ok(self.values_to_list()?.into_iter().map(&mut f).collect())
+        })
+    }
+
+    /// [`DepsetGen::to_list`] of a depset whose elements are values.
+    fn values_to_list(&self) -> starlark::Result<Vec<Value<'v>>> {
         match self.node.children() {
             DepsetChildrenRef::Empty => Ok(Vec::new()),
             DepsetChildrenRef::Leaf(v) => Ok(vec![v.to_value()]),
@@ -981,11 +1254,19 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
     /// Java `Depset.getDebugAttributes`: the order's Starlark name, the direct elements
     /// (`NestedSet.getLeaves`) and the depsets whose arrays are the transitive members
     /// (`NestedSet.getNonLeaves`, each Java's `new NestedSet<>(getOrder(), depth, array)`; see
-    /// [`nested_set_of_array_to_list`]).
+    /// [`nested_set_of_array_to_list`]). Values that the depset does not have are on `heap`.
     // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:331 Depset.getDebugAttributes
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:713 NestedSet.getLeaves
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:693 NestedSet.getNonLeaves
-    pub fn debug_attributes(&self) -> (&'static str, Vec<Value<'v>>, Vec<Value<'v>>) {
+    pub fn debug_attributes(
+        &self,
+        heap: Heap<'v>,
+    ) -> (&'static str, Vec<Value<'v>>, Vec<Value<'v>>) {
+        if let Some(plain) = self.plain() {
+            let plain = heap.access_owned_frozen_value(&plain);
+            let plain = Depset::from_value(plain).expect("depset");
+            return plain.debug_attributes(heap);
+        }
         let order = self.order().get_starlark_name();
         match self.node.children() {
             // EMPTY_CHILDREN is an empty array.
@@ -999,7 +1280,13 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
                 for child in array {
                     match child {
                         ChildRef::Leaf(v) => leaves.push(v),
-                        ChildRef::Array(d) => non_leaves.push(d),
+                        // A frozen child of an unfrozen depset may be native.
+                        ChildRef::Array(d) => non_leaves.push(
+                            match Depset::from_value(d).expect("depset child").plain() {
+                                Some(plain) => heap.access_owned_frozen_value(&plain),
+                                None => d,
+                            },
+                        ),
                     }
                 }
                 (order, leaves, non_leaves)
@@ -1010,7 +1297,7 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
 
 /// `NestedSet.toList` of the set Java's `getNonLeaves` makes of a nested array: the elements of
 /// the array `owner` (a depset node owning or sharing it) in the traversal of `order` (the
-/// parent's order, not the owner's).
+/// parent's order, not the owner's). `owner` is one of [`DepsetGen::debug_attributes`].
 // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:693 NestedSet.getNonLeaves
 pub fn nested_set_of_array_to_list<'v>(
     owner: Value<'v>,
@@ -1127,10 +1414,26 @@ impl<E> DepsetMemo<E> {
 }
 
 impl<'v, V: ValueLike<'v>> DepsetGen<V> {
+    /// `convert` of a native depset to another element type, through its elements as values
+    /// (which live for this call: `E` holds no value, and a converted element must not keep a
+    /// frozen one). The result is not the depset's: the caller names it.
+    fn convert_plain<E: Clone>(
+        &self,
+        convert: &mut dyn FnMut(&'v Depset<'v>) -> starlark::Result<NestedSet<E>>,
+    ) -> starlark::Result<NestedSet<E>> {
+        let plain = self.plain().expect("a native depset");
+        // SAFETY: `plain` keeps the value until `convert` has returned; see above.
+        let value: Value<'v> = unsafe { plain.unchecked_frozen_value() }.to_value();
+        let set = convert(Depset::from_value(value).expect("depset"))?;
+        // Another object over the same children.
+        let depth = set.get_approx_depth();
+        Ok(NestedSet::over_children_of(self.order(), depth, &set))
+    }
+
     /// Rebuilds this depset as a `blaze_collect::NestedSet<E>` with the same structure (so the
     /// same `to_list` order), converting each element with `f`. Shared sub-depsets are converted
     /// once per call.
-    pub fn to_nested_set<E: Clone + Eq + std::hash::Hash>(
+    pub fn to_nested_set<E: Clone + Eq + std::hash::Hash + 'static>(
         &self,
         f: &mut dyn FnMut(Value<'v>) -> starlark::Result<E>,
     ) -> starlark::Result<NestedSet<E>> {
@@ -1153,7 +1456,7 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
     /// there).
     ///
     /// PORT: no Java counterpart (performance, 43a077f9).
-    pub fn to_nested_set_with_memo<E: Clone + Eq + std::hash::Hash>(
+    pub fn to_nested_set_with_memo<E: Clone + Eq + std::hash::Hash + 'static>(
         &self,
         owner: &FrozenHeapRef,
         memo: &mut DepsetMemo<E>,
@@ -1165,7 +1468,7 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
         self.to_nested_set_memo(f, &mut memo.map)
     }
 
-    fn to_nested_set_memo<E: Clone + Eq + std::hash::Hash>(
+    fn to_nested_set_memo<E: Clone + Eq + std::hash::Hash + 'static>(
         &self,
         f: &mut dyn FnMut(Value<'v>) -> starlark::Result<E>,
         memo: &mut blaze_util::FastHashMap<u64, NestedSet<E>>,
@@ -1177,6 +1480,9 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
             return Ok(s.clone());
         }
         let s = match self.node.children() {
+            DepsetChildrenRef::Native => {
+                self.convert_plain(&mut |plain| plain.to_nested_set_memo(f, memo))?
+            }
             DepsetChildrenRef::Empty => self.order().empty_set(),
             DepsetChildrenRef::Leaf(v) => {
                 let mut b = NestedSetBuilder::new_builder(self.order());
@@ -1229,6 +1535,9 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
             return Ok(s);
         }
         let s = match self.node.children() {
+            DepsetChildrenRef::Native => {
+                self.convert_plain(&mut |plain| plain.to_nested_set_cached(f))?
+            }
             DepsetChildrenRef::Empty => self.order().empty_set(),
             DepsetChildrenRef::Leaf(v) => {
                 let mut b = NestedSetBuilder::new_builder(self.order());
@@ -1259,83 +1568,6 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
         // above).
         Ok(self.sets.put(s.with_identity(self.identity)))
     }
-
-    /// Like [`DepsetGen::to_nested_set_cached`], keeping only elements for which `f` returns
-    /// `Some(e)` and memoizing the filtered `NestedSet<E>` per depset node. A filtered set is not
-    /// the depset's set: it takes none of the depset's identity (it is named on first need, as a
-    /// native set).
-    ///
-    /// PORT: no Java counterpart (performance, d52c52e1).
-    pub fn to_nested_set_filtered_cached<
-        E: Clone + Eq + std::hash::Hash + Send + Sync + 'static,
-    >(
-        &self,
-        f: &mut dyn FnMut(Value<'v>) -> starlark::Result<Option<E>>,
-    ) -> starlark::Result<NestedSet<E>> {
-        if let Some(s) = self.sets.get::<E>() {
-            return Ok(s);
-        }
-        let mut b = NestedSetBuilder::new_builder(self.order());
-        match self.node.children() {
-            DepsetChildrenRef::Empty => {}
-            DepsetChildrenRef::Leaf(v) => {
-                if let Some(e) = f(v.to_value())? {
-                    b.add(e);
-                }
-            }
-            DepsetChildrenRef::Shared(owner) => {
-                let owner_set = Depset::from_value(owner.to_value())
-                    .unwrap()
-                    .to_nested_set_filtered_cached(f)?;
-                if !owner_set.is_empty() {
-                    b.add_transitive(&with_order(self.order(), owner_set));
-                }
-            }
-            DepsetChildrenRef::Array(array) => {
-                let array = child_refs(array);
-                let mut parts = Vec::with_capacity(array.len());
-                for c in array {
-                    match c {
-                        ChildRef::Leaf(e) => {
-                            if let Some(v) = f(e)? {
-                                parts.push(NestedSetBuilder::create(self.order(), [v]));
-                            }
-                        }
-                        ChildRef::Array(d) => {
-                            let sub = Depset::from_value(d)
-                                .unwrap()
-                                .to_nested_set_filtered_cached(f)?;
-                            if !sub.is_empty() {
-                                parts.push(with_order(self.order(), sub));
-                            }
-                        }
-                    }
-                }
-                if self.order() == Order::LINK_ORDER {
-                    parts.reverse();
-                }
-                for p in &parts {
-                    b.add_transitive(p);
-                }
-            }
-        }
-        Ok(self.sets.put(b.build()))
-    }
-}
-
-/// `set` with `order`, a new object over its children when the orders differ. A filtered part
-/// may come from a depset whose order is incompatible with the node's (a node may hold the array
-/// of a depset of any order; `depset()` checks only its direct transitive members, Order.java:185);
-/// once added to the node's builder it expands in the node's order, as Java's expansion of the
-/// node walks the nested arrays in the outer set's order, so the part is given that order first.
-///
-/// PORT: no Java counterpart (the filtered conversion is Blaze's, performance, d52c52e1).
-fn with_order<E: Clone>(order: Order, set: NestedSet<E>) -> NestedSet<E> {
-    if set.get_order() == order {
-        set
-    } else {
-        NestedSet::over_children_of(order, set.get_approx_depth(), &set)
-    }
 }
 
 // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:318 Depset.repr
@@ -1343,13 +1575,8 @@ fn with_order<E: Clone>(order: Order, set: NestedSet<E>) -> NestedSet<E> {
 impl<'v, V: ValueLike<'v>> fmt::Display for DepsetGen<V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "depset([")?;
-        if let Ok(list) = self.to_list() {
-            for (i, v) in list.iter().enumerate() {
-                if i > 0 {
-                    write!(f, ", ")?;
-                }
-                write!(f, "{}", v.to_repr())?;
-            }
+        if let Ok(list) = self.map_elements(|v| v.to_repr()) {
+            write!(f, "{}", list.join(", "))?;
         }
         write!(f, "]")?;
         if self.order() != Order::STABLE_ORDER {
@@ -1408,7 +1635,7 @@ fn depset_methods(builder: &mut MethodsBuilder) {
     // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:338 Depset.toListForStarlark
     fn to_list<'v>(this: Value<'v>, heap: Heap<'v>) -> starlark::Result<Value<'v>> {
         let d = Depset::from_value(this).expect("depset");
-        Ok(heap.alloc(AllocList(d.to_list()?)))
+        Ok(heap.alloc(AllocList(d.to_list(heap)?)))
     }
 }
 
@@ -1470,6 +1697,25 @@ fn check_type(
 }
 
 impl<'v> Depset<'v> {
+    /// `Depset.of(set)`: the depset of a native set, as a value of `heap`. It has the set's
+    /// identity, and its set is `set`.
+    // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:161 Depset.of
+    pub fn of_native<E: NativeElement>(heap: Heap<'v>, set: &NestedSet<E>) -> Value<'v> {
+        let children = match set.children_kind() {
+            NestedSetKind::Empty => DepsetChildren::Empty,
+            NestedSetKind::Leaf(e) => DepsetChildren::Leaf(e.to_value(heap)),
+            NestedSetKind::Array => return heap.alloc(Self::native_node(set)),
+        };
+        let elem_type = (!set.is_empty()).then_some(E::STARLARK_TYPE);
+        let depset = DepsetGen {
+            node: DepsetNode::new(set.get_order(), elem_type, set.get_approx_depth(), children),
+            sets: NestedSetCache::default(),
+            identity: set.identity(),
+        };
+        depset.sets.put(set.clone());
+        heap.alloc(depset)
+    }
+
     /// Java: Depset.fromDirectAndTransitive, followed by NestedSetBuilder.build and the
     /// NestedSet constructor.
     // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:353 Depset.fromDirectAndTransitive
@@ -1484,6 +1730,9 @@ impl<'v> Depset<'v> {
         for x in direct {
             check_element(*x, strict)?;
             elem_type = check_type(elem_type, x.get_type())?;
+        }
+        if let Some(x) = direct.first() {
+            ElemType::of(elem_type).set_native(|| x.request_value::<NativeDepsets>());
         }
         // NestedSetBuilder.addAll: a LinkedHashSet of direct items.
         let mut items: SmallSet<Value<'v>> = SmallSet::new();
@@ -1580,7 +1829,9 @@ impl<'v> Depset<'v> {
                 for &(val, d) in &trans {
                     approx_depth = approx_depth.max(1 + d.approx_depth());
                     match d.node.children() {
-                        DepsetChildrenRef::Array(_) => children.push(DepsetChild::Array(val)),
+                        DepsetChildrenRef::Array(_) | DepsetChildrenRef::Native => {
+                            children.push(DepsetChild::Array(val))
+                        }
                         DepsetChildrenRef::Shared(owner) => {
                             children.push(DepsetChild::Array(*owner))
                         }

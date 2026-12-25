@@ -130,14 +130,11 @@ fn library_sandwich() {
     let transitive_sources = py_info_field(&info, "transitive_sources", |v| {
         Depset::from_value(v)
             .expect("ClassCastException: Depset")
-            .to_list()
-            .unwrap()
-            .into_iter()
-            .map(|v| {
+            .map_elements(|v| {
                 blaze_actions::analysis::starlark::starlark_file::artifact_from_value(v)
                     .expect("ClassCastException: Artifact")
             })
-            .collect::<Vec<_>>()
+            .unwrap()
     });
     let expected = [
         t.get_source_artifact("pkg/loweruserlib.py"),
@@ -163,15 +160,12 @@ fn library_sandwich() {
     let imports = py_info_field(&info, "imports", |v| {
         Depset::from_value(v)
             .expect("ClassCastException: Depset")
-            .to_list()
-            .unwrap()
-            .into_iter()
-            .map(|v| {
+            .map_elements(|v| {
                 v.unpack_str()
                     .expect("ClassCastException: String")
                     .to_string()
             })
-            .collect::<Vec<_>>()
+            .unwrap()
     });
     assert_eq!(sorted(imports), ["loweruserlib_path", "upperuserlib_path"]);
     assert!(!py_info_field(&info, "has_py2_only_sources", |v| v

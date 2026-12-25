@@ -189,15 +189,12 @@ fn aspect_labels(aspect: &AspectValue) -> Vec<String> {
     let labels = info.get_field("labels").expect("labels");
     Depset::from_value(labels)
         .unwrap_or_else(|| panic!("ClassCastException: {labels} is not a Depset"))
-        .to_list()
-        .unwrap_or_else(|e| panic!("{e}"))
-        .into_iter()
-        .map(|l| {
+        .map_elements(|l| {
             l.unpack_str()
                 .unwrap_or_else(|| panic!("TypeException: {l} is not a String"))
                 .to_owned()
         })
-        .collect()
+        .unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// The BUILD file of the three aspect cases, with `suite_lines` as the `test_suite`'s.

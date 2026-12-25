@@ -938,8 +938,9 @@ fn iterable_elements<'v>(
         return Ok(Some(t.content().to_vec()));
     }
     if let Some(d) = Depset::from_value(x) {
+        let heap = heap.expect("a depset without a heap is converted by `convert_list`");
         return d
-            .to_list()
+            .to_list(heap)
             .map(Some)
             .map_err(|e| ConversionException::new(e.to_string()));
     }
@@ -981,10 +982,40 @@ fn convert_list<'v>(
     label_converter: Option<&LabelConverter>,
     heap: Option<Heap<'v>>,
 ) -> Result<AttrValue, ConversionException> {
+    let elem_type = type_.get_list_element_type().unwrap();
+    if heap.is_none()
+        && let Some(d) = Depset::from_value(x)
+    {
+        let mut index = 0;
+        let converted = d
+            .map_elements(|elem| {
+                let conversion_context = ConversionContext { what, index };
+                index += 1;
+                elem_type.convert_impl(elem, Some(&conversion_context), label_converter, None)
+            })
+            .map_err(|e| ConversionException::new(e.to_string()))?
+            .into_iter();
+        return Ok(match type_ {
+            Type::StringList => AttrValue::StringList(
+                converted
+                    .map(|v| v.map(into_string))
+                    .collect::<Result<_, _>>()?,
+            ),
+            Type::IntegerList => AttrValue::IntList(
+                converted
+                    .map(|v| v.map(into_int))
+                    .collect::<Result<_, _>>()?,
+            ),
+            _ => AttrValue::LabelList(
+                converted
+                    .map(|v| v.map(into_label))
+                    .collect::<Result<_, _>>()?,
+            ),
+        });
+    }
     let Some(iterable) = iterable_elements(x, heap)? else {
         return Err(ConversionException::of_type(type_, x, what));
     };
-    let elem_type = type_.get_list_element_type().unwrap();
     let len = iterable.len();
     // Convert directly into the exact target Vec<T> rather than collecting into a Vec<AttrValue>
     // first: Rust's in-place collect reuses the 56-byte-per-element AttrValue allocation without

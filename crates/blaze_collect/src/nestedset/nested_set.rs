@@ -33,6 +33,9 @@ const BITS_FOLLOW: u32 = 1 << 31;
 
 const _: () = assert!(MAX_INLINE < 1 << LEN_BITS && MAX_INLINE as u32 + LEN_BITS == 31);
 
+/// In the reference count of an array: see [`NestedSet::for_each_rare`].
+const NONE_RARE: u32 = 1 << 31;
+
 impl ThinChildrenHeader {
     fn len(&self) -> usize {
         let len = if self.len_and_bits & BITS_FOLLOW == 0 {
@@ -188,6 +191,17 @@ impl<E> ThinChildren<E> {
         (0..self.len()).map(|i| self.get(i))
     }
 
+    /// Whether [`ThinChildren::set_none_rare`] was called on this array.
+    fn none_rare(&self) -> bool {
+        self.header().refcount.load(Ordering::Relaxed) & NONE_RARE != 0
+    }
+
+    fn set_none_rare(&self) {
+        self.header()
+            .refcount
+            .fetch_or(NONE_RARE, Ordering::Relaxed);
+    }
+
     fn ptr_eq(&self, other: &Self) -> bool {
         self.ptr == other.ptr
     }
@@ -200,7 +214,7 @@ impl<E> ThinChildren<E> {
 impl<E> Clone for ThinChildren<E> {
     fn clone(&self) -> Self {
         let prev = self.header().refcount.fetch_add(1, Ordering::Relaxed);
-        if prev > i32::MAX as u32 {
+        if prev & !NONE_RARE > NONE_RARE / 2 {
             std::process::abort();
         }
         ThinChildren {
@@ -212,7 +226,7 @@ impl<E> Clone for ThinChildren<E> {
 
 impl<E> Drop for ThinChildren<E> {
     fn drop(&mut self) {
-        if self.header().refcount.fetch_sub(1, Ordering::Release) != 1 {
+        if self.header().refcount.fetch_sub(1, Ordering::Release) & !NONE_RARE != 1 {
             return;
         }
         fence(Ordering::Acquire);
@@ -1079,6 +1093,73 @@ impl<E> NestedSet<E> {
         E: Clone,
     {
         NestedSetNode(self.inner.children().to_children())
+    }
+}
+
+/// What the children of a set are, with a lone element.
+pub enum NestedSetKind<'a, E> {
+    Empty,
+    Leaf(&'a E),
+    Array,
+}
+
+impl<E> NestedSet<E> {
+    /// Calls `each` for the elements that `rare` accepts, in the order of [`NestedSet::to_list`]
+    /// (an element that several arrays have, several times). An array in which none is found is
+    /// marked so, and skipped by later calls: an element type has one `rare` function, whose
+    /// answer for an element never changes.
+    ///
+    /// PORT: no Java counterpart (performance).
+    pub fn for_each_rare(&self, rare: fn(&E) -> bool, each: &mut dyn FnMut(&E)) {
+        fn walk<'a, E>(
+            array: &'a ThinChildren<E>,
+            rare: fn(&E) -> bool,
+            seen: &mut HashSet<usize>,
+            found: &mut Vec<&'a E>,
+        ) -> bool {
+            if array.none_rare() {
+                return false;
+            }
+            if !seen.insert(array.identity()) {
+                return true;
+            }
+            let mut any = false;
+            for child in array.iter() {
+                any |= match child {
+                    ChildrenRef::Array(a) => walk(a, rare, seen, found),
+                    ChildrenRef::Leaf(e) if rare(e) => {
+                        found.push(e);
+                        true
+                    }
+                    _ => false,
+                };
+            }
+            if !any {
+                array.set_none_rare();
+            }
+            any
+        }
+        match self.get_children() {
+            ChildrenRef::Empty => {}
+            ChildrenRef::Leaf(e) if rare(e) => each(e),
+            ChildrenRef::Leaf(_) => {}
+            ChildrenRef::Array(a) => {
+                let mut found = Vec::new();
+                walk(a, rare, &mut HashSet::default(), &mut found);
+                if self.get_order() == Order::LINK_ORDER {
+                    found.reverse();
+                }
+                found.into_iter().for_each(each);
+            }
+        }
+    }
+
+    pub fn children_kind(&self) -> NestedSetKind<'_, E> {
+        match self.get_children() {
+            ChildrenRef::Empty => NestedSetKind::Empty,
+            ChildrenRef::Leaf(e) => NestedSetKind::Leaf(e),
+            ChildrenRef::Array(_) => NestedSetKind::Array,
+        }
     }
 }
 

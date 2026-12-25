@@ -144,8 +144,8 @@ fn get_bool_value<'v>(
 // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:207 Depset.getSet
 fn depset_get_set_artifacts(v: Value<'_>) -> Result<NestedSet<Artifact>, JavaWrapError> {
     let depset = Depset::from_value(v).expect("a depset");
-    let elements = depset.to_list()?;
-    if elements.iter().any(|e| artifact_from_value(*e).is_none()) {
+    let are_files = depset.map_elements(|e| artifact_from_value(e).is_some())?;
+    if are_files.contains(&false) {
         // Java: Starlark.classType(Artifact.class) is FileApi's @StarlarkBuiltin, "File".
         return Err(JavaWrapError::Type(format!(
             "got a depset of '{}', expected a depset of 'File'",
@@ -159,8 +159,8 @@ fn depset_get_set_artifacts(v: Value<'_>) -> Result<NestedSet<Artifact>, JavaWra
 // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:207 Depset.getSet
 fn depset_get_set_strings(v: Value<'_>) -> Result<NestedSet<String>, JavaWrapError> {
     let depset = Depset::from_value(v).expect("a depset");
-    let elements = depset.to_list()?;
-    if elements.iter().any(|e| e.unpack_str().is_none()) {
+    let are_strings = depset.map_elements(|e| e.unpack_str().is_some())?;
+    if are_strings.contains(&false) {
         return Err(JavaWrapError::Type(format!(
             "got a depset of '{}', expected a depset of 'string'",
             depset.element_type()

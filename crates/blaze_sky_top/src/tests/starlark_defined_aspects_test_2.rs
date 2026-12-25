@@ -298,11 +298,8 @@ fn get_depset_list(info: &OwnedFrozenValue, name: &str) -> Vec<J> {
         let v = v.unwrap_or_else(|| panic!("NullPointerException: no field {name}"));
         Depset::from_value(v)
             .unwrap_or_else(|| panic!("ClassCastException: {name} is not a Depset"))
-            .to_list()
+            .map_elements(to_j)
             .unwrap_or_else(|e| panic!("{e}"))
-            .into_iter()
-            .map(to_j)
-            .collect()
     })
 }
 

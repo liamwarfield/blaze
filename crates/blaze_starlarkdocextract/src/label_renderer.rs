@@ -155,13 +155,13 @@ fn repr_with(value: Value<'_>, out: &mut String, on_label: &dyn Fn(&Label, &mut 
     } else if let Some(depset) = blaze_starlark::depset::Depset::from_value(value) {
         // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:318 Depset.repr
         out.push_str("depset([");
-        if let Ok(elements) = depset.to_list() {
-            for (i, x) in elements.into_iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
-                }
-                repr_with(x, out, on_label);
-            }
+        let elements = depset.map_elements(|x| {
+            let mut element = String::new();
+            repr_with(x, &mut element, on_label);
+            element
+        });
+        if let Ok(elements) = elements {
+            out.push_str(&elements.join(", "));
         }
         out.push(']');
         let order = depset.order();

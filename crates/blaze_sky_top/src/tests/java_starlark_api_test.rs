@@ -239,11 +239,8 @@ fn depset_cast_string(v: Value<'_>, what: &str) -> Vec<String> {
                 v.get_type()
             )
         })
-        .to_list()
+        .map_elements(as_string)
         .unwrap_or_else(|e| panic!("{e}"))
-        .into_iter()
-        .map(as_string)
-        .collect()
 }
 
 /// A Starlark `Target` value as the configured target (the Java cast to `ConfiguredTarget`).
@@ -360,10 +357,7 @@ fn depset_cast_starlark_info(
             )
         });
         depset
-            .to_list()
-            .unwrap_or_else(|e| panic!("{e}"))
-            .into_iter()
-            .map(|e| {
+            .map_elements(|e| {
                 assert!(
                     StarlarkInfo::from_value(e).is_some(),
                     "TypeException: Depset.cast({what}, StarlarkInfo.class): element of type {}",
@@ -372,7 +366,7 @@ fn depset_cast_starlark_info(
                 e.unpack_frozen()
                     .expect("an element of a frozen provider's depset is frozen")
             })
-            .collect()
+            .unwrap_or_else(|e| panic!("{e}"))
     });
     elements.into_iter().map(|e| info.map(|_| e)).collect()
 }
@@ -1793,11 +1787,8 @@ jrule = rule(_impl, attrs = {"_java_runtime": attr.label(default = Label("//a:al
     let files = with_value(&files, |v| {
         Depset::from_value(v)
             .unwrap_or_else(|| panic!("ClassCastException: {} is not a Depset", v.get_type()))
-            .to_list()
+            .map_elements(as_artifact)
             .unwrap_or_else(|e| panic!("{e}"))
-            .into_iter()
-            .map(as_artifact)
-            .collect::<Vec<_>>()
     });
     assert_eq!(pretty_artifact_names(&files), ["a/a.txt"]);
 }

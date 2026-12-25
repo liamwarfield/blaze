@@ -176,7 +176,7 @@ fn a_values_survive_freezing() {
     assert_eq!(
         Depset::from_value(files.value())
             .unwrap()
-            .to_list()
+            .map_elements(|_| ())
             .unwrap()
             .len(),
         2
@@ -238,11 +238,8 @@ fn analyze(b: &FrozenModule, target: &str) -> (Vec<String>, Vec<String>, String)
             let files = first.get_attr("files", m.heap()).unwrap().unwrap();
             Ok(Depset::from_value(files)
                 .unwrap()
-                .to_list()
+                .map_elements(|v| v.to_str())
                 .unwrap()
-                .iter()
-                .map(|v| v.to_str())
-                .collect::<Vec<_>>()
                 .join(","))
         },
     )

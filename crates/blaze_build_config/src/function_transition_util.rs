@@ -691,15 +691,12 @@ pub(crate) fn depset_elements(java: &JavaObject) -> Option<Vec<StarlarkOptionVal
     let depset = blaze_starlark::depset::Depset::from_value(object.value())?;
     Some(
         depset
-            .to_list()
-            // A depset's elements are hashable (depset() checks them), the only failure.
-            .expect("the elements of a depset")
-            .into_iter()
-            .map(|e| {
+            .map_elements(|e| {
                 java_to_starlark_option(&to_java_object_owned(e, Some(object)))
                     .expect("never fails")
             })
-            .collect(),
+            // A depset's elements are hashable (depset() checks them), the only failure.
+            .expect("the elements of a depset"),
     )
 }
 

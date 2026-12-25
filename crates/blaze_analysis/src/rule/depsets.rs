@@ -37,7 +37,7 @@ use std::hash::Hash;
 use std::sync::{Arc, LazyLock, OnceLock};
 
 use blaze_actions::Artifact;
-use blaze_actions::analysis::starlark::starlark_file::{StarlarkFile, artifact_from_value};
+use blaze_actions::analysis::starlark::starlark_file::artifact_from_value;
 use blaze_collect::nestedset::{NestedSetChild, NestedSetChildren};
 use blaze_collect::{NestedSet, Order};
 use blaze_starlark::depset::{Depset, DepsetChild, DepsetChildren, FrozenDepset};
@@ -287,12 +287,20 @@ where
     value
 }
 
-/// `Depset.of(Artifact.class, set)`: a depset of `File`s.
+/// `Depset.of(Artifact.class, set)`: a depset of `File`s, for a caller without a heap. As in
+/// Java, it is a view of `set` (`blaze_starlark::depset::NativeElement`) and needs no memo.
 // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:180 Depset.of
 pub fn artifacts_to_depset(set: &NestedSet<Artifact>) -> OwnedFrozenValue {
-    nested_set_to_depset(set, "File", &|a: &Artifact, heap: &FrozenHeap| {
-        heap.alloc(StarlarkFile::new(a.clone()))
-    })
+    let heap = FrozenHeap::new();
+    let depset = FrozenDepset::of_native_frozen(&heap, set);
+    // SAFETY: allocated on this heap.
+    unsafe { OwnedFrozenValue::new(heap.into_ref(), depset) }
+}
+
+/// [`artifacts_to_depset`] as a value of `heap`.
+// Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:180 Depset.of
+pub fn artifacts_depset_value<'v>(heap: Heap<'v>, set: &NestedSet<Artifact>) -> Value<'v> {
+    Depset::of_native(heap, set)
 }
 
 /// `Depset.of(String.class, set)`: a depset of strings.
@@ -529,11 +537,8 @@ mod tests {
         let d = strings_to_depset(&set);
         let depset = Depset::from_value(d.value()).unwrap();
         let list: Vec<String> = depset
-            .to_list()
-            .unwrap()
-            .into_iter()
-            .map(|v| v.unpack_str().unwrap().to_owned())
-            .collect();
+            .map_elements(|v| v.unpack_str().unwrap().to_owned())
+            .unwrap();
         let expected: Vec<String> = set.to_list().iter().cloned().collect();
         assert_eq!(list, expected);
     }

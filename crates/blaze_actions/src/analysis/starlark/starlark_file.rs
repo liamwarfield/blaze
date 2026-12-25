@@ -10,6 +10,7 @@ use std::fmt;
 use std::hash::Hash;
 
 use allocative::Allocative;
+use blaze_starlark::depset::{NativeDepsets, NativeElement};
 use blaze_starlark::json::{JsonEncodable, JsonEncodableRef};
 use blaze_starlark::label::LabelValue;
 use blaze_starlark::structs::DeeplyImmutable;
@@ -21,6 +22,8 @@ use starlark::environment::MethodsStatic;
 use starlark::starlark_module;
 use starlark::starlark_simple_value;
 use starlark::values::Demand;
+use starlark::values::FrozenHeap;
+use starlark::values::FrozenValue;
 use starlark::values::Heap;
 use starlark::values::NoSerialize;
 use starlark::values::StarlarkValue;
@@ -147,6 +150,24 @@ impl<'v> StarlarkValue<'v> for StarlarkFile {
     fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
         demand.provide_value(DeeplyImmutable);
         demand.provide_value(JsonEncodableRef(self));
+        demand.provide_value(NativeDepsets::of::<Artifact>());
+    }
+}
+
+/// PORT: no Java counterpart (memory).
+impl NativeElement for Artifact {
+    const STARLARK_TYPE: &'static str = "File";
+
+    fn from_value(v: Value) -> Option<Artifact> {
+        artifact_from_value(v)
+    }
+
+    fn to_value<'v>(&self, heap: Heap<'v>) -> Value<'v> {
+        heap.alloc(StarlarkFile::new(self.clone()))
+    }
+
+    fn to_frozen_value(&self, heap: &FrozenHeap) -> FrozenValue {
+        heap.alloc(StarlarkFile::new(self.clone()))
     }
 }
 

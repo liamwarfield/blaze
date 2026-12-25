@@ -174,14 +174,11 @@ fn direct_compile_time_jars(
     let compile_jars = info.get_field("compile_jars").expect("compile_jars");
     blaze_starlark::depset::Depset::from_value(compile_jars)
         .expect("compile_jars is a depset")
-        .to_list()
-        .unwrap()
-        .into_iter()
-        .map(|v| {
+        .map_elements(|v| {
             blaze_actions::analysis::starlark::starlark_file::artifact_from_value(v)
                 .expect("ClassCastException: Artifact")
         })
-        .collect()
+        .unwrap()
 }
 
 /// `assertThat(actual).containsExactly(expected...)` (any order).

@@ -19,7 +19,7 @@ use starlark::values::{
 };
 
 use crate::provider_map::TransitiveInfoProvider;
-use crate::rule::depsets::{artifacts_to_depset, depset_value};
+use crate::rule::depsets::artifacts_depset_value;
 
 /// A representation of the concept "this transitive info provider builds these files".
 ///
@@ -343,10 +343,7 @@ impl<'v> StarlarkValue<'v> for StarlarkFileProvider {
     fn get_attr(&self, attribute: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attribute {
             // Java: com/google/devtools/build/lib/analysis/FileProvider.java:50 FileProvider.getFilesToBuildForStarlark
-            "files_to_build" => Some(depset_value(
-                heap,
-                &artifacts_to_depset(self.0.get_files_to_build()),
-            )),
+            "files_to_build" => Some(artifacts_depset_value(heap, self.0.get_files_to_build())),
             _ => None,
         }
     }
@@ -393,7 +390,7 @@ fn file_provider_debug_print<'v>(
     let p = v
         .downcast_ref::<StarlarkFileProvider>()
         .expect("a FileProvider provided the debug printer");
-    let files_to_build = depset_value(heap, &artifacts_to_depset(p.0.get_files_to_build()));
+    let files_to_build = artifacts_depset_value(heap, p.0.get_files_to_build());
     format!(
         "FileProvider(files_to_build = {})",
         blaze_starlark::printer::debug_print(files_to_build, eval)

@@ -20,7 +20,8 @@
 //! Representation. Java keeps an `Object[]` of heterogeneous objects: `VectorArg` headers,
 //! `StarlarkCallable`s, `Location`s, `NestedSet`s, `Integer` counts, values, format strings, the
 //! `SINGLE_FORMATTED_ARG_MARKER` and a trailing `RepositoryMapping`. Here that array is a
-//! `Vec<Entry>` with one variant per kind of object, in the same layout. Command line values
+//! `Vec<Entry>` with one variant per kind of object, in the same layout (but for the `Location`,
+//! which is with its `map_each` callable), packed when the command line is built. Command line values
 //! (Java `Object`: `String`, `Artifact`, `Label`, `ArtifactRoot`, other Starlark values) are
 //! [`ArgValue`]s. Starlark values that must outlive the analysis (the `map_each` callables and
 //! values other than strings, files, labels and roots) are kept as `OwnedFrozenValue`s, which keep
@@ -32,10 +33,13 @@
 //! Fingerprints add them with `Fingerprint::add_string` where Java calls `addString` (see
 //! `actions::fingerprint_util`).
 
+use blaze_util::FastHashMap as HashMap;
 use blaze_util::FastHashSet as HashSet;
 use std::cell::Cell;
 use std::fmt;
 use std::hash::{BuildHasher, Hash, Hasher};
+use std::marker::PhantomData;
+use std::mem::{ManuallyDrop, MaybeUninit};
 use std::sync::Arc;
 
 use allocative::Allocative;
@@ -50,6 +54,8 @@ use blaze_starlark::eval::{EvalOptions, frozen_into, with_evaluator};
 use blaze_starlark::label::LabelValue;
 use blaze_starlark::thread::{Phase, StarlarkEvents, ThreadContext};
 use blaze_starlark::{EvalError, Location, StarlarkSemantics};
+use blaze_util::compact::{CompactArc, CompactBox};
+use blaze_util::thin_slice::ThinSlice;
 use blaze_util::thin_str::ThinStr;
 use blaze_util::{Fingerprint, check_state};
 use parking_lot::Mutex;
@@ -74,33 +80,31 @@ use super::starlark_file::{StarlarkFile, alloc_file_root, unpack_file_root};
 // ---------------------------------------------------------------------------------------------
 // Values
 
-/// Bounded sharded interner for short command-line strings (`len <= 64`, e.g. `-I`, `--output`,
-/// format templates, join separators) repeated across hundreds of thousands of Starlark actions.
+/// Keeps one copy of the short command-line strings (`len <= 64`, e.g. `-I`, `--output`, format
+/// templates, join separators) repeated across hundreds of thousands of Starlark actions: a table
+/// of fixed size with one place per hash, taken over by the last string that was put there.
 // PORT: no Java counterpart (performance, baab60e9). Equal strings are indistinguishable.
 pub(crate) fn intern_arg_str(s: &str) -> ThinStr {
+    const SHARDS: usize = 64;
+    const PER_SHARD: usize = 1024;
+    type Shard = parking_lot::RwLock<[Option<ThinStr>; PER_SHARD]>;
+    static TABLE: [Shard; SHARDS] =
+        [const { parking_lot::RwLock::new([const { None }; PER_SHARD]) }; SHARDS];
     if s.len() > 64 {
         return ThinStr::new(s);
     }
-    const SHARDS: usize = 32;
-    const MAX_PER_SHARD: usize = 2048;
-    static TABLE: std::sync::LazyLock<[parking_lot::RwLock<HashSet<ThinStr>>; SHARDS]> =
-        std::sync::LazyLock::new(|| {
-            std::array::from_fn(|_| parking_lot::RwLock::new(HashSet::default()))
-        });
     let hash = blaze_util::FastFixedState::default().hash_one(s);
-    let shard = &TABLE[(hash >> 48) as usize & (SHARDS - 1)];
-    if let Some(existing) = shard.read().get(s) {
-        return ThinStr::clone(existing);
+    let shard = &TABLE[(hash >> 48) as usize % SHARDS];
+    let place = (hash >> 32) as usize % PER_SHARD;
+    if let Some(existing) = &shard.read()[place]
+        && existing.as_str() == s
+    {
+        return existing.clone();
     }
-    let arc: ThinStr = ThinStr::new(s);
-    let mut guard = shard.write();
-    if let Some(existing) = guard.get(s) {
-        return ThinStr::clone(existing);
-    }
-    if guard.len() < MAX_PER_SHARD {
-        guard.insert(ThinStr::clone(&arc));
-    }
-    arc
+    let new = ThinStr::new(s);
+    // The string that was here is dropped after the lock.
+    let _old = shard.write()[place].replace(new.clone());
+    new
 }
 
 /// A value on a Starlark command line (Java: the `Object`s stored in the arguments array, as
@@ -111,10 +115,10 @@ pub enum ArgValue {
     /// A `File`.
     Artifact(Artifact),
     Label(Label),
-    /// A `root` (`ArtifactRoot` or `MappedArtifactRoot`), boxed to keep `ArgValue` at 16 bytes.
-    FileRoot(Box<FileRoot>),
-    /// Any other Starlark value, kept frozen and boxed to keep `ArgValue` at 16 bytes.
-    Starlark(Box<StarlarkObject>),
+    /// A `root` (`ArtifactRoot` or `MappedArtifactRoot`), boxed to keep `ArgValue` at 8 bytes.
+    FileRoot(CompactBox<FileRoot>),
+    /// Any other Starlark value, kept frozen and boxed to keep `ArgValue` at 8 bytes.
+    Starlark(CompactBox<StarlarkObject>),
 }
 
 /// A frozen Starlark value used as a command line element.
@@ -221,19 +225,19 @@ impl From<Label> for ArgValue {
 
 impl From<ArtifactRoot> for ArgValue {
     fn from(r: ArtifactRoot) -> ArgValue {
-        ArgValue::FileRoot(Box::new(FileRoot::Artifact(r)))
+        ArgValue::FileRoot(CompactBox::new(FileRoot::Artifact(r)))
     }
 }
 
 impl From<&ArtifactRoot> for ArgValue {
     fn from(r: &ArtifactRoot) -> ArgValue {
-        ArgValue::FileRoot(Box::new(FileRoot::Artifact(r.clone())))
+        ArgValue::FileRoot(CompactBox::new(FileRoot::Artifact(r.clone())))
     }
 }
 
 impl From<FileRoot> for ArgValue {
     fn from(r: FileRoot) -> ArgValue {
-        ArgValue::FileRoot(Box::new(r))
+        ArgValue::FileRoot(CompactBox::new(r))
     }
 }
 
@@ -253,7 +257,7 @@ impl ArgValue {
             return Some(ArgValue::Label(l.0.clone()));
         }
         if let Some(r) = unpack_file_root(v) {
-            return Some(ArgValue::FileRoot(Box::new(r)));
+            return Some(ArgValue::FileRoot(CompactBox::new(r)));
         }
         None
     }
@@ -268,7 +272,9 @@ impl ArgValue {
         let fv = v
             .unpack_frozen()
             .expect("command line values must be frozen before the command line is built");
-        ArgValue::Starlark(Box::new(StarlarkObject::new(owner.map(|_| fv).narrowed())))
+        ArgValue::Starlark(CompactBox::new(StarlarkObject::new(
+            owner.map(|_| fv).narrowed(),
+        )))
     }
 
     /// The value as a Starlark value on an evaluation's heap (for `map_each`).
@@ -300,7 +306,7 @@ impl CommandLineItem for ArgValue {
             // Java: com/google/devtools/build/lib/cmdline/Label.java:757 Label.expandToCommandLine
             ArgValue::Label(l) => l.get_canonical_form(),
             // Java: com/google/devtools/build/lib/actions/ArtifactRoot.java:307 ArtifactRoot.expandToCommandLine
-            ArgValue::FileRoot(root) => match root.as_ref() {
+            ArgValue::FileRoot(root) => match &**root {
                 FileRoot::Artifact(r) => r.expand_to_command_line(),
                 // MappedArtifactRoot is not a CommandLineItem: toString().
                 // Java: com/google/devtools/build/lib/actions/PathMapper.java:264 MappedArtifactRoot.toString
@@ -347,6 +353,7 @@ pub fn java_to_string(v: Value) -> String {
 // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:139 StringificationType
 #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
 enum StringificationType {
     DEFAULT,
     FILE,
@@ -407,28 +414,166 @@ const SINGLE_FORMATTED_ARG_UUID: &str = "8cb96642-a235-4fe0-b3ed-ebfdae8a0bd9";
 // ---------------------------------------------------------------------------------------------
 // The arguments array
 
-/// One element of Java's `Object[] arguments`.
+/// One element of Java's `Object[] arguments`. Each variant holds one word of 4 bytes.
 #[derive(Clone)]
+#[repr(u8)]
 enum Entry {
     VectorArg(VectorArg),
-    /// A `map_each` callable, boxed to keep `Entry` at 16 bytes.
-    MapEach(Box<OwnedFrozenValue>),
-    Location(Arc<Location>),
+    /// A `map_each` callable and the `Location` that follows it in Java.
+    MapEach(CompactArc<MapEach>),
     NestedSet(NestedSet<ArgValue>),
+    /// A nested set of `File`s, as the depset holds it.
+    ArtifactSet(NestedSet<Artifact>),
     /// An element count (Java `Integer`).
     Count(i32),
-    /// Flattened `ArgValue` variants so `Entry` stays at 16 bytes.
+    /// The variants of `ArgValue`.
     Str(ThinStr),
     Artifact(Artifact),
     Label(Label),
-    FileRoot(Box<FileRoot>),
-    Starlark(Box<StarlarkObject>),
+    FileRoot(CompactBox<FileRoot>),
+    Starlark(CompactBox<StarlarkObject>),
     /// Java `SINGLE_FORMATTED_ARG_MARKER`.
     SingleFormattedArgMarker,
-    RepositoryMapping(Box<RepositoryMapping>),
+    RepositoryMapping(CompactBox<RepositoryMapping>),
 }
 
-const _: () = assert!(size_of::<Entry>() == 16 && size_of::<ArgValue>() == 16);
+const _: () = assert!(size_of::<Entry>() == 8 && size_of::<ArgValue>() == 8);
+
+/// Where `repr(u8)` puts the word of an [`Entry`]: after the tag, at the word's alignment.
+const ENTRY_WORD: usize = 4;
+
+/// The array of a command line: the words of the entries, then their tags. A build holds
+/// millions of entries.
+///
+/// PORT: no Java counterpart (memory); Java keeps an `Object[]`.
+struct Arguments(ThinSlice<u32, ArgumentsLen>);
+
+struct ArgumentsLen(u32);
+
+impl Arguments {
+    fn new(entries: Vec<Entry>) -> Arguments {
+        let len = entries.len();
+        let mut words = vec![0u32; len + len.div_ceil(4)];
+        for (i, entry) in entries.into_iter().enumerate() {
+            // Its reference moves into the words.
+            let entry = ManuallyDrop::new(entry);
+            let entry_ptr = (&raw const entry).cast::<u8>();
+            // SAFETY: `repr(u8)` puts the tag at byte 0; every variant but the marker holds a
+            // type of 4 initialized bytes of alignment 4, so at byte 4.
+            unsafe {
+                if !matches!(*entry, Entry::SingleFormattedArgMarker) {
+                    words[i] = entry_ptr.add(ENTRY_WORD).cast::<u32>().read();
+                }
+                words
+                    .as_mut_ptr()
+                    .add(len)
+                    .cast::<u8>()
+                    .add(i)
+                    .write(entry_ptr.read());
+            }
+        }
+        Arguments(ThinSlice::with_header(ArgumentsLen(len as u32), words))
+    }
+
+    fn len(&self) -> usize {
+        self.0.header().0 as usize
+    }
+
+    /// The entries, which borrow the references that this array holds.
+    fn entries(&self) -> Entries<'_> {
+        let len = self.len();
+        let mut entries: Vec<ManuallyDrop<Entry>> = Vec::with_capacity(len);
+        for i in 0..len {
+            let mut entry = MaybeUninit::<Entry>::zeroed();
+            let entry_ptr = entry.as_mut_ptr().cast::<u8>();
+            // SAFETY: the tag and the word of an entry, at the places `new` read them from. The
+            // copy is never dropped, so the array keeps the one reference.
+            entries.push(ManuallyDrop::new(unsafe {
+                entry_ptr.write(self.0.as_ptr().add(len).cast::<u8>().add(i).read());
+                entry_ptr.add(ENTRY_WORD).cast::<u32>().write(self.0[i]);
+                entry.assume_init()
+            }));
+        }
+        Entries {
+            entries,
+            array: PhantomData,
+        }
+    }
+}
+
+impl Drop for Arguments {
+    fn drop(&mut self) {
+        for entry in &mut self.entries().entries {
+            // SAFETY: this array is not shared; it owned the entry's reference.
+            unsafe { ManuallyDrop::drop(entry) };
+        }
+    }
+}
+
+/// The entries of an [`Arguments`].
+struct Entries<'a> {
+    entries: Vec<ManuallyDrop<Entry>>,
+    array: PhantomData<&'a Arguments>,
+}
+
+impl std::ops::Deref for Entries<'_> {
+    type Target = [Entry];
+    fn deref(&self) -> &[Entry] {
+        // SAFETY: `ManuallyDrop` is transparent.
+        unsafe { std::slice::from_raw_parts(self.entries.as_ptr().cast(), self.entries.len()) }
+    }
+}
+
+/// A `map_each` callable with what a call of it needs.
+struct MapEach {
+    function: OwnedFrozenValue,
+    location: Arc<Location>,
+    starlark_semantics: Arc<StarlarkSemantics>,
+}
+
+/// The [`MapEach`]s of this command: the calls of one `add_all` statement share theirs.
+///
+/// PORT: no Java counterpart (memory). Java keeps a global function in its interned `VectorArg`.
+#[derive(Default)]
+struct MapEaches(parking_lot::RwLock<HashMap<Arc<Location>, Vec<CompactArc<MapEach>>>>);
+
+impl blaze_util::build_arena::ArenaSlot for MapEaches {
+    const RELEASE_ORDER: blaze_util::build_arena::ReleaseOrder =
+        blaze_util::build_arena::ReleaseOrder::Memo;
+    // Its entries hold module values; one command.
+    const PER_COMMAND: bool = true;
+}
+
+impl MapEach {
+    fn shared(
+        function: &OwnedFrozenValue,
+        location: Arc<Location>,
+        starlark_semantics: &Arc<StarlarkSemantics>,
+    ) -> CompactArc<MapEach> {
+        let table = blaze_util::build_arena::slot::<MapEaches>();
+        let same = |entry: &&CompactArc<MapEach>| {
+            entry.function.value().ptr_eq(function.value())
+                && Arc::ptr_eq(&entry.starlark_semantics, starlark_semantics)
+        };
+        if let Some(at_location) = table.0.read().get(&location)
+            && let Some(existing) = at_location.iter().find(same)
+        {
+            return existing.clone();
+        }
+        let mut table = table.0.write();
+        let at_location = table.entry(location.clone()).or_default();
+        if let Some(existing) = at_location.iter().find(same) {
+            return existing.clone();
+        }
+        let new = CompactArc::new(MapEach {
+            function: function.clone(),
+            location,
+            starlark_semantics: starlark_semantics.clone(),
+        });
+        at_location.push(new.clone());
+        new
+    }
+}
 
 impl Entry {
     // PORT: no Java counterpart (performance, baab60e9). Java stores the `Object` itself in
@@ -463,14 +608,7 @@ impl Entry {
         }
     }
 
-    fn as_location(&self) -> &Location {
-        match self {
-            Entry::Location(l) => l,
-            _ => panic!("ClassCastException: expected a Location in the arguments array"),
-        }
-    }
-
-    fn as_map_each(&self) -> &OwnedFrozenValue {
+    fn as_map_each(&self) -> &MapEach {
         match self {
             Entry::MapEach(f) => f,
             _ => panic!("ClassCastException: expected a StarlarkCallable in the arguments array"),
@@ -490,6 +628,15 @@ impl Entry {
             _ => panic!("ClassCastException: expected a NestedSet in the arguments array"),
         }
     }
+
+    /// The elements of a nested set.
+    fn nested_set_to_list(&self) -> Vec<ArgValue> {
+        match self {
+            Entry::NestedSet(s) => s.to_list().as_ref().clone(),
+            Entry::ArtifactSet(s) => s.to_list().iter().map(ArgValue::from).collect(),
+            _ => panic!("ClassCastException: expected a NestedSet in the arguments array"),
+        }
+    }
 }
 
 /// Representation of a sequence of arguments originating from `Args.add_all` or
@@ -501,12 +648,14 @@ impl Entry {
 // optimizations with no observable effect (the fingerprint does not depend on them); here the
 // `map_each` callable is always stored in the arguments array after the VectorArg.
 // PORT: skipped, the interning (see above; VectorArg is built where the arguments are pushed, and its equality and hash serve only the interner): StarlarkCustomCommandLine.VectorArg.create, StarlarkCustomCommandLine.VectorArg.intern, StarlarkCustomCommandLine.VectorArg.equals, StarlarkCustomCommandLine.VectorArg.hashCode
-#[derive(Clone, Debug)]
+// PORT: the semantics (Java: a field, null unless map_each is present) are in the `MapEach`.
+#[derive(Clone, Copy, Debug)]
+#[repr(C, align(4))]
 struct VectorArg {
     features: u16,
     stringification_type: StringificationType,
-    // None unless map_each is present.
-    starlark_semantics: Option<Arc<StarlarkSemantics>>,
+    /// Every byte of the word is initialized ([`Arguments::new`]).
+    unused: u8,
 }
 
 /// Java `StarlarkCustomCommandLine.VectorArg.Builder`.
@@ -514,7 +663,8 @@ struct VectorArg {
 #[derive(Clone)]
 pub struct VectorArgBuilder {
     list: Option<Vec<ArgValue>>,
-    nested_set: Option<NestedSet<ArgValue>>,
+    /// An `Entry::NestedSet` or an `Entry::ArtifactSet`.
+    nested_set: Option<Entry>,
     nested_set_stringification_type: StringificationType,
     location: Option<Arc<Location>>,
     arg_name: Option<String>,
@@ -532,7 +682,7 @@ pub struct VectorArgBuilder {
 impl VectorArgBuilder {
     fn new(
         list: Option<Vec<ArgValue>>,
-        nested_set: Option<NestedSet<ArgValue>>,
+        nested_set: Option<Entry>,
         nested_set_stringification_type: StringificationType,
     ) -> VectorArgBuilder {
         VectorArgBuilder {
@@ -570,7 +720,14 @@ impl VectorArgBuilder {
             "Label" => StringificationType::LABEL,
             _ => StringificationType::DEFAULT,
         };
-        VectorArgBuilder::new(None, Some(nested_set), t)
+        VectorArgBuilder::new(None, Some(Entry::NestedSet(nested_set)), t)
+    }
+
+    /// [`Self::from_nested_set`] for the set of a depset of `File`s.
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:672 VectorArg.Builder.<init>(NestedSet, Class)
+    pub fn from_artifact_set(nested_set: NestedSet<Artifact>) -> VectorArgBuilder {
+        let set = Entry::ArtifactSet(nested_set);
+        VectorArgBuilder::new(None, Some(set), StringificationType::FILE)
     }
 
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:685 StarlarkCustomCommandLine.VectorArg.Builder.setLocation
@@ -746,18 +903,14 @@ impl VectorArg {
         arguments.push(Entry::VectorArg(VectorArg {
             features,
             stringification_type: arg.nested_set_stringification_type,
-            starlark_semantics: if arg.map_each.is_some() {
-                Some(starlark_semantics.clone())
-            } else {
-                None
-            },
+            unused: 0,
         }));
         if let Some(map_each) = &arg.map_each {
-            arguments.push(Entry::MapEach(Box::new(map_each.clone())));
-            arguments.push(Entry::Location(location));
+            let map_each = MapEach::shared(map_each, location, starlark_semantics);
+            arguments.push(Entry::MapEach(map_each));
         }
         if let Some(nested_set) = &arg.nested_set {
-            arguments.push(Entry::NestedSet(nested_set.clone()));
+            arguments.push(nested_set.clone());
         } else {
             let list = arg.list.as_ref().expect("list");
             let count = list.len();
@@ -813,19 +966,16 @@ impl VectorArg {
         path_mapper: &dyn PathMapper,
         main_repo_mapping: Option<&RepositoryMapping>,
     ) -> Result<usize, CommandLineError> {
-        let mut map_each: Option<&OwnedFrozenValue> = None;
-        let mut location: Option<&Location> = None;
+        let mut map_each: Option<&MapEach> = None;
         if (self.features & HAS_MAP_EACH) != 0 {
             map_each = Some(arguments[argi].as_map_each());
-            argi += 1;
-            location = Some(arguments[argi].as_location());
             argi += 1;
         }
 
         let original_values: Vec<ArgValue> = if (self.features & IS_NESTED_SET) != 0 {
-            let nested_set = arguments[argi].as_nested_set();
+            let nested_set = &arguments[argi];
             argi += 1;
-            nested_set.to_list().as_ref().clone()
+            nested_set.nested_set_to_list()
         } else {
             let count = if (self.features & HAS_SINGLE_ARG) != 0 {
                 1
@@ -846,15 +996,13 @@ impl VectorArg {
         let mut values: Vec<Expanded> = Vec::with_capacity(expanded_values.len());
         if let Some(map_each) = map_each {
             apply_map_each(
-                map_each,
+                &map_each.function,
                 &expanded_values,
                 &mut |s| values.push(Expanded::String(s)),
-                location.expect("location"),
+                &map_each.location,
                 input_metadata_provider,
                 path_mapper,
-                self.starlark_semantics
-                    .as_ref()
-                    .expect("starlark semantics"),
+                &map_each.starlark_semantics,
             )?;
         } else {
             for v in &expanded_values {
@@ -969,12 +1117,9 @@ impl VectorArg {
         output_paths_mode: OutputPathsMode,
         main_repo_mapping: Option<&RepositoryMapping>,
     ) -> Result<usize, CommandLineError> {
-        let mut map_each: Option<&OwnedFrozenValue> = None;
-        let mut location: Option<&Location> = None;
+        let mut map_each: Option<&MapEach> = None;
         if (self.features & HAS_MAP_EACH) != 0 {
             map_each = Some(arguments[argi].as_map_each());
-            argi += 1;
-            location = Some(arguments[argi].as_location());
             argi += 1;
         }
 
@@ -994,24 +1139,22 @@ impl VectorArg {
         // It is thus safe to ignore pathMapper below for anything that relies on the default
         // stringification behavior (which excludes custom mapEach functions).
         if (self.features & IS_NESTED_SET) != 0 {
-            let values = arguments[argi].as_nested_set();
+            let values = &arguments[argi];
             argi += 1;
             if let Some(map_each) = map_each {
                 // mapEach functions do not rely on default stringification behavior, so we can
                 // omit fingerprinting stringificationType here.
                 let provider = if (self.features & EXPAND_DIRECTORIES) != 0
-                    || wants_directory_expander(map_each)
+                    || wants_directory_expander(&map_each.function)
                 {
                     input_metadata_provider
                 } else {
                     None
                 };
                 let command_line_item_map_fn = CommandLineItemMapEachAdaptor::intern(
-                    map_each,
-                    location.expect("location"),
-                    self.starlark_semantics
-                        .as_ref()
-                        .expect("starlark semantics"),
+                    &map_each.function,
+                    &map_each.location,
+                    &map_each.starlark_semantics,
                     provider.is_some(),
                     output_paths_mode,
                 );
@@ -1020,11 +1163,19 @@ impl VectorArg {
                 // itself is only reachable while this call runs (Java clears it in a finally
                 // block, `clearInputMetadataProvider`).
                 let _guard = ProviderScope::enter(provider);
-                action_key_context.add_nested_set_to_fingerprint_with_map_fn(
-                    command_line_item_map_fn,
-                    fingerprint,
-                    values,
-                )?;
+                match values {
+                    Entry::ArtifactSet(values) => action_key_context
+                        .add_nested_set_to_fingerprint_with_map_fn(
+                            command_line_item_map_fn,
+                            fingerprint,
+                            values,
+                        )?,
+                    values => action_key_context.add_nested_set_to_fingerprint_with_map_fn(
+                        command_line_item_map_fn,
+                        fingerprint,
+                        values.as_nested_set(),
+                    )?,
+                }
             } else {
                 fingerprint.add_int(self.stringification_type.ordinal());
                 if self.stringification_type == StringificationType::LABEL {
@@ -1037,7 +1188,13 @@ impl VectorArg {
                             .map(|(k, v)| (k.as_str(), v.get_name())),
                     );
                 }
-                action_key_context.add_nested_set_to_fingerprint(fingerprint, values)?;
+                match values {
+                    Entry::ArtifactSet(values) => {
+                        action_key_context.add_nested_set_to_fingerprint(fingerprint, values)?
+                    }
+                    values => action_key_context
+                        .add_nested_set_to_fingerprint(fingerprint, values.as_nested_set())?,
+                }
             }
         } else {
             let count = if (self.features & HAS_SINGLE_ARG) != 0 {
@@ -1066,17 +1223,15 @@ impl VectorArg {
                 // is only a problem for shared action conflict checking/aquery result, since at
                 // execution time we have an input metadata provider.
                 apply_map_each(
-                    map_each,
+                    &map_each.function,
                     &maybe_expanded_values,
                     &mut |s| {
                         fingerprint.add_string(&s);
                     },
-                    location.expect("location"),
+                    &map_each.location,
                     input_metadata_provider,
                     for_action_key(output_paths_mode),
-                    self.starlark_semantics
-                        .as_ref()
-                        .expect("starlark semantics"),
+                    &map_each.starlark_semantics,
                 )?;
             } else {
                 for value in &maybe_expanded_values {
@@ -1191,7 +1346,7 @@ pub struct Builder {
     starlark_semantics: Arc<StarlarkSemantics>,
     arguments: Vec<Entry>,
     // Indexes in arguments list where individual args begin
-    arg_start_indexes: Vec<usize>,
+    arg_start_indexes: Vec<u32>,
 }
 
 impl Builder {
@@ -1207,7 +1362,7 @@ impl Builder {
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:855 Builder.recordArgStart
     pub fn record_arg_start(&mut self) -> &mut Self {
         if !self.arguments.is_empty() {
-            self.arg_start_indexes.push(self.arguments.len());
+            self.arg_start_indexes.push(self.arguments.len() as u32);
         }
         self
     }
@@ -1249,12 +1404,12 @@ impl Builder {
         }
         let mut args = self.arguments.clone();
         if let Some(mapping) = main_repo_mapping {
-            args.push(Entry::RepositoryMapping(Box::new(mapping)));
+            args.push(Entry::RepositoryMapping(CompactBox::new(mapping)));
         }
         Arc::new(StarlarkCustomCommandLine {
-            arguments: args.into_boxed_slice(),
+            arguments: Arguments::new(args),
             arg_start_indexes: if flag_per_line {
-                Some(self.arg_start_indexes.clone().into_boxed_slice())
+                Some(ThinSlice::new(self.arg_start_indexes.clone()))
             } else {
                 None
             },
@@ -1273,12 +1428,12 @@ impl Builder {
         }
         if let Some(mapping) = main_repo_mapping {
             self.arguments
-                .push(Entry::RepositoryMapping(Box::new(mapping)));
+                .push(Entry::RepositoryMapping(CompactBox::new(mapping)));
         }
         Arc::new(StarlarkCustomCommandLine {
-            arguments: self.arguments.into_boxed_slice(),
+            arguments: Arguments::new(self.arguments),
             arg_start_indexes: if flag_per_line {
-                Some(self.arg_start_indexes.into_boxed_slice())
+                Some(ThinSlice::new(self.arg_start_indexes))
             } else {
                 None
             },
@@ -1298,12 +1453,12 @@ impl Builder {
 // PORT: skipped, the arguments are a slice read directly (an unmodifiable view in Java): StarlarkCustomCommandLine.rawArgsAsList
 pub struct StarlarkCustomCommandLine {
     /// Java `Object[] arguments`, possibly ending with the main `RepositoryMapping`.
-    arguments: Box<[Entry]>,
+    arguments: Arguments,
     /// Java `StarlarkCustomCommandLineWithIndexes.argStartIndexes`: an extra level of grouping
     /// on top of the 'arguments' list. Each element is the start of a group of args, with index 0
     /// omitted. The expanded version of these arguments will be concatenated together to support
     /// `flag_per_line` format.
-    arg_start_indexes: Option<Box<[usize]>>,
+    arg_start_indexes: Option<ThinSlice<u32>>,
 }
 
 impl fmt::Debug for StarlarkCustomCommandLine {
@@ -1318,10 +1473,10 @@ impl fmt::Debug for StarlarkCustomCommandLine {
 impl StarlarkCustomCommandLine {
     /// The main repo mapping added in `Builder.build` if any labels in the command line require
     /// it, and the number of real arguments.
-    fn split_mapping(&self) -> (Option<&RepositoryMapping>, usize) {
-        match self.arguments.last() {
-            Some(Entry::RepositoryMapping(m)) => (Some(m), self.arguments.len() - 1),
-            _ => (None, self.arguments.len()),
+    fn split_mapping(arguments: &[Entry]) -> (Option<&RepositoryMapping>, usize) {
+        match arguments.last() {
+            Some(Entry::RepositoryMapping(m)) => (Some(m), arguments.len() - 1),
+            _ => (None, arguments.len()),
         }
     }
 
@@ -1332,10 +1487,10 @@ impl StarlarkCustomCommandLine {
         path_mapper: &dyn PathMapper,
     ) -> Result<PreprocessedCommandLine, CommandLineError> {
         let mut builder = PreprocessedCommandLineBuilder::new();
-        let arguments = &self.arguments;
+        let arguments = &*self.arguments.entries();
         // Added in Builder.build() if any labels in the command line require this to be
         // formatted with an apparent repository name.
-        let (main_repo_mapping, size) = self.split_mapping();
+        let (main_repo_mapping, size) = Self::split_mapping(arguments);
         let mut argi = 0;
         while argi < size {
             let arg = &arguments[argi];
@@ -1373,18 +1528,18 @@ impl StarlarkCustomCommandLine {
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1009 StarlarkCustomCommandLineWithIndexes.expand
     fn expand_with_indexes(
         &self,
-        arg_start_indexes: &[usize],
+        arg_start_indexes: &[u32],
         input_metadata_provider: Option<&dyn InputMetadataProvider>,
         path_mapper: &dyn PathMapper,
     ) -> Result<PreprocessedCommandLine, CommandLineError> {
         let mut builder = PreprocessedCommandLineBuilder::new();
-        let arguments = &self.arguments;
+        let arguments = &*self.arguments.entries();
         let mut start_index_iterator = arg_start_indexes.iter();
-        let (main_repo_mapping, size) = self.split_mapping();
+        let (main_repo_mapping, size) = Self::split_mapping(arguments);
 
         let mut argi = 0;
         while argi < size {
-            let next_start_index = start_index_iterator.next().copied().unwrap_or(size);
+            let next_start_index = start_index_iterator.next().map_or(size, |&i| i as usize);
             let mut line = PreprocessedCommandLineBuilder::new();
 
             while argi < next_start_index {
@@ -1468,8 +1623,8 @@ impl CommandLine for StarlarkCustomCommandLine {
         effective_output_paths_mode: OutputPathsMode,
         fingerprint: &mut Fingerprint,
     ) -> Result<(), CommandLineError> {
-        let arguments = &self.arguments;
-        let (main_repo_mapping, size) = self.split_mapping();
+        let arguments = &*self.arguments.entries();
+        let (main_repo_mapping, size) = Self::split_mapping(arguments);
         let mut argi = 0;
         while argi < size {
             let arg = &arguments[argi];
@@ -2018,6 +2173,21 @@ impl CommandLineItemMapEachAdaptor {
             std::slice::from_ref(object),
             for_action_key(self.output_paths_mode),
         )
+    }
+}
+
+impl MapFn<Artifact> for CommandLineItemMapEachAdaptor {
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1222 CommandLineItemMapEachAdaptor.expandToCommandLine
+    fn expand_to_command_line(
+        &self,
+        object: &Artifact,
+        args: &mut dyn FnMut(&str),
+    ) -> Result<(), MapFnError> {
+        MapFn::<ArgValue>::expand_to_command_line(self, &object.into(), args)
+    }
+
+    fn as_parametrized_map_fn(&self) -> Option<&dyn ParametrizedMapFn> {
+        Some(self)
     }
 }
 

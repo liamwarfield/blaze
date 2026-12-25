@@ -45,7 +45,7 @@ use crate::actions::parameter_file::ParameterFileType;
 use crate::actions::single_string_arg_formatter;
 
 use super::starlark_custom_command_line::{self, ArgValue, VectorArgBuilder};
-use super::starlark_file::{StarlarkFile, unpack_file_root};
+use super::starlark_file::{StarlarkFile, artifact_from_value, unpack_file_root};
 
 fn err(msg: impl Into<String>) -> starlark::Error {
     let msg: String = msg.into();
@@ -253,12 +253,6 @@ impl<V> ArgsState<V> {
     }
 }
 
-/// Distinct element type for memoizing directory artifacts per `Depset` node without colliding
-/// with `NestedSet<Artifact>` in `DepsetGen::sets`.
-// PORT: no Java counterpart (performance, d52c52e1).
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct CachedDirectoryArtifact(Artifact);
-
 impl<'v, V: ValueLike<'v>> ArgsState<V> {
     // Java: com/google/devtools/build/lib/analysis/starlark/Args.java:614 MutableArgs.getDirectoryArtifacts
     // PORT: Java moves the directories found in `potentialDirectoryArtifacts` into
@@ -273,19 +267,13 @@ impl<'v, V: ValueLike<'v>> ArgsState<V> {
             if depset.element_type() != "File" {
                 continue;
             }
-            let dirs = depset
-                .to_nested_set_filtered_cached(&mut |object| {
-                    Ok(object
-                        .downcast_ref::<StarlarkFile>()
-                        .filter(|file| file.0.is_directory())
-                        .map(|file| CachedDirectoryArtifact(file.0.clone())))
-                })
-                .unwrap_or_else(|_| depset.order().empty_set());
-            if !dirs.is_empty() {
-                for dir in dirs.to_list().iter() {
-                    result.insert(dir.0.clone());
-                }
-            }
+            let artifacts = depset
+                .to_nested_set_cached(&mut |v| Ok(artifact_from_value(v).expect("a File")))
+                .expect("a depset of Files");
+            // The sets of a build mostly have no directory; one that has none is walked once.
+            artifacts.for_each_rare(Artifact::is_directory, &mut |directory| {
+                result.insert(directory.clone());
+            });
         }
         result.into_iter().collect()
     }
@@ -768,46 +756,56 @@ fn build_command_line<'v, V>(
                     } => {
                         let raw_val = to_value(depset);
                         let d = Depset::from_value(raw_val).expect("depset");
-                        // Primitive command-line element types convert without holding a
-                        // `FrozenHeapRef` (`ArgValue::Starlark`), so memoizing per depset node
-                        // preserves NestedSet DAG sharing (avoiding O(N^2) rebuilding and memory)
-                        // with zero risk of heap reference cycles.
-                        let nested_set = if cache_primitive_depsets
-                            && matches!(
-                                *element_type,
-                                "empty" | "string" | "File" | "Label" | "root" | "mapped_root"
-                            ) {
-                            d.to_nested_set_cached(
-                                &mut |v: Value<'v>| -> starlark::Result<ArgValue> {
-                                    Ok(to_arg_value(v))
-                                },
-                            )
-                        } else if cache_primitive_depsets
-                            && let Some(frozen_depset) = raw_val.unpack_frozen()
-                            && let Some(memo_owner) = memo_owner
-                        {
-                            // The memo pins the depset's own heap, not that of the `Args`.
-                            let memo_owner = memo_owner.map(|_| frozen_depset).narrowed();
-                            // Non-primitive frozen depsets cannot cache inside `FrozenDepset.sets`
-                            // (which would form a `FrozenHeap` cycle via `ArgValue::Starlark`),
-                            // so memoize in a per-command arena table released at command end
-                            // (`build_arena::end_command`, `ArgDepsetMemo`).
-                            let slot = blaze_util::build_arena::slot::<ArgDepsetMemo>();
-                            let mut memo = slot.0.lock();
-                            d.to_nested_set_with_memo(
-                                memo_owner.owner(),
-                                &mut memo,
-                                &mut |v: Value<'v>| -> starlark::Result<ArgValue> {
-                                    Ok(to_arg_value(v))
-                                },
-                            )
+                        if *element_type == "File" {
+                            // The depset's own set (Java `Depset.getSet`).
+                            let set = d
+                                .to_nested_set_cached(&mut |v: Value<'v>| {
+                                    Ok(artifact_from_value(v).expect("a File"))
+                                })
+                                .expect("a depset of Files");
+                            VectorArgBuilder::from_artifact_set(set)
                         } else {
-                            d.to_nested_set(&mut |v: Value<'v>| -> starlark::Result<ArgValue> {
-                                Ok(to_arg_value(v))
-                            })
+                            // Primitive command-line element types convert without holding a
+                            // `FrozenHeapRef` (`ArgValue::Starlark`), so memoizing per depset node
+                            // preserves NestedSet DAG sharing (avoiding O(N^2) rebuilding and memory)
+                            // with zero risk of heap reference cycles.
+                            let nested_set = if cache_primitive_depsets
+                                && matches!(
+                                    *element_type,
+                                    "empty" | "string" | "Label" | "root" | "mapped_root"
+                                ) {
+                                d.to_nested_set_cached(
+                                    &mut |v: Value<'v>| -> starlark::Result<ArgValue> {
+                                        Ok(to_arg_value(v))
+                                    },
+                                )
+                            } else if cache_primitive_depsets
+                                && let Some(frozen_depset) = raw_val.unpack_frozen()
+                                && let Some(memo_owner) = memo_owner
+                            {
+                                // The memo pins the depset's own heap, not that of the `Args`.
+                                let memo_owner = memo_owner.map(|_| frozen_depset).narrowed();
+                                // Non-primitive frozen depsets cannot cache inside `FrozenDepset.sets`
+                                // (which would form a `FrozenHeap` cycle via `ArgValue::Starlark`),
+                                // so memoize in a per-command arena table released at command end
+                                // (`build_arena::end_command`, `ArgDepsetMemo`).
+                                let slot = blaze_util::build_arena::slot::<ArgDepsetMemo>();
+                                let mut memo = slot.0.lock();
+                                d.to_nested_set_with_memo(
+                                    memo_owner.owner(),
+                                    &mut memo,
+                                    &mut |v: Value<'v>| -> starlark::Result<ArgValue> {
+                                        Ok(to_arg_value(v))
+                                    },
+                                )
+                            } else {
+                                d.to_nested_set(&mut |v: Value<'v>| -> starlark::Result<ArgValue> {
+                                    Ok(to_arg_value(v))
+                                })
+                            }
+                            .expect("depset elements are hashable");
+                            VectorArgBuilder::from_nested_set(nested_set, element_type)
                         }
-                        .expect("depset elements are hashable");
-                        VectorArgBuilder::from_nested_set(nested_set, element_type)
                     }
                 };
                 let vector_arg = vector_arg
@@ -1008,7 +1006,7 @@ impl<'v> MutableArgs<'v> {
                 VectorValues::List(values) => values.clone(),
                 VectorValues::Depset { depset, .. } => Depset::from_value(*depset)
                     .expect("depset")
-                    .to_list()
+                    .to_list(eval.heap())
                     .unwrap_or_default(),
             };
             match apply_map_each_in_thread(map_fn, &original_values, eval) {

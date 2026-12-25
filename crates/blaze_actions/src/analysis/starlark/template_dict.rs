@@ -379,7 +379,9 @@ fn compute_lazy_value<'v>(
     format_joined: Option<&str>,
     eval: &mut Evaluator<'v, '_, '_>,
 ) -> starlark::Result<Result<String, String>> {
-    let values = Depset::from_value(values_set).expect("depset").to_list()?;
+    let values = Depset::from_value(values_set)
+        .expect("depset")
+        .to_list(eval.heap())?;
     let mut parts: Vec<String> = Vec::with_capacity(values.len());
     for val in values {
         let ret = eval.eval_function(map_each, &[val], &[])?;

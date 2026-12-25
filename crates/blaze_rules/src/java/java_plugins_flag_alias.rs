@@ -14,7 +14,7 @@ use blaze_analysis::configured_rule_class_provider::{
 use blaze_analysis::configured_target::ConfiguredTarget;
 use blaze_analysis::info::{InfoProviderKey, freeze_native_info};
 use blaze_analysis::providers::file_provider::RunfilesProvider;
-use blaze_analysis::rule::depsets::{artifacts_to_depset, depset_value, strings_to_depset};
+use blaze_analysis::rule::depsets::{artifacts_depset_value, depset_value, strings_to_depset};
 use blaze_analysis::rule::rule_configured_target_builder::{
     RuleConfiguredTargetBuildError, RuleConfiguredTargetBuilder,
 };
@@ -324,17 +324,14 @@ impl<'v> StarlarkValue<'v> for JavaPluginDataValue {
     fn get_attr(&self, attribute: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attribute {
             // Java: com/google/devtools/build/lib/rules/java/JavaPluginInfo.java:199 JavaPluginInfo.JavaPluginData.getProcessorJarsForStarlark
-            "processor_jars" => Some(depset_value(
-                heap,
-                &artifacts_to_depset(self.0.processor_classpath()),
-            )),
+            "processor_jars" => Some(artifacts_depset_value(heap, self.0.processor_classpath())),
             // Java: com/google/devtools/build/lib/rules/java/JavaPluginInfo.java:204 JavaPluginInfo.JavaPluginData.getProcessorClassesForStarlark
             "processor_classes" => Some(depset_value(
                 heap,
                 &strings_to_depset(self.0.processor_classes()),
             )),
             // Java: com/google/devtools/build/lib/rules/java/JavaPluginInfo.java:209 JavaPluginInfo.JavaPluginData.getProcessorDataForStarlark
-            "processor_data" => Some(depset_value(heap, &artifacts_to_depset(self.0.data()))),
+            "processor_data" => Some(artifacts_depset_value(heap, self.0.data())),
             _ => None,
         }
     }
