@@ -51,6 +51,8 @@ use crate::values::layout::avalue::AValue;
 use crate::values::layout::avalue::AValueImpl;
 use crate::values::layout::avalue::BlackHole;
 use crate::values::layout::avalues::str_::starlark_str;
+use crate::values::layout::heap::allocator::alloc::allocator::ChunkAllocator; // BLAZE PATCH 0110
+use crate::values::layout::heap::allocator::alloc::allocator::FinishedChunks; // BLAZE PATCH 0110
 use crate::values::layout::heap::allocator::api::ArenaAllocator;
 use crate::values::layout::heap::allocator::api::ChunkAllocationDirection;
 use crate::values::layout::heap::call_enter_exit::CallEnter;
@@ -256,6 +258,17 @@ impl<'v, T: AValue<'v>> ArenaUninit<'v, T> {
     pub(crate) fn write_no_extra(self, x: T::StarlarkValue) -> *mut AValueRepr<AValueImpl<'v, T>> {
         self.debug_assert_extra_is_empty();
         self.write(x).0
+    }
+}
+
+impl Arena<ChunkAllocator> {
+    // BLAZE PATCH 0110
+    /// The arena, finished, in the form a frozen heap keeps (it cannot allocate).
+    pub(crate) fn into_finished(mut self) -> Arena<FinishedChunks> {
+        Arena {
+            non_drop: mem::take(&mut self.non_drop).into_finished(),
+            drop: mem::take(&mut self.drop).into_finished(),
+        }
     }
 }
 

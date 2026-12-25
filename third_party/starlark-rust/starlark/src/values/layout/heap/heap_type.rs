@@ -80,6 +80,7 @@ use crate::values::ValueTyped;
 use crate::values::layout::avalue::AValue;
 use crate::values::layout::avalue::AValueImpl;
 use crate::values::layout::heap::allocator::alloc::allocator::ChunkAllocator;
+use crate::values::layout::heap::allocator::alloc::allocator::FinishedChunks; // BLAZE PATCH 0110
 use crate::values::layout::heap::arena::Arena;
 use crate::values::layout::heap::arena::ArenaOffset;
 use crate::values::layout::heap::arena::ArenaVisitor;
@@ -361,12 +362,100 @@ macro_rules! singleton_heap_name {
 #[derive(Allocative)]
 #[allow(clippy::non_send_fields_in_send_ty)]
 struct FrozenFrozenHeap {
-    arena: Arena<ChunkAllocator>,
-    refs: Box<[FrozenHeapRef]>,
-    // TODO(nero): remove Option here, make it required.
+    arena: Arena<FinishedChunks>, // BLAZE PATCH 0110
+    refs: ThinRefs,               // BLAZE PATCH 0110
+    /// BLAZE PATCH 0110: boxed: the heaps of an analysis (millions) have neither.
     #[allocative(skip)] // We don't really expect it to be big
+    info: Option<Box<FrozenHeapInfo>>,
+}
+
+/// BLAZE PATCH 0110: what a heap frozen from a module knows of its origin.
+struct FrozenHeapInfo {
+    // TODO(nero): remove Option here, make it required.
     name: Option<FrozenHeapName>,
     peak_allocated_bytes: Option<usize>,
+}
+
+/// BLAZE PATCH 0110: a `Box<[FrozenHeapRef]>` of one word: the length is in the allocation, and
+/// there is no allocation for no references.
+struct ThinRefs(Option<ptr::NonNull<usize>>);
+
+// SAFETY: it owns the references, which are `Send` and `Sync`.
+unsafe impl Send for ThinRefs {}
+unsafe impl Sync for ThinRefs {}
+
+const _: () = assert!(
+    mem::size_of::<FrozenHeapRef>() == mem::size_of::<usize>()
+        && mem::align_of::<FrozenHeapRef>() == mem::align_of::<usize>()
+);
+
+impl ThinRefs {
+    fn layout(len: usize) -> std::alloc::Layout {
+        std::alloc::Layout::array::<usize>(len + 1).expect("references of a frozen heap")
+    }
+
+    fn new(refs: impl ExactSizeIterator<Item = FrozenHeapRef>) -> ThinRefs {
+        let len = refs.len();
+        if len == 0 {
+            return ThinRefs(None);
+        }
+        let layout = Self::layout(len);
+        // SAFETY: the layout is not empty; the length and `len` references are written into it
+        // before it is read (a panic of the iterator leaks it).
+        unsafe {
+            let Some(p) = ptr::NonNull::new(std::alloc::alloc(layout).cast::<usize>()) else {
+                std::alloc::handle_alloc_error(layout)
+            };
+            let mut written = 0;
+            for r in refs.take(len) {
+                p.add(1 + written).cast::<FrozenHeapRef>().write(r);
+                written += 1;
+            }
+            assert_eq!(written, len);
+            p.write(len);
+            ThinRefs(Some(p))
+        }
+    }
+}
+
+impl Deref for ThinRefs {
+    type Target = [FrozenHeapRef];
+
+    fn deref(&self) -> &[FrozenHeapRef] {
+        match self.0 {
+            None => &[],
+            // SAFETY: `new` wrote the length and that many references after it.
+            Some(p) => unsafe {
+                std::slice::from_raw_parts(p.add(1).cast::<FrozenHeapRef>().as_ptr(), *p.as_ref())
+            },
+        }
+    }
+}
+
+impl Drop for ThinRefs {
+    fn drop(&mut self) {
+        if let Some(p) = self.0 {
+            // SAFETY: as in `deref`; the allocation is `new`'s and has no other owner.
+            unsafe {
+                let len = *p.as_ref();
+                ptr::drop_in_place(ptr::slice_from_raw_parts_mut(
+                    p.add(1).cast::<FrozenHeapRef>().as_ptr(),
+                    len,
+                ));
+                std::alloc::dealloc(p.as_ptr().cast(), Self::layout(len));
+            }
+        }
+    }
+}
+
+impl Allocative for ThinRefs {
+    fn visit<'a, 'b: 'a>(&self, visitor: &'a mut allocative::Visitor<'b>) {
+        let mut visitor = visitor.enter_self_sized::<Self>();
+        for r in self.iter() {
+            visitor.visit_field(allocative::Key::new("ref"), r);
+        }
+        visitor.exit();
+    }
 }
 
 // Safe because we never mutate the Arena other than with &mut
@@ -430,10 +519,10 @@ impl FrozenFrozenHeap {
     ///   [value_data...]
     /// ```
     fn serialize_inner(&self, serializer: &mut dyn PagableSerializer) -> crate::Result<()> {
-        let heap_name = self
-            .name
-            .as_ref()
-            .expect("The name of the FrozenFrozenHeap should exist in starlark pagable serialize");
+        let heap_name =
+            self.info.as_ref().and_then(|i| i.name.as_ref()).expect(
+                "The name of the FrozenFrozenHeap should exist in starlark pagable serialize",
+            );
         let heap_id = HeapRefId::from_heap_name(heap_name);
         // TODO(nero): right now FrozenHeapName hasn't been implemented for Pagable. so just serialize HeapRefId;
         heap_id.pagable_serialize(serializer)?;
@@ -711,10 +800,9 @@ impl FrozenFrozenHeap {
         unsafe { ctx.pagable().seek(end) };
 
         Ok(FrozenFrozenHeap {
-            arena,
-            refs: refs.into_boxed_slice(),
-            name: None,
-            peak_allocated_bytes: None,
+            arena: arena.into_finished(),
+            refs: ThinRefs::new(refs.into_iter()),
+            info: None,
         })
     }
 }
@@ -825,10 +913,13 @@ impl Eq for FrozenHeapRef {}
 #[derive(Clone, Debug)] // BLAZE PATCH 0097
 pub struct WeakFrozenHeapRef(Option<std::sync::Weak<FrozenFrozenHeap>>); // BLAZE PATCH 0097
 
-impl WeakFrozenHeapRef { // BLAZE PATCH 0097
+impl WeakFrozenHeapRef {
+    // BLAZE PATCH 0097
     /// The heap, if it is still alive (the static heap always is).
-    pub fn upgrade(&self) -> Option<FrozenHeapRef> { // BLAZE PATCH 0097
-        match &self.0 { // BLAZE PATCH 0097
+    pub fn upgrade(&self) -> Option<FrozenHeapRef> {
+        // BLAZE PATCH 0097
+        match &self.0 {
+            // BLAZE PATCH 0097
             None => Some(FrozenHeapRef(None)), // BLAZE PATCH 0097
             Some(weak) => weak.upgrade().map(|heap| FrozenHeapRef(Some(heap))), // BLAZE PATCH 0097
         } // BLAZE PATCH 0097
@@ -836,9 +927,11 @@ impl WeakFrozenHeapRef { // BLAZE PATCH 0097
 
     /// Whether the heap is still alive, without taking a reference to it (a reference taken
     /// here and dropped could be the last one and free the heap in the caller).
-    pub fn is_alive(&self) -> bool { // BLAZE PATCH 0097
-        match &self.0 { // BLAZE PATCH 0097
-            None => true, // BLAZE PATCH 0097
+    pub fn is_alive(&self) -> bool {
+        // BLAZE PATCH 0097
+        match &self.0 {
+            // BLAZE PATCH 0097
+            None => true,                          // BLAZE PATCH 0097
             Some(weak) => weak.strong_count() > 0, // BLAZE PATCH 0097
         } // BLAZE PATCH 0097
     } // BLAZE PATCH 0097
@@ -846,7 +939,8 @@ impl WeakFrozenHeapRef { // BLAZE PATCH 0097
 
 impl FrozenHeapRef {
     /// BLAZE PATCH 0097: a weak reference to this heap.
-    pub fn downgrade(&self) -> WeakFrozenHeapRef { // BLAZE PATCH 0097
+    pub fn downgrade(&self) -> WeakFrozenHeapRef {
+        // BLAZE PATCH 0097
         WeakFrozenHeapRef(self.0.as_ref().map(Arc::downgrade)) // BLAZE PATCH 0097
     } // BLAZE PATCH 0097
 
@@ -858,7 +952,9 @@ impl FrozenHeapRef {
 
     /// Peak number of bytes allocated on the live heap that produced this frozen heap.
     pub fn peak_allocated_bytes(&self) -> Option<usize> {
-        self.0.as_ref().and_then(|a| a.peak_allocated_bytes)
+        self.0
+            .as_ref()
+            .and_then(|a| a.info.as_ref()?.peak_allocated_bytes)
     }
 
     /// Number of bytes allocated by the heap but not filled.
@@ -884,7 +980,7 @@ impl FrozenHeapRef {
     /// The name is intentionally made available here and not at a higher point like the module
     /// level so that it can be inspected even when traversing the dependency graph of frozen heaps.
     pub fn name(&self) -> Option<&FrozenHeapName> {
-        self.0.as_ref().and_then(|a| a.name.as_ref())
+        self.0.as_ref().and_then(|a| a.info.as_ref()?.name.as_ref())
     }
 
     /// Get the frozen heaps that this frozen heap depends on.
@@ -1001,17 +1097,23 @@ impl FrozenHeap {
         if arena.is_empty() && refs.is_empty() {
             FrozenHeapRef::default()
         } else {
+            let info = (name.is_some() || peak_allocated_bytes.is_some()).then(|| {
+                Box::new(FrozenHeapInfo {
+                    name,
+                    peak_allocated_bytes,
+                })
+            });
             FrozenHeapRef(Some(Arc::new(FrozenFrozenHeap {
-                arena,
-                refs: refs.into_iter().collect(),
-                name,
-                peak_allocated_bytes,
+                arena: arena.into_finished(),
+                refs: ThinRefs::new(refs.into_iter()),
+                info,
             })))
         }
     }
 
     /// BLAZE PATCH 0090: the heaps this heap references (`add_reference`).
-    pub fn referenced_heaps(&self) -> Vec<FrozenHeapRef> { // BLAZE PATCH 0090
+    pub fn referenced_heaps(&self) -> Vec<FrozenHeapRef> {
+        // BLAZE PATCH 0090
         self.refs.borrow().iter().duped().collect() // BLAZE PATCH 0090
     } // BLAZE PATCH 0090
 
@@ -1027,6 +1129,21 @@ impl FrozenHeap {
         if !refs.contains(heap) {
             refs.insert(heap.dupe());
         }
+    }
+
+    /// BLAZE PATCH 0111: drops the references to heaps that `cover` references itself and adds
+    /// `cover`, so that the same heaps stay alive through one reference.
+    pub fn cover_references(&self, cover: &FrozenHeapRef) {
+        // BLAZE PATCH 0111
+        let mut refs = self.refs.borrow_mut();
+        if refs.iter().any(|r| cover.refs_slice().contains(r)) {
+            *refs = mem::take(&mut *refs)
+                .into_iter()
+                .filter(|r| !cover.refs_slice().contains(r))
+                .collect();
+        }
+        drop(refs);
+        self.add_reference(cover);
     }
 
     pub(in crate::values::layout) fn string_interner(

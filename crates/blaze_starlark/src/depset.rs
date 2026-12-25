@@ -49,10 +49,14 @@
 
 use blaze_util::FastHashSet as HashSet;
 use std::alloc::Layout;
+use std::any::TypeId;
 use std::fmt;
 use std::marker::PhantomData;
+use std::mem::ManuallyDrop;
+use std::mem::MaybeUninit;
 use std::ptr::NonNull;
 use std::sync::LazyLock;
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicPtr;
 use std::sync::atomic::Ordering;
 
@@ -403,26 +407,250 @@ impl<V: starlark::values::ValueLifetimeless> DepsetChildren<V> {
     }
 }
 
-/// Compact cache storage for `NestedSetCache`: almost every depset has 0 or 1 cached `NestedSet`,
-/// so storing 0/1 inline avoids allocating a `Vec` on the heap.
-///
-/// PORT: no Java counterpart (performance, 43a077f9).
-#[derive(Default)]
-enum CacheEntries {
-    #[default]
+/// [`DepsetChildren`], borrowed.
+enum DepsetChildrenRef<'a, V: starlark::values::ValueLifetimeless> {
     Empty,
-    One(
-        std::any::TypeId,
-        std::sync::Arc<dyn std::any::Any + Send + Sync>,
-    ),
-    Many(
-        Box<
-            Vec<(
-                std::any::TypeId,
-                std::sync::Arc<dyn std::any::Any + Send + Sync>,
-            )>,
-        >,
-    ),
+    Leaf(&'a V),
+    Array(&'a ThinDepsetArray<V>),
+    Shared(&'a V),
+}
+
+/// The word of a [`DepsetNode`]; its `kind` tells which field was written.
+#[repr(C)]
+union DepsetSlot<V: starlark::values::ValueLifetimeless> {
+    value: ManuallyDrop<V>,
+    array: ManuallyDrop<ThinDepsetArray<V>>,
+}
+
+const EMPTY: u8 = 0;
+const LEAF: u8 = 1;
+const ARRAY: u8 = 2;
+const SHARED: u8 = 3;
+
+/// A node's order, element type, depth and [`DepsetChildren`] in two words: the tag of the
+/// children shares a word with the other three. A build holds millions of depsets.
+///
+/// PORT: no Java counterpart (memory).
+#[repr(C)]
+struct DepsetNode<V: starlark::values::ValueLifetimeless> {
+    slot: MaybeUninit<DepsetSlot<V>>,
+    /// Java `NestedSet.getApproxDepth`.
+    depth: i32,
+    elem_type: ElemType,
+    order: u8,
+    kind: u8,
+}
+
+impl<V: starlark::values::ValueLifetimeless> DepsetNode<V> {
+    fn new(
+        order: Order,
+        elem_type: Option<&'static str>,
+        depth: i32,
+        children: DepsetChildren<V>,
+    ) -> Self {
+        let value = |v| {
+            MaybeUninit::new(DepsetSlot {
+                value: ManuallyDrop::new(v),
+            })
+        };
+        let (kind, slot) = match children {
+            DepsetChildren::Empty => (EMPTY, MaybeUninit::uninit()),
+            DepsetChildren::Leaf(v) => (LEAF, value(v)),
+            DepsetChildren::Shared(v) => (SHARED, value(v)),
+            DepsetChildren::Array(a) => (
+                ARRAY,
+                MaybeUninit::new(DepsetSlot {
+                    array: ManuallyDrop::new(a),
+                }),
+            ),
+        };
+        DepsetNode {
+            slot,
+            depth,
+            elem_type: ElemType::of(elem_type),
+            order: order.ordinal() as u8,
+            kind,
+        }
+    }
+
+    fn order(&self) -> Order {
+        Order::VALUES[self.order as usize]
+    }
+
+    fn children(&self) -> DepsetChildrenRef<'_, V> {
+        // SAFETY: `kind` tells which field `new` wrote.
+        unsafe {
+            match self.kind {
+                EMPTY => DepsetChildrenRef::Empty,
+                LEAF => DepsetChildrenRef::Leaf(&self.slot.assume_init_ref().value),
+                ARRAY => DepsetChildrenRef::Array(&self.slot.assume_init_ref().array),
+                _ => DepsetChildrenRef::Shared(&self.slot.assume_init_ref().value),
+            }
+        }
+    }
+
+    fn into_children(self) -> DepsetChildren<V> {
+        let mut this = ManuallyDrop::new(self);
+        // SAFETY: `kind` tells which field `new` wrote; `this` is not used again.
+        unsafe {
+            let kind = this.kind;
+            match kind {
+                EMPTY => DepsetChildren::Empty,
+                ARRAY => DepsetChildren::Array(ManuallyDrop::take(
+                    &mut this.slot.assume_init_mut().array,
+                )),
+                _ => {
+                    let v = ManuallyDrop::take(&mut this.slot.assume_init_mut().value);
+                    if kind == LEAF {
+                        DepsetChildren::Leaf(v)
+                    } else {
+                        DepsetChildren::Shared(v)
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl<V: starlark::values::ValueLifetimeless> Drop for DepsetNode<V> {
+    fn drop(&mut self) {
+        // SAFETY: `kind` tells which field `new` wrote; the slot is not used again.
+        unsafe {
+            match self.kind {
+                EMPTY => {}
+                ARRAY => ManuallyDrop::drop(&mut self.slot.assume_init_mut().array),
+                _ => ManuallyDrop::drop(&mut self.slot.assume_init_mut().value),
+            }
+        }
+    }
+}
+
+// SAFETY: traces the value or the array the slot holds.
+unsafe impl<'v, V: Trace<'v> + starlark::values::ValueLifetimeless> Trace<'v> for DepsetNode<V> {
+    fn trace(&mut self, tracer: &starlark::values::Tracer<'v>) {
+        // SAFETY: `kind` tells which field `new` wrote.
+        unsafe {
+            match self.kind {
+                EMPTY => {}
+                ARRAY => {
+                    let array: &mut ThinDepsetArray<V> = &mut self.slot.assume_init_mut().array;
+                    array.trace(tracer);
+                }
+                _ => {
+                    let value: &mut V = &mut self.slot.assume_init_mut().value;
+                    value.trace(tracer);
+                }
+            }
+        }
+    }
+}
+
+impl<V: starlark::values::ValueLifetimeless> Allocative for DepsetNode<V> {
+    fn visit<'a, 'b: 'a>(&self, visitor: &'a mut allocative::Visitor<'b>) {
+        let mut visitor = visitor.enter_self_sized::<Self>();
+        if let DepsetChildrenRef::Array(a) = self.children() {
+            visitor.visit_field(allocative::Key::new("children"), a);
+        }
+        visitor.exit();
+    }
+}
+
+impl<V: starlark::values::ValueLifetimeless> fmt::Debug for DepsetNode<V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DepsetNode { children: ")?;
+        match self.children() {
+            DepsetChildrenRef::Empty => f.write_str("Empty")?,
+            DepsetChildrenRef::Leaf(v) => write!(f, "Leaf({v:?})")?,
+            DepsetChildrenRef::Array(a) => write!(f, "Array({a:?})")?,
+            DepsetChildrenRef::Shared(v) => write!(f, "Shared({v:?})")?,
+        }
+        f.write_str(" }")
+    }
+}
+
+/// The Starlark type name of a depset's elements (none when it is empty), as an index into the
+/// table of the names seen. The names are those of the value types of the process.
+///
+/// PORT: no Java counterpart (memory).
+#[derive(Clone, Copy)]
+struct ElemType(u16);
+
+static ELEM_TYPES: [OnceLock<&'static str>; 1024] = [const { OnceLock::new() }; 1024];
+
+impl ElemType {
+    fn of(name: Option<&'static str>) -> ElemType {
+        let Some(name) = name else {
+            return ElemType(0);
+        };
+        let i = ELEM_TYPES
+            .iter()
+            .position(|slot| *slot.get_or_init(|| name) == name)
+            .expect("fewer than 1024 Starlark value types");
+        ElemType(i as u16 + 1)
+    }
+
+    fn get(self) -> Option<&'static str> {
+        let i = self.0.checked_sub(1)?;
+        ELEM_TYPES[i as usize].get().copied()
+    }
+}
+
+/// An element type that sets were kept for ([`NestedSetCache`]).
+struct SetType {
+    elem: TypeId,
+    /// Drops the counted reference at an address.
+    drop: unsafe fn(NonNull<()>),
+}
+
+static SET_TYPES: [OnceLock<SetType>; 256] = [const { OnceLock::new() }; 256];
+
+/// The index of `E` in [`SET_TYPES`].
+fn set_type<E: Send + Sync + 'static>() -> usize {
+    /// # Safety
+    /// See [`NestedSet::from_erased`].
+    unsafe fn drop_set<E>(ptr: NonNull<()>) {
+        // SAFETY: the caller's.
+        drop(unsafe { NestedSet::<E>::from_erased(ptr) });
+    }
+    let elem = TypeId::of::<E>();
+    SET_TYPES
+        .iter()
+        .position(|slot| {
+            let this = SetType {
+                elem,
+                drop: drop_set::<E>,
+            };
+            slot.get_or_init(|| this).elem == elem
+        })
+        .expect("fewer than 256 element types")
+}
+
+/// One word of a [`NestedSetCache`]: null, or an address with a tag in its top 16 bits (zero in
+/// every x86-64 user address): `SET_TAG` plus the element type of the set at the address, or
+/// `MORE_TAG` for a [`MoreSets`].
+type SetWord = *mut ();
+
+const TAG_SHIFT: u32 = 48;
+const SET_TAG: usize = 1;
+const MORE_TAG: usize = 0xffff;
+
+fn tagged(ptr: *mut (), tag: usize) -> SetWord {
+    assert!(ptr.addr() >> TAG_SHIFT == 0, "a user-space address");
+    ptr.map_addr(|a| a | tag << TAG_SHIFT)
+}
+
+fn tag_of(word: SetWord) -> usize {
+    word.addr() >> TAG_SHIFT
+}
+
+fn untagged(word: SetWord) -> *mut () {
+    word.map_addr(|a| a & ((1 << TAG_SHIFT) - 1))
+}
+
+/// The set of one more element type, and the word it was put in front of.
+struct MoreSets {
+    set: SetWord,
+    next: SetWord,
 }
 
 /// The `NestedSet`s a depset node has been converted to, one per element type (Java: a `Depset`
@@ -433,25 +661,33 @@ enum CacheEntries {
 /// converted to an element type ([`DepsetGen::to_nested_set_cached`]), stamped with the depset's
 /// identity (route (b)). The identity does not depend on this cache. Freezing moves the cache to
 /// the frozen copy. The cache holds no Starlark value (nothing for the collector to trace).
-/// Lazily allocated: almost all depsets in Starlark rules are never converted to a Rust
-/// `NestedSet`, so an 8-byte `AtomicPtr` replaces an inline `Mutex<CacheEntries>`.
+/// One word: almost every depset has no set or one, whose counted address is in the word itself.
 ///
 /// PORT: no Java counterpart (performance, 43a077f9).
 #[derive(Default)]
-pub struct NestedSetCache(AtomicPtr<std::sync::Mutex<CacheEntries>>);
+pub struct NestedSetCache(AtomicPtr<()>);
 
-// SAFETY: `AtomicPtr` points to a heap-allocated `Mutex<CacheEntries>`, which is `Send + Sync`.
+// SAFETY: owns counted references to `NestedSet`s of `Send + Sync` elements (`put`).
 unsafe impl Send for NestedSetCache {}
 unsafe impl Sync for NestedSetCache {}
 
 impl Drop for NestedSetCache {
     fn drop(&mut self) {
-        let p = *self.0.get_mut();
-        if !p.is_null() {
-            // SAFETY: `p` was allocated by `Box::into_raw` in `get_or_init`.
-            unsafe {
-                drop(Box::from_raw(p));
+        let mut word = *self.0.get_mut();
+        while !word.is_null() {
+            let mut set = word;
+            word = std::ptr::null_mut();
+            if tag_of(set) == MORE_TAG {
+                // SAFETY: made by `Box::into_raw` in `put`, freed once.
+                let more = unsafe { Box::from_raw(untagged(set).cast::<MoreSets>()) };
+                set = more.set;
+                word = more.next;
             }
+            let of_type = SET_TYPES[tag_of(set) - SET_TAG]
+                .get()
+                .expect("a tag names a type of the table");
+            // SAFETY: the word holds a counted reference to a set of that element type.
+            unsafe { (of_type.drop)(NonNull::new_unchecked(untagged(set))) };
         }
     }
 }
@@ -463,28 +699,33 @@ impl fmt::Debug for NestedSetCache {
 }
 
 impl NestedSetCache {
-    /// PORT: no Java counterpart (performance, 43a077f9).
-    fn get_or_init(&self) -> &std::sync::Mutex<CacheEntries> {
-        let p = self.0.load(Ordering::Acquire);
-        if !p.is_null() {
-            // SAFETY: non-null pointer stays valid until `NestedSetCache::drop`.
-            return unsafe { &*p };
+    /// The set of element type `E` among those `word` leads to.
+    ///
+    /// # Safety
+    /// `word` was read from this cache, which lives (nothing is taken out of it before its end).
+    unsafe fn find<E: Send + Sync + 'static>(mut word: SetWord) -> Option<NestedSet<E>> {
+        if word.is_null() {
+            return None;
         }
-        let boxed = Box::into_raw(Box::new(std::sync::Mutex::new(CacheEntries::Empty)));
-        match self.0.compare_exchange(
-            std::ptr::null_mut(),
-            boxed,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            // SAFETY: `boxed` is now owned by the cache, valid until `NestedSetCache::drop`.
-            Ok(_) => unsafe { &*boxed },
-            Err(existing) => {
-                // SAFETY: another thread won the race; free our unused allocation.
-                unsafe {
-                    drop(Box::from_raw(boxed));
-                    &*existing
-                }
+        let tag = set_type::<E>() + SET_TAG;
+        loop {
+            let mut set = word;
+            word = std::ptr::null_mut();
+            if tag_of(set) == MORE_TAG {
+                // SAFETY: a `MoreSets` lives as long as the cache and does not change.
+                let more = unsafe { &*untagged(set).cast::<MoreSets>() };
+                set = more.set;
+                word = more.next;
+            }
+            if tag_of(set) == tag {
+                // SAFETY: the tag names the element type; the cache keeps its own reference.
+                let held = ManuallyDrop::new(unsafe {
+                    NestedSet::<E>::from_erased(NonNull::new_unchecked(untagged(set)))
+                });
+                return Some(NestedSet::clone(&held));
+            }
+            if word.is_null() {
+                return None;
             }
         }
     }
@@ -493,26 +734,8 @@ impl NestedSetCache {
     ///
     /// PORT: no Java counterpart (performance, 43a077f9).
     fn get<E: Send + Sync + 'static>(&self) -> Option<NestedSet<E>> {
-        let p = self.0.load(Ordering::Acquire);
-        if p.is_null() {
-            return None;
-        }
-        let type_id = std::any::TypeId::of::<E>();
-        // SAFETY: non-null pointer stays valid until `NestedSetCache::drop`.
-        match &*unsafe { &*p }.lock().unwrap() {
-            CacheEntries::Empty => None,
-            CacheEntries::One(t, set) if *t == type_id => Some(
-                set.downcast_ref::<NestedSet<E>>()
-                    .expect("keyed by element type")
-                    .clone(),
-            ),
-            CacheEntries::One(..) => None,
-            CacheEntries::Many(sets) => sets.iter().find(|(t, _)| *t == type_id).map(|(_, set)| {
-                set.downcast_ref::<NestedSet<E>>()
-                    .expect("keyed by element type")
-                    .clone()
-            }),
-        }
+        // SAFETY: the word is this cache's.
+        unsafe { Self::find(self.0.load(Ordering::Acquire)) }
     }
 
     /// Records `set` unless a set of its element type is there already (a concurrent
@@ -520,47 +743,42 @@ impl NestedSetCache {
     ///
     /// PORT: no Java counterpart (performance, 43a077f9).
     fn put<E: Send + Sync + 'static>(&self, set: NestedSet<E>) -> NestedSet<E> {
-        let type_id = std::any::TypeId::of::<E>();
-        let mut guard = self.get_or_init().lock().unwrap();
-        Self::put_entry(&mut guard, type_id, set)
-    }
-
-    /// PORT: no Java counterpart (performance, 43a077f9).
-    fn put_entry<E: Send + Sync + 'static>(
-        guard: &mut CacheEntries,
-        type_id: std::any::TypeId,
-        set: NestedSet<E>,
-    ) -> NestedSet<E> {
-        match &mut *guard {
-            CacheEntries::Empty => {
-                *guard = CacheEntries::One(type_id, std::sync::Arc::new(set.clone()));
-                set
+        let mut old = self.0.load(Ordering::Acquire);
+        loop {
+            // SAFETY: the word is this cache's.
+            if let Some(existing) = unsafe { Self::find(old) } {
+                return existing;
             }
-            CacheEntries::One(t, existing) if *t == type_id => existing
-                .downcast_ref::<NestedSet<E>>()
-                .expect("keyed by element type")
-                .clone(),
-            CacheEntries::One(..) => {
-                let CacheEntries::One(old_t, old_set) =
-                    std::mem::replace(guard, CacheEntries::Empty)
-                else {
-                    unreachable!()
-                };
-                *guard = CacheEntries::Many(Box::new(vec![
-                    (old_t, old_set),
-                    (type_id, std::sync::Arc::new(set.clone())),
-                ]));
-                set
-            }
-            CacheEntries::Many(sets) => {
-                if let Some((_, existing)) = sets.iter().find(|(t, _)| *t == type_id) {
-                    return existing
-                        .downcast_ref::<NestedSet<E>>()
-                        .expect("keyed by element type")
-                        .clone();
+            let held = tagged(
+                set.clone().into_erased().as_ptr(),
+                set_type::<E>() + SET_TAG,
+            );
+            let new = if old.is_null() {
+                held
+            } else {
+                let more = Box::into_raw(Box::new(MoreSets {
+                    set: held,
+                    next: old,
+                }));
+                tagged(more.cast(), MORE_TAG)
+            };
+            match self
+                .0
+                .compare_exchange(old, new, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return set,
+                Err(current) => {
+                    // SAFETY: `new` was not published; what it owns beyond `old` is freed here.
+                    unsafe {
+                        if !old.is_null() {
+                            drop(Box::from_raw(untagged(new).cast::<MoreSets>()));
+                        }
+                        drop(NestedSet::<E>::from_erased(NonNull::new_unchecked(
+                            untagged(held),
+                        )));
+                    }
+                    old = current;
                 }
-                sets.push((type_id, std::sync::Arc::new(set.clone())));
-                set
             }
         }
     }
@@ -570,16 +788,9 @@ impl NestedSetCache {
 #[derive(Debug, Trace, ProvidesStaticType, NoSerialize, Allocative)]
 #[repr(C)]
 pub struct DepsetGen<V: starlark::values::ValueLifetimeless> {
-    #[allocative(skip)]
-    #[trace(unsafe_ignore)]
-    order: Order,
-    /// Starlark type name of the elements, `None` when empty (Java `ElementType`).
-    #[allocative(skip)]
-    #[trace(unsafe_ignore)]
-    elem_type: Option<&'static str>,
-    /// Java `NestedSet.getApproxDepth`.
-    depth: i32,
-    children: DepsetChildren<V>,
+    /// The order, the Starlark type name of the elements (`None` when empty, Java
+    /// `ElementType`), the depth and the children.
+    node: DepsetNode<V>,
     /// See [`NestedSetCache`].
     #[allocative(skip)]
     #[trace(unsafe_ignore)]
@@ -593,8 +804,8 @@ pub struct DepsetGen<V: starlark::values::ValueLifetimeless> {
 
 starlark_complex_value!(pub Depset);
 
-// SAFETY: `repr(C)`; `FrozenValue` and `Value` have the same size and alignment, `DepsetChildren`
-// is `repr(C)`, and `ThinDepsetArray<V>` is `repr(transparent)` over a `NonNull` pointer to an
+// SAFETY: `repr(C)`; `FrozenValue` and `Value` have the same size and alignment, `DepsetNode`
+// and its slot are `repr(C)`, and `ThinDepsetArray<V>` is `repr(transparent)` over a `NonNull` pointer to an
 // identically laid out heap buffer.
 const _: () = {
     assert!(std::mem::size_of::<Value<'static>>() == std::mem::size_of::<FrozenValue>());
@@ -620,10 +831,7 @@ impl FrozenDepset {
             _ => new_set_identity(),
         };
         DepsetGen {
-            order,
-            elem_type,
-            depth,
-            children,
+            node: DepsetNode::new(order, elem_type, depth, children),
             sets: NestedSetCache::default(),
             identity,
         }
@@ -651,17 +859,16 @@ impl<'v> Freeze for Depset<'v> {
     type Frozen = FrozenDepset;
     fn freeze(self, freezer: &Freezer) -> FreezeResult<FrozenDepset> {
         let f = |v: Value<'v>| freezer.freeze(v);
-        let children = match self.children {
+        let (order, elem_type) = (self.node.order(), self.node.elem_type.get());
+        let depth = self.node.depth;
+        let children = match self.node.into_children() {
             DepsetChildren::Empty => DepsetChildren::Empty,
             DepsetChildren::Leaf(v) => DepsetChildren::Leaf(f(v)?),
             DepsetChildren::Shared(v) => DepsetChildren::Shared(f(v)?),
             DepsetChildren::Array(a) => DepsetChildren::Array(a.try_map(f)?),
         };
         Ok(DepsetGen {
-            order: self.order,
-            elem_type: self.elem_type,
-            depth: self.depth,
-            children,
+            node: DepsetNode::new(order, elem_type, depth, children),
             // The frozen copy is the same Java object: it keeps the sets and the identity.
             sets: self.sets,
             identity: self.identity,
@@ -692,17 +899,17 @@ fn child_refs<'v, V: ValueLike<'v>>(
 impl<'v, V: ValueLike<'v>> DepsetGen<V> {
     // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:309 Depset.getOrder
     pub fn order(&self) -> Order {
-        self.order
+        self.node.order()
     }
 
     // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:283 Depset.isEmpty
     pub fn is_empty(&self) -> bool {
-        matches!(self.children, DepsetChildren::Empty)
+        self.node.kind == EMPTY
     }
 
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:361 NestedSet.isSingleton
     pub fn is_singleton(&self) -> bool {
-        matches!(self.children, DepsetChildren::Leaf(_))
+        self.node.kind == LEAF
     }
 
     /// Java `Depset.getElementType().toString()`: "empty" or the element type name.
@@ -711,12 +918,12 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
     // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:451 Depset.ElementType.of
     // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:463 Depset.ElementType.getTypeClass
     pub fn element_type(&self) -> &'static str {
-        self.elem_type.unwrap_or("empty")
+        self.node.elem_type.get().unwrap_or("empty")
     }
 
     /// Java `NestedSet.getApproxDepth`.
     pub fn approx_depth(&self) -> i32 {
-        self.depth
+        self.node.depth
     }
 
     /// The identity of the `NestedSet` object this depset wraps: what `Depset.equals` and
@@ -731,11 +938,11 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
 
     /// The array this node's children resolve to, with the identity of its owner, if any.
     fn array(&self) -> Option<(usize, Vec<ChildRef<'v>>)> {
-        match &self.children {
-            DepsetChildren::Array(a) => {
+        match self.node.children() {
+            DepsetChildrenRef::Array(a) => {
                 Some((self as *const Self as usize, child_refs(a).collect()))
             }
-            DepsetChildren::Shared(owner) => {
+            DepsetChildrenRef::Shared(owner) => {
                 Depset::from_value(owner.to_value()).and_then(|d| d.array())
             }
             _ => None,
@@ -743,8 +950,8 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
     }
 
     fn single_leaf(&self) -> Option<Value<'v>> {
-        match &self.children {
-            DepsetChildren::Leaf(v) => Some(v.to_value()),
+        match self.node.children() {
+            DepsetChildrenRef::Leaf(v) => Some(v.to_value()),
             _ => None,
         }
     }
@@ -752,12 +959,12 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
     /// Java `Depset.toList` / `NestedSet.toList`: unique elements in traversal order.
     // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:245 Depset.toList
     pub fn to_list(&self) -> starlark::Result<Vec<Value<'v>>> {
-        match &self.children {
-            DepsetChildren::Empty => Ok(Vec::new()),
-            DepsetChildren::Leaf(v) => Ok(vec![v.to_value()]),
+        match self.node.children() {
+            DepsetChildrenRef::Empty => Ok(Vec::new()),
+            DepsetChildrenRef::Leaf(v) => Ok(vec![v.to_value()]),
             _ => {
                 let (id, array) = self.array().expect("array");
-                array_to_list(id, array, self.order)
+                array_to_list(id, array, self.order())
             }
         }
     }
@@ -770,12 +977,12 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:713 NestedSet.getLeaves
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:693 NestedSet.getNonLeaves
     pub fn debug_attributes(&self) -> (&'static str, Vec<Value<'v>>, Vec<Value<'v>>) {
-        let order = self.order.get_starlark_name();
-        match &self.children {
+        let order = self.order().get_starlark_name();
+        match self.node.children() {
             // EMPTY_CHILDREN is an empty array.
-            DepsetChildren::Empty => (order, Vec::new(), Vec::new()),
+            DepsetChildrenRef::Empty => (order, Vec::new(), Vec::new()),
             // A singleton: `ImmutableList.of(children)`, and no non-leaves.
-            DepsetChildren::Leaf(v) => (order, vec![v.to_value()], Vec::new()),
+            DepsetChildrenRef::Leaf(v) => (order, vec![v.to_value()], Vec::new()),
             _ => {
                 let (_, array) = self.array().expect("array");
                 let mut leaves = Vec::new();
@@ -814,13 +1021,13 @@ fn unvisited_array<'v>(
 ) -> Option<(&'v ThinDepsetArray<Value<'v>>, usize)> {
     let mut d = Depset::from_value(d).expect("depset child");
     loop {
-        match &d.children {
-            DepsetChildren::Array(array) => {
+        match d.node.children() {
+            DepsetChildrenRef::Array(array) => {
                 return sets
                     .insert(d as *const Depset<'v> as usize)
                     .then_some((array, 0));
             }
-            DepsetChildren::Shared(owner) => d = Depset::from_value(*owner)?,
+            DepsetChildrenRef::Shared(owner) => d = Depset::from_value(*owner)?,
             _ => return None,
         }
     }
@@ -960,20 +1167,20 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
         if let Some(s) = memo.get(&key) {
             return Ok(s.clone());
         }
-        let s = match &self.children {
-            DepsetChildren::Empty => self.order.empty_set(),
-            DepsetChildren::Leaf(v) => {
-                let mut b = NestedSetBuilder::new_builder(self.order);
+        let s = match self.node.children() {
+            DepsetChildrenRef::Empty => self.order().empty_set(),
+            DepsetChildrenRef::Leaf(v) => {
+                let mut b = NestedSetBuilder::new_builder(self.order());
                 b.add(f(v.to_value())?);
                 b.build_new_object()
             }
-            DepsetChildren::Shared(owner) => {
+            DepsetChildrenRef::Shared(owner) => {
                 let owner_set = Depset::from_value(owner.to_value())
                     .unwrap()
                     .to_nested_set_memo(f, memo)?;
-                NestedSet::over_children_of(self.order, self.depth, &owner_set)
+                NestedSet::over_children_of(self.order(), self.node.depth, &owner_set)
             }
-            DepsetChildren::Array(array) => {
+            DepsetChildrenRef::Array(array) => {
                 let array = child_refs(array);
                 let mut entries = Vec::with_capacity(array.len());
                 for c in array {
@@ -984,7 +1191,7 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
                         ),
                     });
                 }
-                NestedSet::over_array_entries(self.order, self.depth, entries)
+                NestedSet::over_array_entries(self.order(), self.node.depth, entries)
             }
         };
         // Route (b): a new object named with the depset's identity.
@@ -1012,20 +1219,20 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
         if let Some(s) = self.sets.get::<E>() {
             return Ok(s);
         }
-        let s = match &self.children {
-            DepsetChildren::Empty => self.order.empty_set(),
-            DepsetChildren::Leaf(v) => {
-                let mut b = NestedSetBuilder::new_builder(self.order);
+        let s = match self.node.children() {
+            DepsetChildrenRef::Empty => self.order().empty_set(),
+            DepsetChildrenRef::Leaf(v) => {
+                let mut b = NestedSetBuilder::new_builder(self.order());
                 b.add(f(v.to_value())?);
                 b.build_new_object()
             }
-            DepsetChildren::Shared(owner) => {
+            DepsetChildrenRef::Shared(owner) => {
                 let owner_set = Depset::from_value(owner.to_value())
                     .unwrap()
                     .to_nested_set_cached(f)?;
-                NestedSet::over_children_of(self.order, self.depth, &owner_set)
+                NestedSet::over_children_of(self.order(), self.node.depth, &owner_set)
             }
-            DepsetChildren::Array(array) => {
+            DepsetChildrenRef::Array(array) => {
                 let array = child_refs(array);
                 let mut entries = Vec::with_capacity(array.len());
                 for c in array {
@@ -1036,7 +1243,7 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
                         ),
                     });
                 }
-                NestedSet::over_array_entries(self.order, self.depth, entries)
+                NestedSet::over_array_entries(self.order(), self.node.depth, entries)
             }
         };
         // Route (b): a new object named with the depset's identity (a wrap returned its set
@@ -1059,30 +1266,30 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
         if let Some(s) = self.sets.get::<E>() {
             return Ok(s);
         }
-        let mut b = NestedSetBuilder::new_builder(self.order);
-        match &self.children {
-            DepsetChildren::Empty => {}
-            DepsetChildren::Leaf(v) => {
+        let mut b = NestedSetBuilder::new_builder(self.order());
+        match self.node.children() {
+            DepsetChildrenRef::Empty => {}
+            DepsetChildrenRef::Leaf(v) => {
                 if let Some(e) = f(v.to_value())? {
                     b.add(e);
                 }
             }
-            DepsetChildren::Shared(owner) => {
+            DepsetChildrenRef::Shared(owner) => {
                 let owner_set = Depset::from_value(owner.to_value())
                     .unwrap()
                     .to_nested_set_filtered_cached(f)?;
                 if !owner_set.is_empty() {
-                    b.add_transitive(&with_order(self.order, owner_set));
+                    b.add_transitive(&with_order(self.order(), owner_set));
                 }
             }
-            DepsetChildren::Array(array) => {
+            DepsetChildrenRef::Array(array) => {
                 let array = child_refs(array);
                 let mut parts = Vec::with_capacity(array.len());
                 for c in array {
                     match c {
                         ChildRef::Leaf(e) => {
                             if let Some(v) = f(e)? {
-                                parts.push(NestedSetBuilder::create(self.order, [v]));
+                                parts.push(NestedSetBuilder::create(self.order(), [v]));
                             }
                         }
                         ChildRef::Array(d) => {
@@ -1090,12 +1297,12 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
                                 .unwrap()
                                 .to_nested_set_filtered_cached(f)?;
                             if !sub.is_empty() {
-                                parts.push(with_order(self.order, sub));
+                                parts.push(with_order(self.order(), sub));
                             }
                         }
                     }
                 }
-                if self.order == Order::LINK_ORDER {
+                if self.order() == Order::LINK_ORDER {
                     parts.reverse();
                 }
                 for p in &parts {
@@ -1136,8 +1343,8 @@ impl<'v, V: ValueLike<'v>> fmt::Display for DepsetGen<V> {
             }
         }
         write!(f, "]")?;
-        if self.order != Order::STABLE_ORDER {
-            write!(f, ", order = \"{}\"", self.order.get_starlark_name())?;
+        if self.order() != Order::STABLE_ORDER {
+            write!(f, ", order = \"{}\"", self.order().get_starlark_name())?;
         }
         write!(f, ")")
     }
@@ -1206,10 +1413,7 @@ static EMPTY_DEPSETS: LazyLock<Vec<OwnedFrozenValue>> = LazyLock::new(|| {
         .iter()
         .map(|o| {
             heap.alloc(DepsetGen::<FrozenValue> {
-                order: *o,
-                elem_type: None,
-                depth: 0,
-                children: DepsetChildren::Empty,
+                node: DepsetNode::new(*o, None, 0, DepsetChildren::Empty),
                 sets: NestedSetCache::default(),
                 identity: empty_set_identity(*o),
             })
@@ -1366,10 +1570,12 @@ impl<'v> Depset<'v> {
                 let mut hoisted: Option<SmallSet<Value<'v>>> = None;
                 for &(val, d) in &trans {
                     approx_depth = approx_depth.max(1 + d.approx_depth());
-                    match &d.children {
-                        DepsetChildren::Array(_) => children.push(DepsetChild::Array(val)),
-                        DepsetChildren::Shared(owner) => children.push(DepsetChild::Array(*owner)),
-                        DepsetChildren::Leaf(c) => {
+                    match d.node.children() {
+                        DepsetChildrenRef::Array(_) => children.push(DepsetChild::Array(val)),
+                        DepsetChildrenRef::Shared(owner) => {
+                            children.push(DepsetChild::Array(*owner))
+                        }
+                        DepsetChildrenRef::Leaf(c) => {
                             let hashed_c = c.get_hashed()?;
                             let contained = match &already {
                                 Already::Nothing => false,
@@ -1383,7 +1589,9 @@ impl<'v> Depset<'v> {
                                 }
                             }
                         }
-                        DepsetChildren::Empty => unreachable!("empty transitive sets are skipped"),
+                        DepsetChildrenRef::Empty => {
+                            unreachable!("empty transitive sets are skipped")
+                        }
                     }
                 }
                 already = match hoisted {
@@ -1412,10 +1620,7 @@ impl<'v> Depset<'v> {
             _ => new_set_identity(),
         };
         Ok(eval.heap().alloc(DepsetGen {
-            order,
-            elem_type,
-            depth: approx_depth,
-            children,
+            node: DepsetNode::new(order, elem_type, approx_depth, children),
             sets: NestedSetCache::default(),
             identity,
         }))

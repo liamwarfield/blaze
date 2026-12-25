@@ -16,14 +16,14 @@ use blaze_packages::starlark_defs::aspect::AspectData;
 use blaze_packages::starlark_defs::builtin_providers::STRUCT;
 use blaze_starlark::eval::EvalOptions;
 use blaze_starlark::{EvalError, ThreadContext};
-use starlark::environment::{FrozenModule, Module};
+use starlark::environment::Module;
 use starlark::values::{FrozenValue, OwnedFrozenValue, ValueLike};
 
 use super::starlark_action_factory::finish_pending_actions;
 use super::starlark_rule_configured_target_util::analysis_thread_context;
 use super::starlark_rule_context::StarlarkRuleContext;
 use super::thread_payload::{
-    AnalysisKeepAlive, AnalysisThreadPayload, FrozenAnalysisKeepAlive, RuleContextHandle,
+    AnalysisKeepAlive, AnalysisThreadPayload, KeptValues, RuleContextHandle,
 };
 use super::util::is_iterable;
 use crate::configured_aspect::{ConfiguredAspect, ConfiguredAspectBuilder};
@@ -52,8 +52,8 @@ pub struct StarlarkAspectFactory {
 
 /// What the evaluation of the implementation leaves behind once the module is frozen.
 struct Evaluated {
-    /// The frozen module (its extra value is the frozen keep-alive list).
-    frozen: Option<FrozenModule>,
+    /// The frozen keep-alive list.
+    frozen: Option<KeptValues>,
     /// Index of the implementation's result in the keep-alive list; `None` where Java returned
     /// `errorConfiguredAspect(ruleContext)` from the `try` (the error is on the rule context).
     aspect_starlark_object: Option<usize>,
@@ -199,15 +199,16 @@ impl StarlarkAspectFactory {
                 }
             }
             // Java: freeze mutability to allow optimizing StarlarkInfo instances
-            let frozen = match module.freeze() {
-                Ok(frozen) => Some(frozen),
-                Err(e) => {
-                    // PORT: Java's values are frozen by closing the Mutability, which cannot
-                    // fail; starlark-rust refuses values that cannot be frozen.
-                    handle.borrow().rule_error(&format!("\n{e:?}"));
-                    None
-                }
-            };
+            let frozen =
+                match KeptValues::freeze(module, aspect_starlark_object, module_heaps.first()) {
+                    Ok(frozen) => Some(frozen),
+                    Err(e) => {
+                        // PORT: Java's values are frozen by closing the Mutability, which cannot
+                        // fail; starlark-rust refuses values that cannot be frozen.
+                        handle.borrow().rule_error(&format!("\n{e:?}"));
+                        None
+                    }
+                };
             Evaluated {
                 aspect_starlark_object: if frozen.is_some() {
                     aspect_starlark_object
@@ -337,10 +338,7 @@ impl ConfiguredAspectFactory for StarlarkAspectFactory {
         // Java registered each action as it was created; build them now that their Starlark
         // values are frozen, in the same order.
         if let Some(frozen) = &evaluated.frozen {
-            let keep_alive = frozen
-                .owned_extra_value()
-                .expect("the keep-alive list is the module's extra value");
-            finish_pending_actions(payload.pending_actions, &keep_alive, rule_context);
+            finish_pending_actions(payload.pending_actions, frozen, rule_context);
         }
 
         // Java: the InterruptedException out of `Starlark.positionalOnlyCall` leaves `create`
@@ -350,10 +348,7 @@ impl ConfiguredAspectFactory for StarlarkAspectFactory {
             return Err(CreateConfiguredTargetError::Interrupted);
         }
         let aspect_starlark_object = match (&evaluated.frozen, evaluated.aspect_starlark_object) {
-            (Some(frozen), Some(index)) => {
-                let keep_alive = frozen.owned_extra_value().expect("keep-alive list");
-                Some(FrozenAnalysisKeepAlive::get_owned(&keep_alive, index))
-            }
+            (Some(frozen), Some(index)) => Some(frozen.get(index)),
             _ => None,
         };
         let required_config_fragments = evaluated.required_config_fragments;

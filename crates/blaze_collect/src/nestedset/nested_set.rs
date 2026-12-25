@@ -304,25 +304,35 @@ impl<E: Hash> Hash for Children<E> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChildrenKind {
     /// Nothing: [`Children::Empty`].
-    Empty,
-    Leaf,
-    Array,
+    Empty = 0,
+    Leaf = 1,
+    Array = 2,
 }
 
+const KIND_SHIFT: u32 = 2;
+
+/// Set iff the set has transitive members (a non-leaf array child), i.e. caching `toList` is
+/// worthwhile and `memoized_flatten_and_get_size` must flatten.
+const HAS_TRANSITIVE: u32 = 1 << 4;
+
+const DEPTH_SHIFT: u32 = 5;
+
 struct NestedSetInner<E> {
+    /// The number of [`NodeRef`]s to this node.
+    refcount: AtomicU32,
+
     /// The set's order and approximate depth, packed to save space.
     ///
     /// The low 2 bits contain the Order.ordinal value.
     ///
-    /// The high 30 bits, of which only about 12 are really necessary, contain the depth of the
+    /// The high 27 bits, of which only about 12 are really necessary, contain the depth of the
     /// set; see getApproxDepth. Because the union constructor discards the depths of all but the
     /// deepest nonleaf child, the sets returned by getNonLeaves have inaccurate depths that may
     /// overapproximate the true depth.
-    depth_and_order: i32,
-
-    /// True iff this set has transitive members (a non-leaf array child), i.e. caching `toList`
-    /// is worthwhile and `memoized_flatten_and_get_size` must flatten.
-    has_transitive: bool,
+    ///
+    /// PORT: Java's depth has 30 bits; the three between are the [`ChildrenKind`] and
+    /// [`HAS_TRANSITIVE`].
+    depth_and_order: u32,
 
     /// Contains the "direct" elements and "transitive" nested sets.
     ///
@@ -336,7 +346,6 @@ struct NestedSetInner<E> {
     ///
     /// PORT: a [`Children`] taken apart, so that its tag shares a word with the fields above.
     children: MaybeUninit<Slot<E>>,
-    kind: ChildrenKind,
 
     /// Lazily allocated cache for `toList` when `has_transitive` is true; null until first
     /// flattened, saving 8 bytes inline and avoiding a mutex slot on unflattened sets.
@@ -352,10 +361,10 @@ struct NestedSetInner<E> {
 
 impl<E> Drop for NestedSetInner<E> {
     fn drop(&mut self) {
-        if self.kind != ChildrenKind::Empty {
+        if self.kind() != ChildrenKind::Empty {
             // SAFETY: `kind` tells which field `new` wrote; the slot is not used again.
             unsafe {
-                let is_array = self.kind == ChildrenKind::Array;
+                let is_array = self.kind() == ChildrenKind::Array;
                 drop(self.children.assume_init_mut().take(is_array));
             }
         }
@@ -370,7 +379,7 @@ impl<E> Drop for NestedSetInner<E> {
 }
 
 impl<E> NestedSetInner<E> {
-    fn new(depth_and_order: i32, has_transitive: bool, children: Children<E>) -> Self {
+    fn new(order: Order, depth: i32, has_transitive: bool, children: Children<E>) -> Self {
         let (kind, children) = match children {
             Children::Empty => (ChildrenKind::Empty, MaybeUninit::uninit()),
             Children::Leaf(e) => (
@@ -386,20 +395,35 @@ impl<E> NestedSetInner<E> {
                 }),
             ),
         };
+        let depth = (depth as u32).min(u32::MAX >> DEPTH_SHIFT);
         NestedSetInner {
-            depth_and_order,
-            has_transitive,
+            refcount: AtomicU32::new(1),
+            depth_and_order: depth << DEPTH_SHIFT
+                | if has_transitive { HAS_TRANSITIVE } else { 0 }
+                | (kind as u32) << KIND_SHIFT
+                | order.ordinal() as u32,
             children,
-            kind,
             cached: AtomicPtr::new(ptr::null_mut()),
             identity: AtomicU64::new(0),
         }
     }
 
+    fn kind(&self) -> ChildrenKind {
+        match self.depth_and_order >> KIND_SHIFT & 3 {
+            0 => ChildrenKind::Empty,
+            1 => ChildrenKind::Leaf,
+            _ => ChildrenKind::Array,
+        }
+    }
+
+    fn has_transitive(&self) -> bool {
+        self.depth_and_order & HAS_TRANSITIVE != 0
+    }
+
     fn children(&self) -> ChildrenRef<'_, E> {
         // SAFETY: `kind` tells which field `new` wrote.
         unsafe {
-            match self.kind {
+            match self.kind() {
                 ChildrenKind::Empty => ChildrenRef::Empty,
                 ChildrenKind::Leaf => ChildrenRef::Leaf(&self.children.assume_init_ref().leaf),
                 ChildrenKind::Array => ChildrenRef::Array(&self.children.assume_init_ref().array),
@@ -429,6 +453,65 @@ impl<E> NestedSetInner<E> {
                 }
             }
         }
+    }
+}
+
+/// A counted reference to a node: an `Arc` without the weak count, whose count shares a word with
+/// the node's depth. A build holds millions of nodes.
+///
+/// PORT: no Java counterpart (memory).
+struct NodeRef<E> {
+    ptr: NonNull<NestedSetInner<E>>,
+    _marker: PhantomData<NestedSetInner<E>>,
+}
+
+// SAFETY: as for `Arc<NestedSetInner<E>>`; the node is not changed but through atomics and the
+// mutex of its cached list.
+unsafe impl<E: Send + Sync> Send for NodeRef<E> {}
+unsafe impl<E: Send + Sync> Sync for NodeRef<E> {}
+
+impl<E> NodeRef<E> {
+    fn new(inner: NestedSetInner<E>) -> Self {
+        NodeRef {
+            ptr: NonNull::from(Box::leak(Box::new(inner))),
+            _marker: PhantomData,
+        }
+    }
+
+    fn ptr_eq(&self, other: &Self) -> bool {
+        self.ptr == other.ptr
+    }
+}
+
+impl<E> std::ops::Deref for NodeRef<E> {
+    type Target = NestedSetInner<E>;
+
+    fn deref(&self) -> &NestedSetInner<E> {
+        // SAFETY: the node lives while a reference to it does.
+        unsafe { self.ptr.as_ref() }
+    }
+}
+
+impl<E> Clone for NodeRef<E> {
+    fn clone(&self) -> Self {
+        if self.refcount.fetch_add(1, Ordering::Relaxed) > i32::MAX as u32 {
+            std::process::abort();
+        }
+        NodeRef {
+            ptr: self.ptr,
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<E> Drop for NodeRef<E> {
+    fn drop(&mut self) {
+        if self.refcount.fetch_sub(1, Ordering::Release) != 1 {
+            return;
+        }
+        fence(Ordering::Acquire);
+        // SAFETY: made by `Box::leak` in `new`; this was the last reference.
+        drop(unsafe { Box::from_raw(self.ptr.as_ptr()) });
     }
 }
 
@@ -479,13 +562,13 @@ pub fn empty_set_identity(order: Order) -> u64 {
 
 // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:82 NestedSet
 pub struct NestedSet<E> {
-    inner: Arc<NestedSetInner<E>>,
+    inner: NodeRef<E>,
 }
 
 impl<E> Clone for NestedSet<E> {
     fn clone(&self) -> Self {
         NestedSet {
-            inner: Arc::clone(&self.inner),
+            inner: self.inner.clone(),
         }
     }
 }
@@ -501,7 +584,7 @@ impl<E: std::panic::RefUnwindSafe> std::panic::UnwindSafe for NestedSet<E> {}
 // Java: java/lang/Object.java Object.equals
 impl<E> PartialEq for NestedSet<E> {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.inner, &other.inner) || self.identity() == other.identity()
+        self.inner.ptr_eq(&other.inner) || self.identity() == other.identity()
     }
 }
 
@@ -548,7 +631,6 @@ impl<E> NestedSet<E> {
 
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:168 NestedSet.<init>
     pub(crate) fn with_children(order: Order, depth: i32, children: Children<E>) -> Self {
-        let depth_and_order = (depth << 2) | order.ordinal();
         // expandWithCaching() assumes that !has_transitive means there are no transitive members.
         // We could use depth, but that's an approximation in some cases, so avoid relying on it.
         let has_transitive = match &children {
@@ -556,11 +638,7 @@ impl<E> NestedSet<E> {
             _ => false,
         };
         NestedSet {
-            inner: Arc::new(NestedSetInner::new(
-                depth_and_order,
-                has_transitive,
-                children,
-            )),
+            inner: NodeRef::new(NestedSetInner::new(order, depth, has_transitive, children)),
         }
     }
 
@@ -575,7 +653,7 @@ impl<E> NestedSet<E> {
     pub fn node_id(&self) -> usize {
         match self.inner.children() {
             ChildrenRef::Array(array) => array.identity(),
-            _ => Arc::as_ptr(&self.inner) as *const () as usize,
+            _ => self.inner.ptr.as_ptr() as usize,
         }
     }
 
@@ -609,6 +687,27 @@ impl<E> NestedSet<E> {
         {
             Ok(_) => token,
             Err(existing) => existing,
+        }
+    }
+
+    /// This reference as an address, for a table that holds sets of any element type; it is still
+    /// counted. The address is a multiple of eight.
+    ///
+    /// PORT: no Java counterpart (memory).
+    pub fn into_erased(self) -> NonNull<()> {
+        ManuallyDrop::new(self).inner.ptr.cast()
+    }
+
+    /// The reference [`NestedSet::into_erased`] took apart.
+    ///
+    /// # Safety
+    /// `ptr` came from `into_erased` of a `NestedSet<E>` of the same `E`, and is used here once.
+    pub unsafe fn from_erased(ptr: NonNull<()>) -> NestedSet<E> {
+        NestedSet {
+            inner: NodeRef {
+                ptr: ptr.cast(),
+                _marker: PhantomData,
+            },
         }
     }
 
@@ -744,7 +843,7 @@ impl<E> NestedSet<E> {
     /// Returns the ordering of this nested set.
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:295 NestedSet.getOrder
     pub fn get_order(&self) -> Order {
-        Order::get_order(self.inner.depth_and_order & 3)
+        Order::get_order((self.inner.depth_and_order & 3) as i32)
     }
 
     /// Returns the internal item or array. For use only by NestedSetVisitor and the fingerprint
@@ -759,7 +858,7 @@ impl<E> NestedSet<E> {
     /// Returns true if the set is empty. Runs in O(1) time (i.e. does not flatten the set).
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:363 NestedSet.isEmpty
     pub fn is_empty(&self) -> bool {
-        self.inner.kind == ChildrenKind::Empty
+        self.inner.kind() == ChildrenKind::Empty
     }
 
     /// Returns true if the set has exactly one element.
@@ -781,7 +880,7 @@ impl<E> NestedSet<E> {
     /// derived from the result of calling `get_non_leaves` or `split_if_exceeds_maximum_size`.
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:388 NestedSet.getApproxDepth
     pub fn get_approx_depth(&self) -> i32 {
-        ((self.inner.depth_and_order as u32) >> 2) as i32
+        (self.inner.depth_and_order >> DEPTH_SHIFT) as i32
     }
 
     /// Returns true if this set depends on data from storage.
@@ -914,10 +1013,10 @@ impl<E: Clone + Eq + Hash> NestedSet<E> {
         } else {
             Children::Array(ThinChildren::from_vec(children))
         };
-        let depth_and_order = (approx_depth << 2) | order.ordinal();
         NestedSet {
-            inner: Arc::new(NestedSetInner::new(
-                depth_and_order,
+            inner: NodeRef::new(NestedSetInner::new(
+                order,
+                approx_depth,
                 !shallow,
                 final_children,
             )),
@@ -965,7 +1064,7 @@ impl<E: Clone + Eq + Hash> NestedSet<E> {
     /// Returns the size of the nested set.
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:513 NestedSet.memoizedFlattenAndGetSize
     pub fn memoized_flatten_and_get_size(&self) -> i32 {
-        if !self.inner.has_transitive {
+        if !self.inner.has_transitive() {
             return match self.inner.children() {
                 ChildrenRef::Array(array) => array.len() as i32,
                 // Java: EMPTY_CHILDREN is an Object[] of length 0.
@@ -1031,7 +1130,7 @@ impl<E: Clone + Eq + Hash> NestedSet<E> {
 
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:582 NestedSet.expandWithCaching
     fn expand_with_caching(&self, children: &ThinChildren<E>) -> Arc<Vec<E>> {
-        if !self.inner.has_transitive {
+        if !self.inner.has_transitive() {
             // Java: ImmutableList.copyOf(new ArraySharingCollection<>(children)). Without
             // transitive members every child is an element.
             let mut list: Vec<E> = children
@@ -1392,7 +1491,7 @@ mod layout_tests {
         }
     }
 
-    /// A set of pointers takes 48 bytes with its counts, a set or array entry 8.
+    /// A set of pointers takes 32 bytes with its count, a set or array entry 8.
     #[test]
     fn sets_of_pointers_are_compact() {
         assert!(size_of::<NestedSetInner<Arc<usize>>>() <= 32);

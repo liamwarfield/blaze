@@ -61,9 +61,7 @@ use crate::rule::action_conflict_exception::ActionConflictException;
 use crate::starlark::starlark_action_factory::{
     build_command_line, files_to_run_provider_from_value,
 };
-use crate::starlark::thread_payload::{
-    AnalysisKeepAlive, CommandLinePart, FrozenAnalysisKeepAlive,
-};
+use crate::starlark::thread_payload::{AnalysisKeepAlive, CommandLinePart, KeptValues};
 use crate::starlark::util::{
     depset_cast_artifacts, errorf, is_sequence, param_type_error, sequence_cast_artifacts,
     sequence_elements,
@@ -616,9 +614,7 @@ impl ActionTemplate for StarlarkMapActionTemplate {
             }
             Err(ImplementationFailure::Cancelled) => return Err(ActionTemplateError::Interrupted),
         };
-        let keep_alive = frozen
-            .owned_extra_value()
-            .expect("the keep-alive list is the module's extra value");
+        let keep_alive = KeptValues::of_module(&frozen);
         let mut actions: Vec<ActionRef> = Vec::with_capacity(runs.len());
         for run in runs {
             let PendingRun {
@@ -635,7 +631,7 @@ impl ActionTemplate for StarlarkMapActionTemplate {
                         let built = match args_part {
                             crate::starlark::thread_payload::PendingArgs::Built(built) => built,
                             crate::starlark::thread_payload::PendingArgs::Deferred(index) => {
-                                let args = FrozenAnalysisKeepAlive::get_owned(&keep_alive, index);
+                                let args = keep_alive.get(index);
                                 build_args(&args, &mut || self.repo_mapping.clone())
                                     .expect("frozen Args")
                             }

@@ -73,7 +73,7 @@ use super::starlark_action::StarlarkAction;
 use super::starlark_configuration::allow_unresolved_symlinks;
 use super::starlark_toolchain_context::is_valid_group_name;
 use super::thread_payload::{
-    AnalysisThreadPayload, CommandLinePart, FrozenAnalysisKeepAlive, PendingAction, PendingArgs,
+    AnalysisThreadPayload, CommandLinePart, KeptValues, PendingAction, PendingArgs,
     RuleContextHandle, keep_alive_get, keep_alive_push,
 };
 use super::util::{
@@ -2958,7 +2958,7 @@ fn unfrozen_args<'v>(
 /// `keep_alive` is the frozen keep-alive list (the frozen module's extra value).
 pub(crate) fn finish_pending_actions(
     pending: Vec<PendingAction>,
-    keep_alive: &OwnedFrozenValue,
+    keep_alive: &KeptValues,
     rule_context: &mut RuleContext,
 ) {
     for action in pending {
@@ -2972,7 +2972,7 @@ pub(crate) fn finish_pending_actions(
                     .map(|part| match part {
                         PendingArgs::Built(b) => b,
                         PendingArgs::Deferred(index) => {
-                            let args = FrozenAnalysisKeepAlive::get_owned(keep_alive, index);
+                            let args = keep_alive.get(index);
                             build_args_consuming(&args, &mut || {
                                 rule_context
                                     .get_analysis_environment()
@@ -3004,7 +3004,7 @@ pub(crate) fn finish_pending_actions(
                 if let Some((index, mnemonic, semantics)) = resource_set_callback {
                     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkActionFactory.java:916 StarlarkActionFactory.StarlarkActionResourceSetBuilder.create
                     builder.set_resources_builder(Arc::new(StarlarkActionResourceSetBuilder {
-                        fn_: FrozenAnalysisKeepAlive::get_owned(keep_alive, index),
+                        fn_: keep_alive.get(index),
                         mnemonic,
                         semantics,
                     }));
@@ -3018,8 +3018,7 @@ pub(crate) fn finish_pending_actions(
                             let built = match part {
                                 PendingArgs::Built(b) => b,
                                 PendingArgs::Deferred(index) => {
-                                    let args =
-                                        FrozenAnalysisKeepAlive::get_owned(keep_alive, index);
+                                    let args = keep_alive.get(index);
                                     build_args_consuming(&args, &mut || {
                                         rule_context
                                             .get_analysis_environment()
@@ -3056,7 +3055,7 @@ pub(crate) fn finish_pending_actions(
                 let built = match args {
                     PendingArgs::Built(b) => b,
                     PendingArgs::Deferred(index) => {
-                        let args = FrozenAnalysisKeepAlive::get_owned(keep_alive, index);
+                        let args = keep_alive.get(index);
                         build_args_consuming(&args, &mut || {
                             rule_context
                                 .get_analysis_environment()
@@ -3090,7 +3089,7 @@ pub(crate) fn finish_pending_actions(
                 computed_substitutions,
                 executable,
             } => {
-                let dict = FrozenAnalysisKeepAlive::get_owned(keep_alive, computed_substitutions);
+                let dict = keep_alive.get(computed_substitutions);
                 let computed = get_all(&dict).expect("frozen TemplateDict");
                 for substitution in computed {
                     if substitutions
@@ -3116,10 +3115,7 @@ pub(crate) fn finish_pending_actions(
             PendingAction::BuildInfoFileWrite {
                 build,
                 translation_callback,
-            } => build(FrozenAnalysisKeepAlive::get_owned(
-                keep_alive,
-                translation_callback,
-            )),
+            } => build(keep_alive.get(translation_callback)),
             PendingAction::MapDirectory {
                 mut parts,
                 exec_group,
@@ -3131,7 +3127,7 @@ pub(crate) fn finish_pending_actions(
                     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkActionFactory.java:916 StarlarkActionFactory.StarlarkActionResourceSetBuilder.create
                     parts.spawn_action_builder.set_resources_builder(Arc::new(
                         StarlarkActionResourceSetBuilder {
-                            fn_: FrozenAnalysisKeepAlive::get_owned(keep_alive, index),
+                            fn_: keep_alive.get(index),
                             mnemonic,
                             semantics,
                         },
@@ -3151,7 +3147,7 @@ pub(crate) fn finish_pending_actions(
                     output_directories,
                     tools,
                     additional_params,
-                ] = dicts.map(|i| FrozenAnalysisKeepAlive::get_owned(keep_alive, i));
+                ] = dicts.map(|i| keep_alive.get(i));
                 Arc::new(
                     crate::actions::starlark_map_action_template::StarlarkMapActionTemplate::new(
                         owner,
@@ -3160,7 +3156,7 @@ pub(crate) fn finish_pending_actions(
                         output_directories,
                         tools,
                         additional_params,
-                        FrozenAnalysisKeepAlive::get_owned(keep_alive, implementation),
+                        keep_alive.get(implementation),
                         repo_mapping,
                     ),
                 )

@@ -13,6 +13,7 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::hash::Hash;
 use std::hash::Hasher;
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, LazyLock};
 
@@ -380,41 +381,178 @@ fn intern_field_schema(keys: Vec<Arc<str>>) -> Arc<FieldSchema> {
     schema
 }
 
+/// The field table of a struct: the shared names and one value for each, the number of values
+/// being that of the names (so the values need no length of their own).
+///
+/// PORT: no Java counterpart (memory).
+#[repr(C)]
+struct Fields<V> {
+    /// Sorted unique field names, interned and shared across instances with the same schema.
+    keys: Arc<FieldSchema>,
+    /// A `Box<[V]>` of `keys.len()` values.
+    values: NonNull<V>,
+}
+
+// SAFETY: owns its values, as `Box<[V]>` does.
+unsafe impl<V: Send> Send for Fields<V> {}
+unsafe impl<V: Sync> Sync for Fields<V> {}
+
+impl<V> Fields<V> {
+    fn new(keys: Arc<FieldSchema>, values: Vec<V>) -> Self {
+        assert_eq!(keys.len(), values.len(), "one value for each field");
+        Fields {
+            keys,
+            values: NonNull::from(Box::leak(values.into_boxed_slice())).cast(),
+        }
+    }
+
+    fn values(&self) -> &[V] {
+        // SAFETY: `new` leaked a box of that many values.
+        unsafe { std::slice::from_raw_parts(self.values.as_ptr(), self.keys.len()) }
+    }
+
+    fn values_mut(&mut self) -> &mut [V] {
+        // SAFETY: as `values`; `self` is borrowed mutably.
+        unsafe { std::slice::from_raw_parts_mut(self.values.as_ptr(), self.keys.len()) }
+    }
+}
+
+impl<V> Drop for Fields<V> {
+    fn drop(&mut self) {
+        // SAFETY: `new` leaked this box, freed once.
+        drop(unsafe { Box::from_raw(self.values_mut()) });
+    }
+}
+
+impl<V: fmt::Debug> fmt::Debug for Fields<V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map()
+            .entries(self.keys.iter().zip(self.values()))
+            .finish()
+    }
+}
+
+/// Where a struct was created and, for the rare one that has it, its own unknown-field message.
+///
+/// PORT: no Java counterpart (memory): one word, as almost no struct has a message.
+#[derive(Debug, Clone)]
+enum Origin {
+    At(Arc<crate::Location>),
+    WithMessage(Box<(Arc<crate::Location>, String)>),
+}
+
+/// [`Origin`] in one word: the pointer of either variant, its low bit set for `WithMessage`.
+struct PackedOrigin(NonNull<()>);
+
+// SAFETY: owns an `Origin`.
+unsafe impl Send for PackedOrigin {}
+unsafe impl Sync for PackedOrigin {}
+
+const _: () = {
+    assert!(align_of::<crate::Location>() >= 2);
+    assert!(align_of::<(Arc<crate::Location>, String)>() >= 2);
+};
+
+impl PackedOrigin {
+    fn new(origin: Origin) -> Self {
+        let ptr = match origin {
+            Origin::At(location) => Arc::into_raw(location).cast::<()>().cast_mut(),
+            Origin::WithMessage(both) => Box::into_raw(both).cast::<()>().map_addr(|a| a | 1),
+        };
+        PackedOrigin(NonNull::new(ptr).expect("a pointer to a value"))
+    }
+
+    fn into_origin(self) -> Origin {
+        let ptr = std::mem::ManuallyDrop::new(self).0.as_ptr();
+        // SAFETY: `new` took the pointer from the variant the low bit names; used once.
+        unsafe {
+            if ptr.addr() & 1 == 0 {
+                Origin::At(Arc::from_raw(ptr.cast::<crate::Location>()))
+            } else {
+                Origin::WithMessage(Box::from_raw(ptr.map_addr(|a| a & !1).cast()))
+            }
+        }
+    }
+
+    /// The location, and the message if there is one.
+    fn get(&self) -> (&crate::Location, Option<&String>) {
+        let ptr = self.0.as_ptr();
+        // SAFETY: `new` took the pointer from the variant the low bit names, which `self` owns.
+        unsafe {
+            if ptr.addr() & 1 == 0 {
+                (&*ptr.cast::<crate::Location>(), None)
+            } else {
+                let both = &*ptr
+                    .map_addr(|a| a & !1)
+                    .cast::<(Arc<crate::Location>, String)>();
+                (&both.0, Some(&both.1))
+            }
+        }
+    }
+
+    fn with_location(self, location: Arc<crate::Location>) -> Self {
+        PackedOrigin::new(match self.into_origin() {
+            Origin::At(_) => Origin::At(location),
+            Origin::WithMessage(both) => Origin::WithMessage(Box::new((location, both.1))),
+        })
+    }
+
+    fn with_message(self, message: String) -> Self {
+        let location = match self.into_origin() {
+            Origin::At(location) => location,
+            Origin::WithMessage(both) => both.0,
+        };
+        PackedOrigin::new(Origin::WithMessage(Box::new((location, message))))
+    }
+}
+
+impl Drop for PackedOrigin {
+    fn drop(&mut self) {
+        drop(PackedOrigin(self.0).into_origin());
+    }
+}
+
+impl fmt::Debug for PackedOrigin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.get().fmt(f)
+    }
+}
+
+/// [`StarlarkInfoGen::hash`] of an instance that is not frozen: its fields can change, so its
+/// hash is not kept.
+const NOT_FROZEN: u64 = 0;
+/// [`StarlarkInfoGen::hash`] of a frozen instance whose hash was not asked for yet.
+const NOT_HASHED: u64 = 1;
+
 /// A struct-like value: a provider and a field table sorted by name (Java `StarlarkInfoNoSchema`).
 #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
 #[repr(C)]
 pub struct StarlarkInfoGen<V: starlark::values::ValueLifetimeless> {
     provider: V,
-    /// Sorted unique field names, interned and shared across instances with the same schema.
     #[allocative(skip)]
-    keys: Arc<FieldSchema>,
-    /// Field values parallel to `keys` (8 bytes per field).
-    #[allocative(skip)]
-    values: Box<[V]>,
-    /// Java `StarlarkInfoWithMessage.unknownFieldError`: a format with one `%s` (the field
-    /// name); `None` for a plain struct (the provider's message).
-    unknown_field_error: Option<Box<String>>,
+    fields: Fields<V>,
     /// Java `StarlarkInfo.location`: the `(` of the provider call that created the instance
     /// (`thread.getCallerLocation()`), or `Location.BUILTIN` for an instance created natively
     /// (Java passes `Location.BUILTIN` or null there, and the constructor turns null into it).
+    ///
+    /// With it, Java `StarlarkInfoWithMessage.unknownFieldError`: a format with one `%s` (the
+    /// field name); none for a plain struct (the provider's message).
     // Java: com/google/devtools/build/lib/packages/StarlarkInfo.java:44 StarlarkInfo.StarlarkInfo
     #[allocative(skip)]
-    creation_location: Arc<crate::Location>,
-    /// True after `Freeze::freeze`: field values are deeply immutable-in-place so `cached_hash`
-    /// may be memoized without risking stale hashes on mutable fields.
+    origin: PackedOrigin,
+    /// Memoized hash of `java_hash_code_fields` once frozen, avoiding exponential re-traversal of
+    /// DAGs of nested structs (e.g. `rules_go`'s `GoArchive`); [`NOT_FROZEN`], [`NOT_HASHED`] or
+    /// the hash. Only a frozen instance keeps it: its field values are deeply
+    /// immutable-in-place, so the hash cannot go stale.
     #[allocative(skip)]
-    is_frozen: bool,
-    /// Memoized non-zero hash of `java_hash_code_fields` once frozen (0 = uncomputed), avoiding
-    /// exponential re-traversal of DAGs of nested structs (e.g. `rules_go`'s `GoArchive`).
-    #[allocative(skip)]
-    cached_hash: AtomicU64,
+    hash: AtomicU64,
 }
 
 // SAFETY: traces `provider` and every field value `V` in `values`.
 unsafe impl<'v> Trace<'v> for StarlarkInfoGen<Value<'v>> {
     fn trace(&mut self, tracer: &starlark::values::Tracer<'v>) {
         self.provider.trace(tracer);
-        for v in self.values.iter_mut() {
+        for v in self.fields.values_mut().iter_mut() {
             v.trace(tracer);
         }
     }
@@ -469,21 +607,18 @@ impl<'v> StarlarkInfo<'v> {
         }
         StarlarkInfoGen {
             provider,
-            keys: intern_field_schema(keys),
-            values: values.into_boxed_slice(),
-            unknown_field_error: None,
+            fields: Fields::new(intern_field_schema(keys), values),
             // Java: com/google/devtools/build/lib/packages/StarlarkInfo.java:44 StarlarkInfo.StarlarkInfo
             // `firstNonNull(location, Location.BUILTIN)`; a creator with a location sets it with
             // `with_creation_location`.
-            creation_location: crate::Location::builtin_arc(),
-            is_frozen: false,
-            cached_hash: AtomicU64::new(0),
+            origin: PackedOrigin::new(Origin::At(crate::Location::builtin_arc())),
+            hash: AtomicU64::new(NOT_FROZEN),
         }
     }
 
     /// The instance created at `location` (Java's `loc` argument of `StarlarkInfo.create`).
     pub fn with_creation_location(mut self, location: crate::Location) -> Self {
-        self.creation_location = Arc::new(location);
+        self.origin = self.origin.with_location(Arc::new(location));
         self
     }
 
@@ -491,7 +626,7 @@ impl<'v> StarlarkInfo<'v> {
     ///
     /// PORT: no Java counterpart (performance, 43a077f9).
     pub fn with_creation_location_arc(mut self, location: Arc<crate::Location>) -> Self {
-        self.creation_location = location;
+        self.origin = self.origin.with_location(location);
         self
     }
 
@@ -506,7 +641,7 @@ impl<'v> StarlarkInfo<'v> {
         unknown_field_error: &str,
     ) -> Self {
         let mut info = Self::new(provider, fields);
-        info.unknown_field_error = Some(Box::new(unknown_field_error.to_owned()));
+        info.origin = info.origin.with_message(unknown_field_error.to_owned());
         info
     }
 }
@@ -521,14 +656,14 @@ impl<'v, V: ValueLike<'v>> StarlarkInfoGen<V> {
     /// Java `getCreationLocation()`.
     // Java: com/google/devtools/build/lib/packages/StarlarkInfo.java:48 StarlarkInfo.getCreationLocation
     pub fn creation_location(&self) -> &crate::Location {
-        &self.creation_location
+        self.origin.get().0
     }
 
     /// Field names, sorted (Java `getFieldNames`).
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:188 StarlarkInfoNoSchema.getFieldNames
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithSchema.java:129 StarlarkInfoWithSchema.getFieldNames
     pub fn field_names(&self) -> impl Iterator<Item = &str> {
-        self.keys.iter().map(|k| k.as_ref())
+        self.fields.keys.iter().map(|k| k.as_ref())
     }
 
     // PORT: skipped (rust-idiom): typed accessors for Java rule code (cc rules); Rust callers use `get_field`: StructImpl.getNoneableValue, StructImpl.getValueOrNull
@@ -536,13 +671,17 @@ impl<'v, V: ValueLike<'v>> StarlarkInfoGen<V> {
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:210 StarlarkInfoNoSchema.getValue
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithSchema.java:157 StarlarkInfoWithSchema.getValue
     pub fn get_field(&self, name: &str) -> Option<Value<'v>> {
-        self.keys.index_of(name).map(|i| self.values[i].to_value())
+        self.fields
+            .keys
+            .index_of(name)
+            .map(|i| self.fields.values()[i].to_value())
     }
 
     pub fn fields(&self) -> impl Iterator<Item = (&str, Value<'v>)> {
-        self.keys
+        self.fields
+            .keys
             .iter()
-            .zip(self.values.iter())
+            .zip(self.fields.values().iter())
             .map(|(k, v)| (k.as_ref(), v.to_value()))
     }
 
@@ -557,25 +696,23 @@ impl<'v, V: ValueLike<'v>> StarlarkInfoGen<V> {
     /// as Java's `hashCode` of the outer value calls the inner one's `hashCode`.
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithSchema.java:228 StarlarkInfoWithSchema.hashCode
     fn java_hash_code_fields(&self, hasher: &mut StarlarkHasher) -> starlark::Result<()> {
-        if self.is_frozen {
-            let cached = self.cached_hash.load(AtomicOrdering::Relaxed);
-            if cached != 0 {
-                cached.hash(hasher);
-                return Ok(());
-            }
+        let cached = self.hash.load(AtomicOrdering::Relaxed);
+        if cached != NOT_FROZEN && cached != NOT_HASHED {
+            cached.hash(hasher);
+            return Ok(());
         }
         let mut local = StarlarkHasher::new();
         self.printable_provider_name().hash(&mut local);
-        for (k, v) in self.keys.iter().zip(self.values.iter()) {
+        for (k, v) in self.fields.keys.iter().zip(self.fields.values().iter()) {
             k.hash(&mut local);
             java_hash_code(v.to_value(), &mut local)?;
         }
         let h = match local.finish() {
-            0 => 1,
+            h @ (NOT_FROZEN | NOT_HASHED) => h + 2,
             h => h,
         };
-        if self.is_frozen {
-            self.cached_hash.store(h, AtomicOrdering::Relaxed);
+        if cached == NOT_HASHED {
+            self.hash.store(h, AtomicOrdering::Relaxed);
         }
         h.hash(hasher);
         Ok(())
@@ -587,14 +724,19 @@ impl<'v, V: ValueLike<'v>> StarlarkInfoGen<V> {
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithSchema.java:142 StarlarkInfoWithSchema.isImmutable
     pub fn is_immutable(&self) -> bool {
         let exported = provider_info(self.provider.to_value()).is_none_or(|p| p.exported);
-        exported && self.values.iter().all(|v| is_immutable(v.to_value()))
+        exported
+            && self
+                .fields
+                .values()
+                .iter()
+                .all(|v| is_immutable(v.to_value()))
     }
 
     /// Whether the instance is a Java `StarlarkInfoWithMessage` (created with a custom
     /// unknown-field error; the subclass exists exactly when the message is set).
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithMessage.java:66 StarlarkInfoWithMessage.createWithCustomMessage
     pub fn has_custom_unknown_field_error(&self) -> bool {
-        self.unknown_field_error.is_some()
+        self.origin.get().1.is_some()
     }
 
     // Java: com/google/devtools/build/lib/packages/StructImpl.java:90 StructImpl.allAttributesSuffix
@@ -602,7 +744,7 @@ impl<'v, V: ValueLike<'v>> StarlarkInfoGen<V> {
     /// StarlarkInfoWithMessage's format.
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithMessage.java:51 StarlarkInfoWithMessage.getErrorMessageForUnknownField
     pub fn unknown_field_message(&self, name: &str) -> String {
-        let head = match &self.unknown_field_error {
+        let head = match self.origin.get().1 {
             // Java String.format(unknownFieldError, name): the formats have one `%s`.
             Some(format) => format.replacen("%s", name, 1),
             None => format!(
@@ -622,20 +764,16 @@ impl<'v> Freeze for StarlarkInfo<'v> {
     type Frozen = FrozenStarlarkInfo;
     fn freeze(self, freezer: &Freezer) -> FreezeResult<FrozenStarlarkInfo> {
         let values = self
-            .values
-            .into_vec()
-            .into_iter()
+            .fields
+            .values()
+            .iter()
             .map(|v| v.freeze(freezer))
-            .collect::<FreezeResult<Vec<_>>>()?
-            .into_boxed_slice();
+            .collect::<FreezeResult<Vec<_>>>()?;
         Ok(StarlarkInfoGen {
             provider: self.provider.freeze(freezer)?,
-            keys: self.keys,
-            values,
-            unknown_field_error: self.unknown_field_error,
-            creation_location: self.creation_location,
-            is_frozen: true,
-            cached_hash: AtomicU64::new(0),
+            fields: Fields::new(self.fields.keys.clone(), values),
+            origin: self.origin,
+            hash: AtomicU64::new(NOT_HASHED),
         })
     }
 }
@@ -645,7 +783,13 @@ impl<'v, V: ValueLike<'v>> fmt::Display for StarlarkInfoGen<V> {
     // Java: StructImpl.repr — "struct(a = 1, b = 2)", fields in sorted order.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "struct(")?;
-        for (i, (k, v)) in self.keys.iter().zip(self.values.iter()).enumerate() {
+        for (i, (k, v)) in self
+            .fields
+            .keys
+            .iter()
+            .zip(self.fields.values().iter())
+            .enumerate()
+        {
             if i > 0 {
                 write!(f, ", ")?;
             }
@@ -694,10 +838,11 @@ where
             // A struct Blaze stores lazily (Java: a `StructImpl` like this one).
             if let Some(lazy) = lazy_struct(other) {
                 let fields: Vec<(&str, Value<'v>)> = self
+                    .fields
                     .keys
                     .iter()
                     .map(|k| &**k)
-                    .zip(self.values.iter().map(|v| v.to_value()))
+                    .zip(self.fields.values().iter().map(|v| v.to_value()))
                     .collect();
                 return lazy.equals_struct(self.provider.to_value(), &fields);
             }
@@ -712,10 +857,17 @@ where
         if !self.provider.to_value().equals(other.provider())? {
             return Ok(false);
         }
-        if !Arc::ptr_eq(&self.keys, &other.keys) && self.keys[..] != other.keys[..] {
+        if !Arc::ptr_eq(&self.fields.keys, &other.fields.keys)
+            && self.fields.keys[..] != other.fields.keys[..]
+        {
             return Ok(false);
         }
-        for (va, vb) in self.values.iter().zip(other.values.iter()) {
+        for (va, vb) in self
+            .fields
+            .values()
+            .iter()
+            .zip(other.fields.values().iter())
+        {
             if !va.to_value().equals(*vb)? {
                 return Ok(false);
             }
@@ -776,12 +928,13 @@ fn plus<'v, V: ValueLike<'v>>(
             y.printable_provider_name()
         )));
     }
-    let mut z_keys: Vec<Arc<str>> = Vec::with_capacity(x.keys.len() + y.keys.len());
-    let mut z_values: Vec<Value<'v>> = Vec::with_capacity(x.values.len() + y.values.len());
+    let mut z_keys: Vec<Arc<str>> = Vec::with_capacity(x.fields.keys.len() + y.fields.keys.len());
+    let mut z_values: Vec<Value<'v>> =
+        Vec::with_capacity(x.fields.values().len() + y.fields.values().len());
     let (mut xi, mut yi) = (0, 0);
-    while xi < x.keys.len() && yi < y.keys.len() {
-        let (xk, xv) = (&x.keys[xi], x.values[xi].to_value());
-        let (yk, yv) = (&y.keys[yi], y.values[yi]);
+    while xi < x.fields.keys.len() && yi < y.fields.keys.len() {
+        let (xk, xv) = (&x.fields.keys[xi], x.fields.values()[xi].to_value());
+        let (yk, yv) = (&y.fields.keys[yi], y.fields.values()[yi]);
         match java_string_compare(xk, yk) {
             Ordering::Less => {
                 z_keys.push(xk.clone());
@@ -800,20 +953,17 @@ fn plus<'v, V: ValueLike<'v>>(
             }
         }
     }
-    z_keys.extend(x.keys[xi..].iter().cloned());
-    z_values.extend(x.values[xi..].iter().map(|v| v.to_value()));
-    z_keys.extend(y.keys[yi..].iter().cloned());
-    z_values.extend(y.values[yi..].iter().copied());
+    z_keys.extend(x.fields.keys[xi..].iter().cloned());
+    z_values.extend(x.fields.values()[xi..].iter().map(|v| v.to_value()));
+    z_keys.extend(y.fields.keys[yi..].iter().cloned());
+    z_values.extend(y.fields.values()[yi..].iter().copied());
     // Java StarlarkInfo.plus: a StarlarkInfoNoSchema (the provider's message).
     Ok(heap.alloc(StarlarkInfoGen {
         provider: x.provider.to_value(),
-        keys: intern_field_schema(z_keys),
-        values: z_values.into_boxed_slice(),
-        unknown_field_error: None,
+        fields: Fields::new(intern_field_schema(z_keys), z_values),
         // Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:279 StarlarkInfoNoSchema.plus
-        creation_location: crate::Location::builtin_arc(),
-        is_frozen: false,
-        cached_hash: AtomicU64::new(0),
+        origin: PackedOrigin::new(Origin::At(crate::Location::builtin_arc())),
+        hash: AtomicU64::new(NOT_FROZEN),
     }))
 }
 

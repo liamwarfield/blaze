@@ -34,7 +34,7 @@ use blaze_util::FastHashMap as HashMap;
 use blaze_util::FastHashSet as HashSet;
 use std::any::TypeId;
 use std::hash::Hash;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use blaze_actions::Artifact;
 use blaze_actions::analysis::starlark::starlark_file::{StarlarkFile, artifact_from_value};
@@ -67,14 +67,42 @@ impl MemoEntry {
 /// The key of a [`NativeSetMemo`] entry.
 ///
 /// PORT: no Java counterpart (memory, see the module comment).
+///
+/// One word: the kind and the order in the low bits, then the element type's index, then the
+/// identity or the address (both below 2^48).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum MemoKey {
+struct MemoKey(u64);
+
+impl MemoKey {
     /// The depset of a set object, by the set's identity ([`NestedSet::identity`], a token never
     /// reused): what [`nested_set_to_depset`] returns.
-    Set(TypeId, u64),
+    fn set(elem: u8, identity: u64) -> MemoKey {
+        Self::new(identity, elem, 0)
+    }
+
     /// The depset node of a children array ([`NestedSet::node_id`]) read in `order`: a node of
     /// the structure under a depset, never handed out by itself.
-    Array(TypeId, usize, Order),
+    fn array(elem: u8, node_id: usize, order: Order) -> MemoKey {
+        Self::new(node_id as u64, elem, 4 | order.ordinal() as u64)
+    }
+
+    fn new(id: u64, elem: u8, low: u64) -> MemoKey {
+        assert!(id >> 48 == 0, "an identity or a user-space address");
+        MemoKey(id << 16 | u64::from(elem) << 8 | low)
+    }
+}
+
+/// The index of the element type `E` in the keys of the memo.
+///
+/// PORT: no Java counterpart (memory).
+fn elem_index<E: 'static>() -> u8 {
+    static TYPES: [OnceLock<TypeId>; 256] = [const { OnceLock::new() }; 256];
+    let elem = TypeId::of::<E>();
+    let i = TYPES
+        .iter()
+        .position(|slot| *slot.get_or_init(|| elem) == elem)
+        .expect("fewer than 256 element types");
+    i as u8
 }
 
 /// The memo of [`nested_set_to_depset`] (PORT: memory, see the module comment): native set ->
@@ -149,7 +177,7 @@ where
     E: Clone + Eq + Hash + Send + Sync + 'static,
 {
     let mut memo = NATIVE_SET_MEMO.lock();
-    let root_key = MemoKey::Set(TypeId::of::<E>(), set.identity());
+    let root_key = MemoKey::set(elem_index::<E>(), set.identity());
     if let Some(depset) = memo.entries.get(&root_key).and_then(MemoEntry::get) {
         // Moved out to the caller, not dropped under the lock.
         return depset;
@@ -212,7 +240,7 @@ where
     E: Clone + Eq + Hash + Send + Sync + 'static,
 {
     let order: Order = set.get_order();
-    let key = MemoKey::Array(TypeId::of::<E>(), set.node_id(), order);
+    let key = MemoKey::array(elem_index::<E>(), set.node_id(), order);
     if !root {
         if let Some(&fv) = local.get(&key) {
             return fv;

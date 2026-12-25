@@ -356,7 +356,8 @@ impl FrozenModule {
 
     /// BLAZE PATCH 0065: the module's raw docstring (Java `Module.getDocumentation()` before // BLAZE PATCH 0065
     /// `Starlark.trimDocString`), `None` without one. // BLAZE PATCH 0065
-    pub fn raw_docstring(&self) -> Option<&str> { // BLAZE PATCH 0065
+    pub fn raw_docstring(&self) -> Option<&str> {
+        // BLAZE PATCH 0065
         self.module.docstring.as_deref() // BLAZE PATCH 0065
     } // BLAZE PATCH 0065
 
@@ -636,6 +637,71 @@ impl<'v> Module<'v> {
         })
     }
 
+    /// BLAZE PATCH 0111: freezes the values `kept` and, into a heap of their own that references
+    /// the first, the values `scratch`, and nothing else of the module: neither its variables nor
+    /// its extra value. A value reachable from both is in the first heap. Whoever needs `scratch`
+    /// only for a while frees what is reachable from it alone by dropping the second heap.
+    /// References to heaps that `cover` references are replaced by one to `cover`.
+    pub fn freeze_values(
+        // BLAZE PATCH 0111
+        self,
+        kept: &[Value<'v>],
+        scratch: &[Value<'v>],
+        cover: Option<&FrozenHeapRef>,
+    ) -> FreezeResult<(Vec<OwnedFrozenValue>, Vec<OwnedFrozenValue>)> {
+        let Module {
+            frozen_heap, heap, ..
+        } = self;
+        let heaps = heap.referenced_heaps();
+        let freeze = |to: FrozenHeap,
+                      values: &[Value<'v>]|
+         -> FreezeResult<(FrozenHeapRef, Vec<OwnedFrozenValue>)> {
+            for r in &heaps {
+                to.add_reference(r);
+            }
+            if let Some(cover) = cover {
+                to.cover_references(cover);
+            }
+            let freezer = Freezer::new(&to);
+            let frozen = values
+                .iter()
+                .map(|v| freezer.freeze(*v))
+                .collect::<FreezeResult<Vec<_>>>()?;
+            // A function made by the evaluation needs a module (`FrozenDef::post_freeze`).
+            if !freezer.frozen_defs.borrow().is_empty() {
+                let module = freezer.heap.alloc_any_value(FrozenModuleData {
+                    names: MutableNames::new().freeze(),
+                    slots: MutableSlots::new().freeze(&freezer)?,
+                    docstring: None,
+                    heap_profile: None,
+                    extra_value: None,
+                    load_bound: Vec::new(),
+                });
+                for def in freezer.frozen_defs.borrow().as_slice() {
+                    def.post_freeze(module, heap, freezer.heap);
+                }
+            }
+            drop(freezer);
+            let owner = to.into_ref_impl(None, None);
+            // SAFETY: the values were frozen into `owner`, or into heaps it references.
+            let frozen = frozen
+                .into_iter()
+                .map(|v| unsafe { OwnedFrozenValue::new(owner.dupe(), v) })
+                .collect();
+            Ok((owner, frozen))
+        };
+        // Values frozen during the evaluation (interned strings) are in the module's heap, which
+        // both parts may hold: the second references the first.
+        let (first, kept) = freeze(frozen_heap, kept)?;
+        if scratch.is_empty() {
+            return Ok((kept, Vec::new()));
+        }
+        let second = FrozenHeap::new();
+        second.add_reference(&first);
+        let (_, scratch) = freeze(second, scratch)?;
+        Ok((kept, scratch))
+    }
+
     /// Set the value of a variable in the environment.
     /// Modifying these variables while executing is ongoing can have
     /// surprising effects.
@@ -759,7 +825,8 @@ impl<'v> Module<'v> {
     }
 
     /// BLAZE PATCH 0072: sets the extra value (or clears it) and returns the old one.
-    pub(crate) fn replace_extra_value(&self, v: Option<Value<'v>>) -> Option<Value<'v>> { // BLAZE PATCH 0072
+    pub(crate) fn replace_extra_value(&self, v: Option<Value<'v>>) -> Option<Value<'v>> {
+        // BLAZE PATCH 0072
         self.extra_value.replace(v) // BLAZE PATCH 0072
     } // BLAZE PATCH 0072
 }

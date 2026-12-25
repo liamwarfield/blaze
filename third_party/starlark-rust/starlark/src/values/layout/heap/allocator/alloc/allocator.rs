@@ -199,6 +199,67 @@ impl ArenaAllocator for ChunkAllocator {
     }
 }
 
+/// BLAZE PATCH 0110: the chunks of a [`ChunkAllocator`] that allocates no more: only the chain
+/// (16 bytes, where the allocator is 32). A frozen heap keeps this.
+#[derive(Default)]
+pub(crate) struct FinishedChunks {
+    // BLAZE PATCH 0110
+    chain: ChunkChain,
+}
+
+unsafe impl Send for FinishedChunks {} // BLAZE PATCH 0110
+
+impl Drop for FinishedChunks {
+    // BLAZE PATCH 0110
+    fn drop(&mut self) {
+        self.chain.clear_with(&mut thread_local_release);
+    }
+}
+
+impl ChunkAllocator {
+    // BLAZE PATCH 0110
+    /// `finish()`, and only the chunks.
+    pub(crate) fn into_finished(mut self) -> FinishedChunks {
+        self.finish();
+        let (chain, _) = self.take_chain();
+        FinishedChunks { chain }
+    }
+}
+
+impl ArenaAllocator for FinishedChunks {
+    // BLAZE PATCH 0110
+    fn allocated_bytes(&self) -> usize {
+        self.chain.allocated_bytes()
+    }
+
+    fn remaining_capacity(&self) -> usize {
+        0
+    }
+
+    fn allocation_overhead(&self) -> usize {
+        self.chain
+            .allocated_bytes_with_metadata()
+            .saturating_sub(self.allocated_bytes())
+    }
+
+    fn alloc(&self, _size: ValueAllocSize) -> NonNull<u8> {
+        unreachable!("a finished arena does not allocate")
+    }
+
+    const CHUNK_ALLOCATION_DIRECTION: ChunkAllocationDirection = ChunkAllocationDirection::Up;
+
+    type ChunkRevIterator<'a> = ChunkRevIterator<'a>;
+
+    unsafe fn iter_allocated_chunks_rev(&self) -> ChunkRevIterator<'_> {
+        ChunkRevIterator {
+            current: &[],
+            chain: self.chain.iter(),
+        }
+    }
+
+    fn finish(&mut self) {}
+}
+
 #[cfg(test)]
 mod tests {
     use rand::RngExt as _;

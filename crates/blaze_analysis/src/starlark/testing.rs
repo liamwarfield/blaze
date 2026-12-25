@@ -20,7 +20,9 @@ use starlark::values::{OwnedFrozenValue, Value, ValueLike};
 use super::starlark_action_factory::finish_pending_actions;
 use super::starlark_rule_configured_target_util::analysis_thread_context;
 use super::starlark_rule_context::StarlarkRuleContext;
-use super::thread_payload::{AnalysisKeepAlive, AnalysisThreadPayload, RuleContextHandle};
+use super::thread_payload::{
+    AnalysisKeepAlive, AnalysisThreadPayload, KeptValues, RuleContextHandle,
+};
 use crate::rule::rule_context::RuleContext;
 
 /// `BazelEvaluationTestCase.DEFAULT_LABEL`, the label of the test's module.
@@ -207,10 +209,8 @@ fn run<R>(
         .expect("the analysis payload is only taken here");
     let rule_context: &mut RuleContext = cell.into_inner();
     if let Some(frozen) = &frozen {
-        let keep_alive = frozen
-            .owned_extra_value()
-            .expect("the keep-alive list is the module's extra value");
-        finish_pending_actions(payload.pending_actions, &keep_alive, rule_context);
+        let kept = KeptValues::of_module(frozen);
+        finish_pending_actions(payload.pending_actions, &kept, rule_context);
     }
     (result, frozen)
 }

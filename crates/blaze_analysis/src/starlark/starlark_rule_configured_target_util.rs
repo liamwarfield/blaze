@@ -29,7 +29,7 @@ use blaze_starlark::depset::Depset;
 use blaze_starlark::eval::EvalOptions;
 use blaze_starlark::{EvalError, Phase, ThreadContext};
 use indexmap::IndexMap;
-use starlark::environment::{FrozenModule, Module};
+use starlark::environment::Module;
 use starlark::eval::Evaluator;
 use starlark::values::list::ListRef;
 use starlark::values::tuple::TupleRef;
@@ -37,7 +37,9 @@ use starlark::values::{FrozenValue, OwnedFrozenValue, Value, ValueLike};
 
 use super::starlark_action_factory::finish_pending_actions;
 use super::starlark_rule_context::StarlarkRuleContext;
-use super::thread_payload::{AnalysisKeepAlive, AnalysisThreadPayload, RuleContextHandle};
+use super::thread_payload::{
+    AnalysisKeepAlive, AnalysisThreadPayload, KeptValues, RuleContextHandle,
+};
 use super::util::{
     depset_cast_artifacts, depset_get_set_artifacts, errorf, is_iterable, stable_order_set,
 };
@@ -67,8 +69,8 @@ pub struct StarlarkRuleOutcome {
 
 /// What the evaluation leaves behind once the module is frozen.
 struct Evaluated {
-    /// The frozen module (its extra value is the frozen keep-alive list).
-    frozen: Option<FrozenModule>,
+    /// The frozen keep-alive list.
+    frozen: Option<KeptValues>,
     /// Index of the raw providers in the keep-alive list; `None` where `evalRule` returned null.
     raw_providers: Option<usize>,
     is_default_executable_created: bool,
@@ -109,22 +111,15 @@ pub fn build_rule(
     // Java registered each action as it was created; build them now that their Starlark values
     // are frozen, in the same order.
     if let Some(frozen) = &evaluated.frozen {
-        let keep_alive = frozen
-            .owned_extra_value()
-            .expect("the keep-alive list is the module's extra value");
-        finish_pending_actions(payload.pending_actions, &keep_alive, rule_context);
+        finish_pending_actions(payload.pending_actions, frozen, rule_context);
     }
 
     let raw_providers = match (&evaluated.frozen, evaluated.raw_providers) {
-        (Some(frozen), Some(index)) => {
-            let keep_alive = frozen.owned_extra_value().expect("keep-alive list");
-            Some(super::thread_payload::FrozenAnalysisKeepAlive::get_owned(
-                &keep_alive,
-                index,
-            ))
-        }
+        (Some(frozen), Some(index)) => Some(frozen.get(index)),
         _ => None,
     };
+    // The values only the actions needed go here.
+    drop(evaluated.frozen);
     let Some(raw_providers) = raw_providers else {
         return Ok(StarlarkRuleOutcome {
             target: None,
@@ -250,7 +245,7 @@ fn evaluate(
             keep.clear_slot(ctx_index);
             raw_providers = raw.map(|v| keep.push(v));
         }
-        let frozen = match module.freeze() {
+        let frozen = match KeptValues::freeze(module, raw_providers, module_heaps.first()) {
             Ok(frozen) => Some(frozen),
             Err(e) => {
                 // PORT: Java's providers are frozen by closing the Mutability, which cannot fail;

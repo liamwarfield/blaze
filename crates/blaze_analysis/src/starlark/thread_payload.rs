@@ -29,10 +29,11 @@ use blaze_actions::analysis::actions::substitution::Substitution;
 use blaze_starlark::ThreadContext;
 use indexmap::IndexMap;
 use starlark::any::ProvidesStaticType;
+use starlark::environment::{FrozenModule, Module};
 use starlark::eval::Evaluator;
 use starlark::values::{
-    AllocValue, Freeze, FreezeResult, Freezer, FrozenValue, Heap, NoSerialize, OwnedFrozenValue,
-    StarlarkValue, Trace, Tracer, Value, ValueLike, starlark_value,
+    AllocValue, Freeze, FreezeResult, Freezer, FrozenHeapRef, FrozenValue, Heap, NoSerialize,
+    OwnedFrozenValue, StarlarkValue, Trace, Tracer, Value, ValueLike, starlark_value,
 };
 
 use crate::rule::RuleContext;
@@ -381,15 +382,72 @@ impl<'v> AnalysisKeepAlive<'v> {
     }
 }
 
-impl FrozenAnalysisKeepAlive {
-    /// The kept value at `index`, owned by `owner` (the frozen keep-alive value itself).
-    pub(crate) fn get_owned(owner: &OwnedFrozenValue, index: usize) -> OwnedFrozenValue {
-        let v = owner
+/// The frozen values of an [`AnalysisKeepAlive`], each with a heap that keeps it alive, under
+/// their indexes.
+pub(crate) struct KeptValues(Vec<OwnedFrozenValue>);
+
+impl KeptValues {
+    /// Those of a frozen module whose extra value is the list.
+    pub(crate) fn of_module(frozen: &FrozenModule) -> KeptValues {
+        let owner = frozen
+            .owned_extra_value()
+            .expect("the keep-alive list is the module's extra value");
+        let list = owner
             .value()
             .downcast_ref::<FrozenAnalysisKeepAlive>()
-            .expect("frozen keep-alive list")
-            .values[index];
-        owner.map(|_| v)
+            .expect("frozen keep-alive list");
+        KeptValues(list.values.iter().map(|v| owner.map(|_| *v)).collect())
+    }
+
+    /// Freezes the values `keep` holds of `module`, whose extra value it is: `result`, the
+    /// index of what the implementation returned, into a heap of its own, and what only the
+    /// pending actions need (their `Args`, mostly) into another, which is freed after
+    /// `finish_pending_actions` unless an action holds a value of it. The configured target then
+    /// retains its providers only.
+    ///
+    /// PORT: no Java counterpart (memory). Java's collector frees the `Args` objects, which the
+    /// command lines built from them do not reference.
+    pub(crate) fn freeze<'v>(
+        module: Module<'v>,
+        result: Option<usize>,
+        module_heaps: Option<&FrozenHeapRef>,
+    ) -> FreezeResult<KeptValues> {
+        let values: Vec<Value<'v>> = module
+            .extra_value()
+            .and_then(|k| k.downcast_ref::<AnalysisKeepAlive>())
+            .expect("the keep-alive list is the module's extra value")
+            .values
+            .borrow()
+            .clone();
+        let result = result.map(|i| (i, values[i]));
+        let scratch: Vec<(usize, Value<'v>)> = values
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(i, v)| result.is_none_or(|(r, _)| r != *i) && !v.is_none())
+            .collect();
+        let (kept, frozen) = module.freeze_values(
+            &result.map(|(_, v)| v).into_iter().collect::<Vec<_>>(),
+            &scratch.iter().map(|(_, v)| *v).collect::<Vec<_>>(),
+            module_heaps,
+        )?;
+        // SAFETY: `None` is static: no heap owns it.
+        let none =
+            unsafe { OwnedFrozenValue::new(FrozenHeapRef::default(), FrozenValue::new_none()) };
+        let mut all = vec![none; values.len()];
+        for ((i, _), v) in result
+            .iter()
+            .chain(&scratch)
+            .zip(kept.into_iter().chain(frozen))
+        {
+            all[*i] = v;
+        }
+        Ok(KeptValues(all))
+    }
+
+    /// The kept value at `index`.
+    pub(crate) fn get(&self, index: usize) -> OwnedFrozenValue {
+        self.0[index].clone()
     }
 }
 

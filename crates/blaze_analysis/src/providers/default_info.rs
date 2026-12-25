@@ -38,7 +38,8 @@ pub enum DefaultInfoData {
     /// field of `DefaultInfoGen`.
     // Java: com/google/devtools/build/lib/analysis/DefaultInfo.java:78 DefaultInfo.DefaultDefaultInfo
     Default {
-        location: Location,
+        /// Shared by the instances one call site makes.
+        location: Arc<Location>,
         runfiles: Option<Runfiles>,
         data_runfiles: Option<Runfiles>,
         default_runfiles: Option<Runfiles>,
@@ -125,7 +126,7 @@ pub fn create_empty(location: Location) -> OwnedFrozenValue {
     freeze_native_info(DefaultInfoGen::<FrozenValue> {
         files: FrozenValue::new_none(),
         data: DefaultInfoData::Default {
-            location,
+            location: Arc::new(location),
             runfiles: None,
             data_runfiles: None,
             default_runfiles: None,
@@ -146,7 +147,7 @@ impl<'v, V: ValueLike<'v>> DefaultInfoGen<V> {
     // Java: com/google/devtools/build/lib/packages/NativeInfo.java:53 NativeInfo.getCreationLocation
     pub fn get_creation_location(&self) -> Location {
         match &self.data {
-            DefaultInfoData::Default { location, .. } => location.clone(),
+            DefaultInfoData::Default { location, .. } => Location::clone(location),
             DefaultInfoData::Delegating { .. } => Location::builtin(),
         }
     }
@@ -503,7 +504,8 @@ pub fn default_info_constructor<'v>(
     }
 
     // Java: thread.getCallerLocation() (the `(` of the call).
-    let location = blaze_starlark::env::caller_location(eval).unwrap_or_else(Location::builtin);
+    let location = blaze_starlark::env::caller_location_arc(eval)
+        .unwrap_or_else(|| Arc::new(Location::builtin()));
     Ok(eval.heap().alloc(DefaultInfoGen::<Value<'v>> {
         files: files.unwrap_or_else(Value::new_none),
         data: DefaultInfoData::Default {
