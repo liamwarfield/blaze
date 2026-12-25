@@ -26,12 +26,30 @@ struct Inner {
 impl StarlarkAspectClass {
     // Java: com/google/devtools/build/lib/packages/StarlarkAspectClass.java:31 StarlarkAspectClass.<init>
     pub fn new(extension_label: Label, exported_name: &str) -> StarlarkAspectClass {
-        let name = format!("{extension_label}%{exported_name}");
-        StarlarkAspectClass(Arc::new(Inner {
-            extension_label,
-            exported_name: exported_name.to_owned(),
-            name,
-        }))
+        // PORT: Java makes the object when the aspect is exported; here it is made for each
+        // application of the aspect, so equal ones made one after the other are shared.
+        thread_local! {
+            static RECENT: std::cell::RefCell<Vec<StarlarkAspectClass>> =
+                const { std::cell::RefCell::new(Vec::new()) };
+        }
+        const MAX_RECENT: usize = 32;
+        RECENT.with_borrow_mut(|recent| {
+            if let Some(i) = recent.iter().position(|c| {
+                c.0.exported_name == exported_name && c.0.extension_label == extension_label
+            }) {
+                recent[..=i].rotate_right(1);
+                return recent[0].clone();
+            }
+            let name = format!("{extension_label}%{exported_name}");
+            let class = StarlarkAspectClass(Arc::new(Inner {
+                extension_label,
+                exported_name: exported_name.to_owned(),
+                name,
+            }));
+            recent.truncate(MAX_RECENT - 1);
+            recent.insert(0, class.clone());
+            class
+        })
     }
 
     // Java: com/google/devtools/build/lib/packages/StarlarkAspectClass.java:41 StarlarkAspectClass.getExtensionLabel

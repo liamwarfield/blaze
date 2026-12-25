@@ -37,7 +37,6 @@ use std::cell::Cell;
 use std::fmt;
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use allocative::Allocative;
 use blaze_cmdline::{Label, RepositoryMapping};
@@ -119,47 +118,24 @@ pub enum ArgValue {
 }
 
 /// A frozen Starlark value used as a command line element.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct StarlarkObject {
     value: OwnedFrozenValue,
-    /// Lazily computed Starlark hash of the value: 0 = uncomputed, otherwise `(hash as u64) + 1`
-    /// (with `hash = 0` for unhashable values; only depset elements, which are always hashable,
-    /// are ever hashed). Java `StarlarkCustomCommandLine` stores `Object` directly and never
-    /// hashes list elements unless placed in a set.
-    hash: AtomicU64,
-}
-
-impl Clone for StarlarkObject {
-    fn clone(&self) -> Self {
-        StarlarkObject {
-            value: self.value.clone(),
-            hash: AtomicU64::new(self.hash.load(Ordering::Relaxed)),
-        }
-    }
 }
 
 impl StarlarkObject {
     pub fn new(value: OwnedFrozenValue) -> StarlarkObject {
-        StarlarkObject {
-            value,
-            hash: AtomicU64::new(0),
-        }
+        StarlarkObject { value }
     }
 
-    // PORT: no Java counterpart (performance, d52c52e1). Caches the Starlark hash of the value.
+    /// The Starlark hash of the value; 0 for one that is not hashable (only depset elements,
+    /// which always are, are ever hashed). Structs and strings keep theirs themselves.
     fn get_hash(&self) -> u32 {
-        let cached = self.hash.load(Ordering::Relaxed);
-        if cached != 0 {
-            return (cached - 1) as u32;
-        }
-        let hash = self
-            .value
+        self.value
             .value()
             .get_hashed()
             .map(|h| h.hash().get())
-            .unwrap_or(0);
-        self.hash.store((hash as u64) + 1, Ordering::Relaxed);
-        hash
+            .unwrap_or(0)
     }
 
     pub fn value(&self) -> &OwnedFrozenValue {

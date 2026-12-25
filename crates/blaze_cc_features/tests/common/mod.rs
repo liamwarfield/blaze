@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use blaze_cc_features::actions::{Artifact, ArtifactRef, InputMetadataProvider, PathMapper};
 use blaze_cc_features::cc_toolchain_variables::{
-    VariableObject, VariableValue, VariableValueAdapter,
+    StructureRef, VariableObject, VariableValue, VariableValueAdapter,
 };
 use blaze_cc_features::errors::ExpansionException;
 use blaze_cc_features::starlark_info::{StarlarkInfo, StarlarkInfoValue};
@@ -319,7 +319,7 @@ pub struct TestStruct {
 
 impl TestStruct {
     pub fn object(fields: Vec<(&str, VariableObject)>) -> VariableObject {
-        VariableObject::Structure(Arc::new(TestStruct {
+        VariableObject::Structure(StructureRef::new(TestStruct {
             fields: fields
                 .into_iter()
                 .map(|(k, v)| (k.to_string(), v))

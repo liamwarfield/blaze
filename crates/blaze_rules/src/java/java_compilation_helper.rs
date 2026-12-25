@@ -31,6 +31,7 @@ use super::boot_class_path_info::BootClassPathInfo;
 use super::java_compile_action::modified_execution_info;
 use super::java_compile_action_builder::{self, JavaCompileActionBuilder};
 use super::java_header_compile_action::{JavaHeaderCompileAction, JavaHeaderCompileActionBuilder};
+use super::java_helper;
 use super::java_output::JavaCompileOutputs;
 use super::java_plugin_info::JavaPluginData;
 use super::java_runtime_info::JavaRuntimeInfo;
@@ -341,7 +342,7 @@ impl<'a, 'v> JavaCompilationHelper<'a, 'v> {
         let source_files: IndexSet<Artifact> = attributes.get_source_files().clone();
         builder.set_source_files(source_files.clone());
         builder.set_source_jars(source_jars);
-        builder.set_javac_opts(javacopts);
+        builder.set_javac_opts(java_helper::share_javac_opts(javacopts));
         builder.set_utf8_environment(
             self.semantics
                 .utf8_environment(self.rule_context.get_execution_platform().as_deref()),
@@ -606,7 +607,9 @@ impl<'a, 'v> JavaCompilationHelper<'a, 'v> {
         // Exclude any per-package configured data (see computePerPackageData).
         // It is used to allow Error Prone checks to load additional data,
         // and Error Prone doesn't run during header compilation.
-        builder.set_javac_opts(self.custom_javac_opts.clone());
+        builder.set_javac_opts(java_helper::share_javac_opts(
+            self.custom_javac_opts.clone(),
+        ));
         builder.set_strict_java_deps(attributes.get_strict_java_deps());
         builder.set_compile_time_dependency_artifacts(
             attributes.get_compile_time_dependency_artifacts().clone(),

@@ -7,6 +7,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use blaze_collect::NestedSet;
+use blaze_util::thin_slice::ThinSlice;
+use blaze_util::thin_str::ThinStr;
 use blaze_vfs::PathFragment;
 use indexmap::IndexMap;
 use parking_lot::Mutex;
@@ -262,30 +264,104 @@ pub enum VariableObject {
     /// Starlark `None`: same behavior as an omitted field.
     None,
     Boolean(bool),
-    String(Arc<str>),
+    String(ThinStr),
     /// A `Label`, already rendered with `Label.expandToCommandLine()`.
     // PORT: blaze_cmdline::Label::expand_to_command_line is applied by whoever builds the value.
-    Label(Arc<str>),
+    Label(ThinStr),
     Artifact(ArtifactRef),
     PathFragment(Box<PathFragment>),
     /// Any Java `Iterable` (Starlark list or tuple, `ImmutableList`).
-    Iterable(Arc<Vec<VariableObject>>),
+    Iterable(ThinSlice<VariableObject>),
     /// A `NestedSet` or the set of a `Depset`.
     NestedSet(NestedSet<VariableObject>),
-    Structure(Arc<dyn Structure>),
+    Structure(StructureRef),
     /// An already-wrapped `VariableValue`.
     Value(Box<VariableValue>),
 }
 
+// Kept by the million, for the C++ actions.
+const _: () = assert!(std::mem::size_of::<VariableObject>() <= 16);
+
+/// A shared [`Structure`]. PORT: one word; the fields of a Starlark struct are held without an
+/// indirection.
+#[derive(Clone, Debug)]
+pub struct StructureRef(ThinSlice<VariableObject, StructureKind>);
+
+#[derive(Debug)]
+enum StructureKind {
+    /// A Starlark struct or provider instance: the items are the fields' values, in the order of
+    /// the names.
+    Fields(ThinSlice<Arc<str>, StructType>),
+    Other(Box<dyn Structure>),
+}
+
+/// What a Starlark struct is apart from its fields.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct StructType {
+    pub type_name: Arc<str>,
+    pub truth: bool,
+}
+
+impl StructureRef {
+    pub fn new(structure: impl Structure + 'static) -> StructureRef {
+        StructureRef(ThinSlice::with_header(
+            StructureKind::Other(Box::new(structure)),
+            Vec::new(),
+        ))
+    }
+
+    /// A struct of the type and the field names of `shape`, with the values at the same positions.
+    pub fn of_fields(
+        shape: ThinSlice<Arc<str>, StructType>,
+        values: Vec<VariableObject>,
+    ) -> StructureRef {
+        assert_eq!(shape.len(), values.len());
+        StructureRef(ThinSlice::with_header(StructureKind::Fields(shape), values))
+    }
+
+    fn ptr_eq(a: &StructureRef, b: &StructureRef) -> bool {
+        ThinSlice::ptr_eq(&a.0, &b.0)
+    }
+
+    fn address(&self) -> usize {
+        self.0.address()
+    }
+
+    // Java: com/google/devtools/build/lib/packages/StarlarkInfo.java:57 StarlarkInfo.getValue
+    fn get_value(&self, name: &str) -> Result<Option<VariableObject>, EvalException> {
+        match self.0.header() {
+            StructureKind::Fields(names) => Ok(names
+                .iter()
+                .position(|k| k.as_ref() == name)
+                .map(|i| self.0[i].clone())),
+            StructureKind::Other(s) => s.get_value(name),
+        }
+    }
+
+    fn starlark_type(&self) -> String {
+        match self.0.header() {
+            StructureKind::Fields(names) => names.header().type_name.to_string(),
+            StructureKind::Other(s) => s.starlark_type(),
+        }
+    }
+
+    fn truth(&self) -> bool {
+        match self.0.header() {
+            StructureKind::Fields(names) => names.header().truth,
+            StructureKind::Other(s) => s.truth(),
+        }
+    }
+}
+
 // PORT: no Java counterpart (performance, baab60e9). Equal strings are indistinguishable.
-fn intern_var_str(s: &str) -> Arc<str> {
+fn intern_var_str(s: &str) -> ThinStr {
     if s.len() > 64 {
-        return Arc::from(s);
+        return ThinStr::new(s);
     }
     const SHARDS: usize = 32;
     const MAX_PER_SHARD: usize = 2048;
     static TABLE: std::sync::LazyLock<
-        [parking_lot::RwLock<blaze_util::FastHashSet<Arc<str>>>; SHARDS],
+        [parking_lot::RwLock<blaze_util::FastHashSet<ThinStr>>; SHARDS],
     > = std::sync::LazyLock::new(|| {
         std::array::from_fn(|_| parking_lot::RwLock::new(blaze_util::FastHashSet::default()))
     });
@@ -293,17 +369,17 @@ fn intern_var_str(s: &str) -> Arc<str> {
     s.hash(&mut h);
     let shard = &TABLE[(h.finish() as usize) & (SHARDS - 1)];
     if let Some(existing) = shard.read().get(s) {
-        return Arc::clone(existing);
+        return existing.clone();
     }
-    let arc: Arc<str> = Arc::from(s);
+    let new = ThinStr::new(s);
     let mut guard = shard.write();
     if let Some(existing) = guard.get(s) {
-        return Arc::clone(existing);
+        return existing.clone();
     }
     if guard.len() < MAX_PER_SHARD {
-        guard.insert(Arc::clone(&arc));
+        guard.insert(new.clone());
     }
-    arc
+    new
 }
 
 impl VariableObject {
@@ -313,16 +389,16 @@ impl VariableObject {
 
     /// A list of strings (Java `ImmutableList<String>`).
     pub fn string_list<S: AsRef<str>>(values: impl IntoIterator<Item = S>) -> VariableObject {
-        VariableObject::Iterable(Arc::new(
+        VariableObject::Iterable(
             values
                 .into_iter()
                 .map(|s| VariableObject::string(s.as_ref()))
                 .collect(),
-        ))
+        )
     }
 
     pub fn list(values: Vec<VariableObject>) -> VariableObject {
-        VariableObject::Iterable(Arc::new(values))
+        VariableObject::Iterable(ThinSlice::new(values))
     }
 }
 
@@ -337,7 +413,7 @@ impl PartialEq for VariableObject {
             (O::PathFragment(a), O::PathFragment(b)) => a == b,
             (O::Iterable(a), O::Iterable(b)) => a == b,
             (O::NestedSet(a), O::NestedSet(b)) => a == b,
-            (O::Structure(a), O::Structure(b)) => Arc::ptr_eq(a, b),
+            (O::Structure(a), O::Structure(b)) => StructureRef::ptr_eq(a, b),
             (O::Value(a), O::Value(b)) => a == b,
             _ => false,
         }
@@ -358,7 +434,7 @@ impl Hash for VariableObject {
             O::PathFragment(p) => p.hash(state),
             O::Iterable(v) => v.hash(state),
             O::NestedSet(n) => n.hash(state),
-            O::Structure(s) => (Arc::as_ptr(s) as *const () as usize).hash(state),
+            O::Structure(s) => s.address().hash(state),
             O::Value(v) => v.hash(state),
         }
     }
@@ -377,11 +453,11 @@ pub fn as_variable_value(o: &VariableObject) -> Option<VariableValue> {
         VariableObject::PathFragment(p) => Some(VariableValue::PathFragment(PathFragmentValue(
             (**p).clone(),
         ))),
-        VariableObject::Iterable(v) => {
-            Some(VariableValue::Sequence(Sequence { values: v.clone() }))
-        }
+        VariableObject::Iterable(v) => Some(VariableValue::Sequence(Sequence {
+            values: Values::List(v.clone()),
+        })),
         VariableObject::NestedSet(n) => Some(VariableValue::Sequence(Sequence {
-            values: n.to_list(),
+            values: Values::Expanded(n.to_list()),
         })),
         VariableObject::Structure(s) => Some(VariableValue::Structure(
             StarlarkStructureAdapter::new(s.clone()),
@@ -417,7 +493,7 @@ impl PartialEq for VariableValue {
             (V::Boolean(a), V::Boolean(b)) => a == b,
             (V::Artifact(a), V::Artifact(b)) => a == b,
             (V::PathFragment(a), V::PathFragment(b)) => a == b,
-            (V::Structure(a), V::Structure(b)) => Arc::ptr_eq(&a.val, &b.val),
+            (V::Structure(a), V::Structure(b)) => StructureRef::ptr_eq(&a.val, &b.val),
             (V::Custom(a), V::Custom(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
@@ -431,12 +507,12 @@ impl Hash for VariableValue {
         use VariableValue as V;
         std::mem::discriminant(self).hash(state);
         match self {
-            V::Sequence(s) => s.values.hash(state),
+            V::Sequence(s) => s.values().hash(state),
             V::String(s) => s.value.hash(state),
             V::Boolean(b) => b.value.hash(state),
             V::Artifact(a) => a.0.hash(state),
             V::PathFragment(p) => p.0.hash(state),
-            V::Structure(s) => (Arc::as_ptr(&s.val) as *const () as usize).hash(state),
+            V::Structure(s) => s.val.address().hash(state),
             V::Custom(c) => (Arc::as_ptr(c) as *const () as usize).hash(state),
         }
     }
@@ -602,7 +678,7 @@ impl VariableValue {
     pub fn is_truthy(&self) -> bool {
         match self {
             // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:600 CcToolchainVariables.Sequence.isTruthy
-            VariableValue::Sequence(s) => !s.values.is_empty(),
+            VariableValue::Sequence(s) => !s.values().is_empty(),
             // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:629 CcToolchainVariables.StringValue.isTruthy
             VariableValue::String(s) => !s.value.is_empty(),
             // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:656 CcToolchainVariables.BooleanValue.isTruthy
@@ -637,26 +713,44 @@ pub fn get_sequence_value(
 
 /// Sequence of arbitrary VariableValue objects.
 // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:587 CcToolchainVariables.Sequence
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Sequence {
-    values: Arc<Vec<VariableObject>>,
+    values: Values,
 }
+
+/// A list, or the memoized expansion of a nested set.
+#[derive(Clone, Debug)]
+enum Values {
+    List(ThinSlice<VariableObject>),
+    Expanded(Arc<Vec<VariableObject>>),
+}
+
+impl PartialEq for Sequence {
+    fn eq(&self, other: &Self) -> bool {
+        self.values() == other.values()
+    }
+}
+
+impl Eq for Sequence {}
 
 impl Sequence {
     pub fn new(values: Vec<VariableObject>) -> Sequence {
         Sequence {
-            values: Arc::new(values),
+            values: Values::List(ThinSlice::new(values)),
         }
     }
 
     pub fn values(&self) -> &[VariableObject] {
-        &self.values
+        match &self.values {
+            Values::List(v) => v,
+            Values::Expanded(v) => v,
+        }
     }
 
     // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:590 CcToolchainVariables.Sequence.getSequenceValue
     // PORT: `None` where Java's transform yields null (a `None` element).
     pub fn get_sequence_value(&self) -> Vec<Option<VariableValue>> {
-        self.values.iter().map(as_variable_value).collect()
+        self.values().iter().map(as_variable_value).collect()
     }
 }
 
@@ -664,12 +758,12 @@ impl Sequence {
 // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:611 CcToolchainVariables.StringValue
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StringValue {
-    value: Arc<str>,
+    value: ThinStr,
 }
 
 impl StringValue {
     // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:614 CcToolchainVariables.StringValue.<init>
-    pub fn new(value: impl Into<Arc<str>>) -> StringValue {
+    pub fn new(value: impl Into<ThinStr>) -> StringValue {
         StringValue {
             value: value.into(),
         }
@@ -709,12 +803,12 @@ pub struct PathFragmentValue(pub PathFragment);
 // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:848 CcToolchainVariables.StarlarkStructureAdapter
 #[derive(Clone, Debug)]
 pub struct StarlarkStructureAdapter {
-    val: Arc<dyn Structure>,
+    val: StructureRef,
 }
 
 impl StarlarkStructureAdapter {
     // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:851 CcToolchainVariables.StarlarkStructureAdapter.<init>
-    pub fn new(val: Arc<dyn Structure>) -> StarlarkStructureAdapter {
+    pub fn new(val: StructureRef) -> StarlarkStructureAdapter {
         StarlarkStructureAdapter { val }
     }
 
@@ -742,7 +836,7 @@ impl StarlarkStructureAdapter {
                             if let Some(children) = imp.get_tree_metadata(artifact) {
                                 for child in children {
                                     expanded_iterable.push(VariableObject::string(
-                                        &path_mapper.get_mapped_exec_path_string(&*child.0),
+                                        &path_mapper.get_mapped_exec_path_string(&*child),
                                     ));
                                 }
                             }
@@ -788,18 +882,32 @@ enum CachedVariable {
 
 /// Configured build variables usable by the toolchain configuration.
 // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:65 CcToolchainVariables
+// PORT: `SingleVariables` (CcToolchainVariables.java:1014) is a map with one variable that knows
+// its class.
 pub struct CcToolchainVariables {
-    kind: VariablesKind,
+    parent: Option<CcToolchainVariablesRef>,
+    schema: Schema,
+    /// At the positions of the names in the schema.
+    values: ThinSlice<VariableObject>,
     // Values in this cache are either VariableValue, String error message, or NULL_MARKER.
     //
     // It is initialized lazily.
     structured_variable_cache: Mutex<Option<Box<HashMap<String, CachedVariable>>>>,
 }
 
-enum VariablesKind {
-    Map(MapVariables),
-    Single(SingleVariables),
+/// The subclass of a [`CcToolchainVariables`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum VariablesClass {
+    Map,
+    Single,
 }
+
+/// The sorted names of the variables of an object, with its class.
+//
+// PORT: the sorted names with the values at the same positions stand for Java's `keyToIndex`
+// (built from `ImmutableList.sortedCopyOf` of the names, so a name's index is its position) and
+// `values` (performance, 43a077f9). Iteration is in name order, as Java's.
+type Schema = ThinSlice<Arc<str>, VariablesClass>;
 
 // PORT: no Java counterpart (performance, 43a077f9): interns the sorted name array, where Java
 // interns `keyToIndex`, built from the same sorted names, with `MapVariables.keyInterner`
@@ -807,16 +915,12 @@ enum VariablesKind {
 // (performance, 43a077f9). Unobservable: equal sorted name arrays are identical, and
 // `PartialEq for CcToolchainVariables` compares the names by content when the arrays are not
 // the same `Arc` (`ptr_eq || ==`), so a schema made again after a clear compares equal.
-fn intern_var_key_schema(sorted_keys: &[&str]) -> Arc<[Arc<str>]> {
+fn intern_var_key_schema(class: VariablesClass, sorted_keys: &[&str]) -> Schema {
     use std::collections::{HashMap, HashSet};
     use std::sync::{LazyLock, RwLock};
-    if sorted_keys.is_empty() {
-        static EMPTY: LazyLock<Arc<[Arc<str>]>> = LazyLock::new(|| Arc::from(Vec::new()));
-        return EMPTY.clone();
-    }
     static NAMES: LazyLock<RwLock<HashSet<Arc<str>>>> =
         LazyLock::new(|| RwLock::new(HashSet::default()));
-    static SCHEMAS: LazyLock<RwLock<HashMap<Vec<Arc<str>>, Arc<[Arc<str>]>>>> =
+    static SCHEMAS: LazyLock<RwLock<HashMap<(VariablesClass, Vec<Arc<str>>), Schema>>> =
         LazyLock::new(|| RwLock::new(HashMap::default()));
     let intern_name = |s: &str| -> Arc<str> {
         if let Ok(read) = NAMES.read()
@@ -836,60 +940,41 @@ fn intern_var_key_schema(sorted_keys: &[&str]) -> Arc<[Arc<str>]> {
         }
         arc
     };
-    let key_vec: Vec<Arc<str>> = sorted_keys.iter().map(|s| intern_name(s)).collect();
+    let names: Vec<Arc<str>> = sorted_keys.iter().map(|s| intern_name(s)).collect();
+    let key = (class, names);
     if let Ok(read) = SCHEMAS.read()
-        && let Some(existing) = read.get(&key_vec)
+        && let Some(existing) = read.get(&key)
     {
         return existing.clone();
     }
-    let schema: Arc<[Arc<str>]> = Arc::from(key_vec.as_slice());
+    let schema = ThinSlice::with_header(class, key.1.clone());
     if let Ok(mut write) = SCHEMAS.write() {
-        if let Some(existing) = write.get(&key_vec) {
+        if let Some(existing) = write.get(&key) {
             return existing.clone();
         }
         if write.len() >= 4_096 {
             write.clear();
         }
-        write.insert(key_vec, schema.clone());
+        write.insert(key, schema.clone());
     }
     schema
 }
 
 /// Java: `CcToolchainVariables.MapVariables`.
-// Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:917 CcToolchainVariables.MapVariables
-// PORT: the sorted names with the values at the same positions stand for Java's `keyToIndex`
-// (built from `ImmutableList.sortedCopyOf` of the names, so a name's index is its position) and
-// `values` (performance, 43a077f9). Iteration is in name order, as Java's.
-struct MapVariables {
-    parent: Option<CcToolchainVariablesRef>,
-    /// Sorted variable names, interned and shared across actions with the same variable set.
-    keys: Arc<[Arc<str>]>,
-    /// Exact-sized values parallel to `keys`.
-    values: Box<[VariableObject]>,
-}
-
-/// Java: `CcToolchainVariables.SingleVariables`.
-// Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:1014 CcToolchainVariables.SingleVariables
-struct SingleVariables {
-    parent: Option<CcToolchainVariablesRef>,
-    name: String,
-    variable_value: VariableObject,
-}
-
 impl fmt::Debug for CcToolchainVariables {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.kind {
-            VariablesKind::Map(m) => f
+        match self.schema.header() {
+            VariablesClass::Map => f
                 .debug_struct("MapVariables")
-                .field("parent", &m.parent)
-                .field("keys", &m.keys)
-                .field("values", &m.values)
+                .field("parent", &self.parent)
+                .field("keys", &self.schema)
+                .field("values", &self.values)
                 .finish(),
-            VariablesKind::Single(s) => f
+            VariablesClass::Single => f
                 .debug_struct("SingleVariables")
-                .field("parent", &s.parent)
-                .field("name", &s.name)
-                .field("value", &s.variable_value)
+                .field("parent", &self.parent)
+                .field("name", &self.schema[0])
+                .field("value", &self.values[0])
                 .finish(),
         }
     }
@@ -913,19 +998,9 @@ impl PartialEq for CcToolchainVariables {
         if std::ptr::eq(self, other) {
             return true;
         }
-        match (&self.kind, &other.kind) {
-            (VariablesKind::Map(a), VariablesKind::Map(b)) => {
-                same_parent(&a.parent, &b.parent)
-                    && (Arc::ptr_eq(&a.keys, &b.keys) || a.keys == b.keys)
-                    && a.values == b.values
-            }
-            (VariablesKind::Single(a), VariablesKind::Single(b)) => {
-                same_parent(&a.parent, &b.parent)
-                    && a.name == b.name
-                    && a.variable_value == b.variable_value
-            }
-            _ => false,
-        }
+        same_parent(&self.parent, &other.parent)
+            && self.schema == other.schema
+            && self.values == other.values
     }
 }
 
@@ -935,17 +1010,23 @@ impl CcToolchainVariables {
     // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:917 CcToolchainVariables.MapVariables
     // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:1014 CcToolchainVariables.SingleVariables
     pub fn java_class_simple_name(&self) -> &'static str {
-        match self.kind {
-            VariablesKind::Map(_) => "MapVariables",
-            VariablesKind::Single(_) => "SingleVariables",
+        match self.schema.header() {
+            VariablesClass::Map => "MapVariables",
+            VariablesClass::Single => "SingleVariables",
         }
     }
 
-    fn from_kind(kind: VariablesKind) -> CcToolchainVariables {
-        CcToolchainVariables {
-            kind,
+    fn of(
+        parent: Option<CcToolchainVariablesRef>,
+        schema: Schema,
+        values: Vec<VariableObject>,
+    ) -> CcToolchainVariablesRef {
+        Arc::new(CcToolchainVariables {
+            parent,
+            schema,
+            values: ThinSlice::new(values),
             structured_variable_cache: Mutex::new(None),
-        }
+        })
     }
 
     /// Returns an empty variables instance.
@@ -978,19 +1059,13 @@ impl CcToolchainVariables {
         // ImmutableList.sortedCopyOf: natural String order.
         // PORT: Rust byte order equals Java's UTF-16 order for BMP-only strings.
         sorted_keys.sort();
-        let keys = intern_var_key_schema(&sorted_keys);
+        let schema = intern_var_key_schema(VariablesClass::Map, &sorted_keys);
         let mut values = Vec::with_capacity(sorted_keys.len());
         for key in sorted_keys {
             // PORT: Depset values are unwrapped by the Starlark layer before they reach here.
             values.push(variables_map[key].clone());
         }
-        Arc::new(CcToolchainVariables::from_kind(VariablesKind::Map(
-            MapVariables {
-                parent,
-                keys,
-                values: values.into_boxed_slice(),
-            },
-        )))
+        CcToolchainVariables::of(parent, schema, values)
     }
 
     /// Java: `new SingleVariables(parent, name, variableValue)`.
@@ -1000,13 +1075,8 @@ impl CcToolchainVariables {
         name: &str,
         variable_value: VariableObject,
     ) -> CcToolchainVariablesRef {
-        Arc::new(CcToolchainVariables::from_kind(VariablesKind::Single(
-            SingleVariables {
-                parent,
-                name: name.to_string(),
-                variable_value,
-            },
-        )))
+        let schema = intern_var_key_schema(VariablesClass::Single, &[name]);
+        CcToolchainVariables::of(parent, schema, vec![variable_value])
     }
 
     /// Retrieves a string sequence variable named `variable_name` from `variables` and converts
@@ -1218,50 +1288,26 @@ impl CcToolchainVariables {
     // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:958 CcToolchainVariables.MapVariables.getVariableKeys
     // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:1026 CcToolchainVariables.SingleVariables.getVariableKeys
     pub fn get_variable_keys(&self) -> Vec<String> {
-        match &self.kind {
-            VariablesKind::Map(m) => m.keys.iter().map(|k| k.as_ref().to_owned()).collect(),
-            VariablesKind::Single(s) => vec![s.name.clone()],
-        }
+        self.schema.iter().map(|k| k.as_ref().to_owned()).collect()
     }
 
     // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:963 CcToolchainVariables.MapVariables.addVariablesToMap
     // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:1031 CcToolchainVariables.SingleVariables.addVariablesToMap
     fn add_variables_to_map(&self, variables_map: &mut IndexMap<String, VariableObject>) {
-        match &self.kind {
-            VariablesKind::Map(m) => {
-                for (key, value) in m.keys.iter().zip(m.values.iter()) {
-                    variables_map.insert(key.as_ref().to_owned(), value.clone());
-                }
-            }
-            VariablesKind::Single(s) => {
-                variables_map.insert(s.name.clone(), s.variable_value.clone());
-            }
+        for (key, value) in self.schema.iter().zip(self.values.iter()) {
+            variables_map.insert(key.as_ref().to_owned(), value.clone());
         }
     }
 
     // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:971 CcToolchainVariables.MapVariables.getNonStructuredVariable
     // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:1037 CcToolchainVariables.SingleVariables.getNonStructuredVariable
     fn get_non_structured_variable(&self, name: &str) -> Option<VariableValue> {
-        match &self.kind {
-            VariablesKind::Map(m) => {
-                if let Ok(index) = m.keys.binary_search_by(|k| k.as_ref().cmp(name)) {
-                    return as_variable_value(&m.values[index]);
-                }
-                if let Some(parent) = &m.parent {
-                    return parent.get_non_structured_variable(name);
-                }
-                None
-            }
-            VariablesKind::Single(s) => {
-                if s.name == name {
-                    return as_variable_value(&s.variable_value);
-                }
-                match &s.parent {
-                    None => None,
-                    Some(parent) => parent.get_non_structured_variable(name),
-                }
-            }
+        if let Ok(index) = self.schema.binary_search_by(|k| k.as_ref().cmp(name)) {
+            return as_variable_value(&self.values[index]);
         }
+        self.parent
+            .as_ref()
+            .and_then(|parent| parent.get_non_structured_variable(name))
     }
 }
 

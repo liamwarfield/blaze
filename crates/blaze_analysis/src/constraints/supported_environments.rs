@@ -2,6 +2,7 @@
 //! `analysis/constraints/SupportedEnvironments.java`.
 
 use std::any::Any;
+use std::sync::{Arc, LazyLock};
 
 use blaze_cmdline::Label;
 use blaze_packages::target::Target;
@@ -66,12 +67,15 @@ pub struct SupportedEnvironments {
 impl SupportedEnvironments {
     /// Java `SupportedEnvironments.EMPTY`.
     // Java: com/google/devtools/build/lib/analysis/constraints/SupportedEnvironments.java:26 SupportedEnvironments.EMPTY
-    pub fn empty() -> SupportedEnvironments {
-        SupportedEnvironments {
-            static_environments: EnvironmentCollection::empty(),
-            refined_environments: EnvironmentCollection::empty(),
-            removed_environment_culprits: IndexMap::new(),
-        }
+    pub fn empty() -> Arc<SupportedEnvironments> {
+        static EMPTY: LazyLock<Arc<SupportedEnvironments>> = LazyLock::new(|| {
+            Arc::new(SupportedEnvironments {
+                static_environments: EnvironmentCollection::empty(),
+                refined_environments: EnvironmentCollection::empty(),
+                removed_environment_culprits: IndexMap::new(),
+            })
+        });
+        EMPTY.clone()
     }
 
     // Java: com/google/devtools/build/lib/analysis/constraints/SupportedEnvironments.java:30 SupportedEnvironments.create
@@ -79,18 +83,18 @@ impl SupportedEnvironments {
         static_environments: EnvironmentCollection,
         refined_environments: EnvironmentCollection,
         removed_environment_culprits: IndexMap<Label, RemovedEnvironmentCulprit>,
-    ) -> SupportedEnvironments {
+    ) -> Arc<SupportedEnvironments> {
         if static_environments.is_empty()
             && refined_environments.is_empty()
             && removed_environment_culprits.is_empty()
         {
             return SupportedEnvironments::empty();
         }
-        SupportedEnvironments {
+        Arc::new(SupportedEnvironments {
             static_environments,
             refined_environments,
             removed_environment_culprits,
-        }
+        })
     }
 
     /// Returns the set of environments this rule supports, as defined by its attributes.

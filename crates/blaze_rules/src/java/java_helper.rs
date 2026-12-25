@@ -3,6 +3,9 @@
 // PORT: `private JavaHelper() {}` only prevents instantiation; the Rust module has no type.
 // Java: com/google/devtools/build/lib/rules/java/JavaHelper.java:35 JavaHelper.<init>
 
+use std::collections::HashSet;
+use std::sync::{Arc, LazyLock};
+
 use blaze_actions::Artifact;
 use blaze_analysis::rule::RuleContext;
 use blaze_analysis::rule::config_util;
@@ -11,6 +14,7 @@ use blaze_collect::{NestedSet, NestedSetBuilder, Order};
 use blaze_packages::attribute::AttributeMap;
 use blaze_packages::types::{AttrValue, Type};
 use blaze_vfs::PathFragment;
+use parking_lot::Mutex;
 
 use super::java_semantics::JavaSemantics;
 
@@ -35,6 +39,25 @@ pub fn tokenize_java_options<S: AsRef<str>>(in_opts: &[S]) -> Vec<String> {
     // The body is in blaze_build_config, below this crate, where the Java configuration fragment
     // uses it too.
     blaze_build_config::fragments::java_configuration::tokenize_java_options(in_opts)
+}
+
+/// `opts`, or an equal list made before: nearly all targets are compiled with one of a few lists
+/// of options, and three objects of each compile action keep them.
+///
+/// PORT: no Java counterpart (memory).
+pub fn share_javac_opts(opts: Vec<String>) -> Arc<Vec<String>> {
+    static SHARED: LazyLock<Mutex<HashSet<Arc<Vec<String>>>>> = LazyLock::new(Mutex::default);
+    const MAX_SHARED: usize = 256;
+    let mut shared = SHARED.lock();
+    if let Some(found) = shared.get(&opts) {
+        return found.clone();
+    }
+    if shared.len() >= MAX_SHARED {
+        shared.clear();
+    }
+    let opts = Arc::new(opts);
+    shared.insert(opts.clone());
+    opts
 }
 
 /// De-tokenizes a collection of `javac` options into a NestedSet.

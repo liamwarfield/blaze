@@ -509,7 +509,7 @@ pub fn apply_rule_transition(
         .clone();
     let transition_data = RuleTransitionData::create(
         rule.clone(),
-        Arc::new(config_conditions.as_providers().clone()),
+        config_conditions.as_providers().clone(),
         configuration_key.get_options_checksum().to_owned(),
     );
     let rule_transition: ConfigurationTransition = create_rule_transition_with_trimming(

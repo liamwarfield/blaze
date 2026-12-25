@@ -53,6 +53,9 @@ struct ArtifactInner {
     kind: ArtifactKind,
 }
 
+// Kept by the million.
+const _: () = assert!(std::mem::size_of::<ArtifactInner>() <= 48);
+
 enum ArtifactKind {
     // Java: com/google/devtools/build/lib/actions/Artifact.java:754 Artifact.SourceArtifact
     Source { owner: ArtifactOwner },
@@ -98,11 +101,18 @@ fn decode_generating_action(owner_key: &ActionLookupKeyRef, raw: u64) -> Option<
 struct DerivedData {
     owner_key: ActionLookupKeyRef,
     generating_action: AtomicU64,
-    class: DerivedClass,
+    /// `None` for [`DerivedClass::Derived`], which nearly all derived artifacts are.
+    class: Option<Box<DerivedClass>>,
+}
+
+impl DerivedData {
+    fn class(&self) -> &DerivedClass {
+        self.class.as_deref().unwrap_or(&DerivedClass::Derived)
+    }
 }
 
 // Java: com/google/devtools/build/lib/actions/Artifact.java:1056 Artifact.TreeFileArtifact
-// PORT: the fields of `TreeFileArtifact`, boxed out of `DerivedClass` (performance, baab60e9).
+// PORT: the fields of `TreeFileArtifact`.
 struct TreeFileData {
     parent: Artifact,
     parent_relative_path: PathFragment,
@@ -114,7 +124,7 @@ enum DerivedClass {
     // Java: com/google/devtools/build/lib/actions/Artifact.java:840 Artifact.SpecialArtifact
     Special(SpecialArtifactType),
     // Java: com/google/devtools/build/lib/actions/Artifact.java:1056 Artifact.TreeFileArtifact
-    TreeFile(Box<TreeFileData>),
+    TreeFile(TreeFileData),
     // Java: com/google/devtools/build/lib/actions/Artifact.java:933 Artifact.ArchivedTreeArtifact
     ArchivedTree { tree_artifact: Artifact },
 }
@@ -195,7 +205,10 @@ impl Artifact {
             kind: ArtifactKind::Derived(DerivedData {
                 owner_key,
                 generating_action: AtomicU64::new(raw),
-                class,
+                class: match class {
+                    DerivedClass::Derived => None,
+                    other => Some(Box::new(other)),
+                },
             }),
         }))
     }
@@ -268,10 +281,10 @@ impl Artifact {
             exec_path,
             owner_key,
             generating_action_key,
-            DerivedClass::TreeFile(Box::new(TreeFileData {
+            DerivedClass::TreeFile(TreeFileData {
                 parent: parent.clone(),
                 parent_relative_path: parent_relative_path.clone(),
-            })),
+            }),
         );
         check_argument!(
             parent.is_tree_artifact(),
@@ -354,7 +367,7 @@ impl Artifact {
     pub fn artifact_class(&self) -> ArtifactClass {
         match &self.0.kind {
             ArtifactKind::Source { .. } => ArtifactClass::SourceArtifact,
-            ArtifactKind::Derived(d) => match d.class {
+            ArtifactKind::Derived(d) => match d.class() {
                 DerivedClass::Derived => ArtifactClass::DerivedArtifact,
                 DerivedClass::Special(_) => ArtifactClass::SpecialArtifact,
                 DerivedClass::TreeFile(_) => ArtifactClass::TreeFileArtifact,
@@ -376,11 +389,8 @@ impl Artifact {
     /// `SpecialArtifact.getSpecialArtifactType()`; `None` for other classes.
     // Java: com/google/devtools/build/lib/actions/Artifact.java:898 SpecialArtifact.getSpecialArtifactType
     pub fn get_special_artifact_type(&self) -> Option<SpecialArtifactType> {
-        match &self.0.kind {
-            ArtifactKind::Derived(DerivedData {
-                class: DerivedClass::Special(t),
-                ..
-            }) => Some(*t),
+        match self.derived()?.class() {
+            DerivedClass::Special(t) => Some(*t),
             _ => None,
         }
     }
@@ -495,7 +505,7 @@ impl Artifact {
     // Java: com/google/devtools/build/lib/actions/Artifact.java:950 Artifact.ArchivedTreeArtifact.getParent
     // Java: com/google/devtools/build/lib/actions/Artifact.java:1137 Artifact.TreeFileArtifact.getParent
     pub fn get_parent(&self) -> Option<&Artifact> {
-        match self.derived().map(|d| &d.class) {
+        match self.derived().map(DerivedData::class) {
             Some(DerivedClass::TreeFile(tf)) => Some(&tf.parent),
             Some(DerivedClass::ArchivedTree { tree_artifact }) => Some(tree_artifact),
             _ => None,
@@ -667,7 +677,7 @@ impl Artifact {
     // Java: com/google/devtools/build/lib/actions/Artifact.java:544 Artifact.getParentRelativePath
     // Java: com/google/devtools/build/lib/actions/Artifact.java:1142 Artifact.TreeFileArtifact.getParentRelativePath
     pub fn get_parent_relative_path(&self) -> Option<PathFragment> {
-        match self.derived().map(|d| &d.class) {
+        match self.derived().map(DerivedData::class) {
             Some(DerivedClass::TreeFile(tf)) => Some(tf.parent_relative_path.clone()),
             // Java: com/google/devtools/build/lib/actions/Artifact.java:888 SpecialArtifact.getParentRelativePath
             Some(DerivedClass::Special(_)) => None,
@@ -679,7 +689,7 @@ impl Artifact {
     /// files. `Err` with Starlark's message for other artifacts.
     // Java: com/google/devtools/build/lib/actions/Artifact.java:549 Artifact.getTreeRelativePathString
     pub fn get_tree_relative_path_string(&self) -> Result<String, String> {
-        match self.derived().map(|d| &d.class) {
+        match self.derived().map(DerivedData::class) {
             // Java: com/google/devtools/build/lib/actions/Artifact.java:1148 TreeFileArtifact.getTreeRelativePathString
             Some(DerivedClass::TreeFile(tf)) => {
                 Ok(tf.parent_relative_path.get_path_string().to_string())
@@ -725,7 +735,7 @@ impl Artifact {
     pub fn is_child_of_declared_directory(&self) -> bool {
         match self.derived() {
             // Java: com/google/devtools/build/lib/actions/Artifact.java:1153 TreeFileArtifact.isChildOfDeclaredDirectory
-            Some(d) if matches!(d.class, DerivedClass::TreeFile(_)) => {
+            Some(d) if matches!(d.class(), DerivedClass::TreeFile(_)) => {
                 !is_action_template_expansion_key(&d.owner_key)
             }
             _ => false,

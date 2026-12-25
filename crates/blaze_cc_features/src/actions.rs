@@ -36,33 +36,93 @@ pub trait Artifact: Send + Sync + fmt::Debug {
     fn artifact_equals(&self, other: &dyn Artifact) -> bool;
     /// Java: `Artifact.hashCode` (any hash consistent with [`Artifact::artifact_equals`]).
     fn artifact_hash(&self) -> u64;
-    /// The implementing value, for adapters that hand the real artifact back to their own
-    /// crate (Java has one `Artifact` class; the stand-in trait needs a downcast).
-    fn as_any(&self) -> Option<&dyn std::any::Any> {
-        None
-    }
 }
 
 /// Shared handle to an [`Artifact`] with Java's `equals`/`hashCode`.
 #[derive(Clone, Debug)]
-pub struct ArtifactRef(pub Arc<dyn Artifact>);
+pub struct ArtifactRef(Handle);
+
+/// The real artifact is held as it is, without an allocation of its own.
+#[derive(Clone, Debug)]
+enum Handle {
+    Real(blaze_actions::Artifact),
+    /// Another implementation (tests).
+    Other(Arc<Box<dyn Artifact>>),
+}
 
 impl ArtifactRef {
     pub fn new<A: Artifact + 'static>(artifact: A) -> ArtifactRef {
-        ArtifactRef(Arc::new(artifact))
+        ArtifactRef(Handle::Other(Arc::new(Box::new(artifact))))
+    }
+
+    pub fn of(artifact: blaze_actions::Artifact) -> ArtifactRef {
+        ArtifactRef(Handle::Real(artifact))
+    }
+
+    /// The real artifact, if this is one.
+    pub fn real(&self) -> Option<&blaze_actions::Artifact> {
+        match &self.0 {
+            Handle::Real(a) => Some(a),
+            Handle::Other(_) => None,
+        }
     }
 }
 
 impl std::ops::Deref for ArtifactRef {
     type Target = dyn Artifact;
     fn deref(&self) -> &(dyn Artifact + 'static) {
-        &*self.0
+        match &self.0 {
+            Handle::Real(a) => a,
+            Handle::Other(a) => &***a,
+        }
+    }
+}
+
+/// PORT: Java has one `Artifact` class; the view this crate has of it delegates to the real one.
+impl Artifact for blaze_actions::Artifact {
+    fn get_exec_path(&self) -> PathFragment {
+        self.get_exec_path().clone()
+    }
+
+    fn get_exec_path_string(&self) -> String {
+        self.get_exec_path_string().to_owned()
+    }
+
+    fn is_tree_artifact(&self) -> bool {
+        self.is_tree_artifact()
+    }
+
+    fn is_source_artifact(&self) -> bool {
+        self.is_source_artifact()
+    }
+
+    fn pretty_print(&self) -> String {
+        self.pretty_print()
+    }
+
+    // PORT: the trait gives no downcast; two artifacts are equal when the real artifacts' hashes
+    // (std `Hash` of `blaze_actions::Artifact`, consistent with its `Eq`) and exec paths agree.
+    fn artifact_equals(&self, other: &dyn Artifact) -> bool {
+        other.get_exec_path() == *self.get_exec_path()
+            && other.artifact_hash() == self.artifact_hash()
+    }
+
+    /// Java `hashCode()` of the artifact (any hash consistent with `equals`).
+    fn artifact_hash(&self) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.hash(&mut h);
+        h.finish()
     }
 }
 
 impl PartialEq for ArtifactRef {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || self.0.artifact_equals(&*other.0)
+        let same = match (&self.0, &other.0) {
+            (Handle::Real(a), Handle::Real(b)) => blaze_actions::Artifact::ptr_eq(a, b),
+            (Handle::Other(a), Handle::Other(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        same || self.artifact_equals(&**other)
     }
 }
 
@@ -70,7 +130,7 @@ impl Eq for ArtifactRef {}
 
 impl Hash for ArtifactRef {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        state.write_u64(self.0.artifact_hash());
+        state.write_u64(self.artifact_hash());
     }
 }
 

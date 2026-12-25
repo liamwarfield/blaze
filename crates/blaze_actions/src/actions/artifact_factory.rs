@@ -47,11 +47,41 @@ impl Entry {
 /// The source artifact cache, keyed case-insensitively on the exec path.
 // Java: com/google/devtools/build/lib/actions/ArtifactFactory.java:60 ArtifactFactory.SourceArtifactCache
 // PORT: Java's ConcurrentSkipListMap with its case-insensitive comparator holds an Entry or a list
-// of Entries per equivalence class of the comparator; a map from the class's key
-// ([`case_insensitive_key`]) to a Vec of entries has the same lookups.
+// of Entries per equivalence class of the comparator; a map from the hash of the class's key
+// ([`case_insensitive_key`]) to the entries with it has the same lookups (each entry's own path
+// is compared: two classes may have one hash). There is an entry for every source file.
 struct SourceArtifactCache {
-    path_to_source_artifact: BTreeMap<String, Vec<Entry>>,
+    path_to_source_artifact: blaze_util::FastHashMap<u64, Entries>,
     build_id: i32,
+}
+
+/// The entries of the paths with one hash.
+enum Entries {
+    One(Entry),
+    More(Vec<Entry>),
+}
+
+impl Entries {
+    fn as_slice(&self) -> &[Entry] {
+        match self {
+            Entries::One(e) => std::slice::from_ref(e),
+            Entries::More(v) => v,
+        }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [Entry] {
+        match self {
+            Entries::One(e) => std::slice::from_mut(e),
+            Entries::More(v) => v,
+        }
+    }
+
+    fn push(&mut self, entry: Entry) {
+        match self {
+            Entries::One(e) => *self = Entries::More(vec![e.clone(), entry]),
+            Entries::More(v) => v.push(entry),
+        }
+    }
 }
 
 /// The key of `exec_path`'s equivalence class under the map's comparator,
@@ -62,10 +92,21 @@ struct SourceArtifactCache {
 /// are two different byte sequences that are not UTF-8 (both become U+FFFD).
 // Java: com/google/devtools/build/lib/actions/ArtifactFactory.java:81 SourceArtifactCache.pathToSourceArtifact
 fn case_insensitive_key(exec_path: &PathFragment) -> String {
+    if exec_path.get_path_string().is_ascii() {
+        return exec_path.get_path_string().to_ascii_lowercase();
+    }
     blaze_util::string_encoding::internal_to_unicode(exec_path.get_path_string())
         .chars()
         .map(java_case_insensitive_fold)
         .collect()
+}
+
+/// The hash of `exec_path`'s [`case_insensitive_key`].
+fn case_insensitive_hash(exec_path: &PathFragment) -> u64 {
+    std::hash::BuildHasher::hash_one(
+        &blaze_util::FastFixedState::default(),
+        case_insensitive_key(exec_path).as_str(),
+    )
 }
 
 /// `Character.toLowerCase(Character.toUpperCase(c))` for one UTF-16 unit of
@@ -98,7 +139,7 @@ fn java_case_insensitive_fold(c: char) -> char {
 impl SourceArtifactCache {
     fn new() -> Self {
         SourceArtifactCache {
-            path_to_source_artifact: BTreeMap::new(),
+            path_to_source_artifact: blaze_util::FastHashMap::default(),
             build_id: -1,
         }
     }
@@ -106,7 +147,8 @@ impl SourceArtifactCache {
     // Java: com/google/devtools/build/lib/actions/ArtifactFactory.java:111 SourceArtifactCache.getEntry
     fn get_entry(&self, exec_path: &PathFragment) -> Option<&Entry> {
         self.path_to_source_artifact
-            .get(&case_insensitive_key(exec_path))?
+            .get(&case_insensitive_hash(exec_path))?
+            .as_slice()
             .iter()
             .find(|e| e.artifact.get_exec_path() == exec_path)
     }
@@ -119,20 +161,29 @@ impl SourceArtifactCache {
         f: impl FnOnce(Option<&Entry>, i32) -> Entry,
     ) -> Entry {
         let build_id = self.build_id;
-        let entries = self
+        match self
             .path_to_source_artifact
-            .entry(case_insensitive_key(exec_path))
-            .or_default();
-        for e in entries.iter_mut() {
-            if e.artifact.get_exec_path() == exec_path {
-                let new_entry = f(Some(e), build_id);
-                *e = new_entry.clone();
-                return new_entry;
+            .entry(case_insensitive_hash(exec_path))
+        {
+            std::collections::hash_map::Entry::Vacant(place) => {
+                let new_entry = f(None, build_id);
+                place.insert(Entries::One(new_entry.clone()));
+                new_entry
+            }
+            std::collections::hash_map::Entry::Occupied(mut place) => {
+                let entries = place.get_mut();
+                for e in entries.as_mut_slice() {
+                    if e.artifact.get_exec_path() == exec_path {
+                        let new_entry = f(Some(e), build_id);
+                        *e = new_entry.clone();
+                        return new_entry;
+                    }
+                }
+                let new_entry = f(None, build_id);
+                entries.push(new_entry.clone());
+                new_entry
             }
         }
-        let new_entry = f(None, build_id);
-        entries.push(new_entry.clone());
-        new_entry
     }
 
     // Java: com/google/devtools/build/lib/actions/ArtifactFactory.java:162 SourceArtifactCache.getArtifact
@@ -150,10 +201,14 @@ impl SourceArtifactCache {
 
     // Java: com/google/devtools/build/lib/actions/ArtifactFactory.java:187 SourceArtifactCache.getEntriesWithAsciiCaseInsensitivePath
     fn get_entries_with_ascii_case_insensitive_path(&self, exec_path: &PathFragment) -> Vec<Entry> {
+        let key = case_insensitive_key(exec_path);
         self.path_to_source_artifact
-            .get(&case_insensitive_key(exec_path))
+            .get(&case_insensitive_hash(exec_path))
+            .map_or(&[][..], Entries::as_slice)
+            .iter()
+            .filter(|e| case_insensitive_key(e.artifact.get_exec_path()) == key)
             .cloned()
-            .unwrap_or_default()
+            .collect()
     }
 
     // Java: com/google/devtools/build/lib/actions/ArtifactFactory.java:210 SourceArtifactCache.getValidArtifactsWithAsciiCaseInsensitivePath

@@ -1,5 +1,7 @@
 //! Port of `analysis/config/ConfigConditions.java`.
 
+use std::sync::{Arc, LazyLock};
+
 use blaze_cmdline::Label;
 use blaze_packages::starlark_defs::platform_common::CONSTRAINT_VALUE_INFO;
 use indexmap::IndexMap;
@@ -19,7 +21,7 @@ use crate::platform::platform_info::PlatformInfo;
 #[derive(Clone, Debug, Default)]
 pub struct ConfigConditions {
     as_configured_targets: IndexMap<Label, ConfiguredTargetAndData>,
-    as_providers: IndexMap<Label, ConfigMatchingProvider>,
+    as_providers: Arc<IndexMap<Label, ConfigMatchingProvider>>,
 }
 
 /// Exception for when a `select()` has an invalid key (for example, wrong target type).
@@ -36,14 +38,28 @@ impl ConfigConditions {
     ) -> ConfigConditions {
         ConfigConditions {
             as_configured_targets,
-            as_providers,
+            as_providers: if as_providers.is_empty() {
+                Self::no_providers()
+            } else {
+                Arc::new(as_providers)
+            },
         }
     }
 
     /// Java `ConfigConditions.EMPTY`.
     // Java: com/google/devtools/build/lib/analysis/config/ConfigConditions.java:52 ConfigConditions.EMPTY
     pub fn empty() -> ConfigConditions {
-        ConfigConditions::default()
+        ConfigConditions {
+            as_configured_targets: IndexMap::new(),
+            as_providers: Self::no_providers(),
+        }
+    }
+
+    /// The one empty map (most targets have no `select()`).
+    fn no_providers() -> Arc<IndexMap<Label, ConfigMatchingProvider>> {
+        static EMPTY: LazyLock<Arc<IndexMap<Label, ConfigMatchingProvider>>> =
+            LazyLock::new(Arc::default);
+        EMPTY.clone()
     }
 
     /// Java `Objects.equals(configConditions, ConfigConditions.EMPTY)`.
@@ -58,7 +74,7 @@ impl ConfigConditions {
         &self.as_configured_targets
     }
 
-    pub fn as_providers(&self) -> &IndexMap<Label, ConfigMatchingProvider> {
+    pub fn as_providers(&self) -> &Arc<IndexMap<Label, ConfigMatchingProvider>> {
         &self.as_providers
     }
 

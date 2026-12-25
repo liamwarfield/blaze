@@ -139,9 +139,7 @@ impl Order {
 
     /// Returns an empty set of the given ordering.
     // Java: com/google/devtools/build/lib/collect/nestedset/Order.java:151 Order.emptySet
-    // PORT: Java keeps one shared empty instance per order. Rust cannot keep a generic static per
-    // element type, so each call allocates a new empty set; all empty sets are still equal under
-    // shallowEquals and isEmpty, which is what callers observe.
+    // PORT: one node per order for every element type, as in Java (`nested_set.rs`).
     pub fn empty_set<E>(self) -> NestedSet<E> {
         NestedSet::new_empty(self)
     }

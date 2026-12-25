@@ -57,7 +57,7 @@ pub struct JavaCompileExtraActionInfoSupplier {
     /// The set of explicit Java source files to compile.
     source_files: IndexSet<Artifact>,
     /// The compiler options to pass to javac.
-    javac_opts: Vec<String>,
+    javac_opts: Arc<Vec<String>>,
 }
 
 impl JavaCompileExtraActionInfoSupplier {
@@ -76,7 +76,7 @@ impl JavaCompileExtraActionInfoSupplier {
             classpath: exec_paths(&mut self.classpath_entries.to_list().iter()),
             bootclasspath: exec_paths(&mut self.bootclasspath_entries.to_list().iter()),
             sourcepath: exec_paths(&mut self.source_jars.iter()),
-            javac_opt: self.javac_opts.clone(),
+            javac_opt: self.javac_opts.to_vec(),
             processor: self.processor_names.to_list().iter().cloned().collect(),
             processorpath: exec_paths(&mut self.processor_path.to_list().iter()),
             outputjar: Some(self.output_jar.get_exec_path_string().to_owned()),
@@ -239,7 +239,7 @@ pub struct JavaCompileActionBuilder<'a, 'v> {
     fix_deps_tool: String,
     direct_jars: NestedSet<Artifact>,
     compile_time_dependency_artifacts: NestedSet<Artifact>,
-    javac_opts: Vec<String>,
+    javac_opts: Arc<Vec<String>>,
     utf8_environment: Option<IndexMap<String, String>>,
     execution_info: IndexMap<String, String>,
     compress_jar: bool,
@@ -279,7 +279,7 @@ impl<'a, 'v> JavaCompileActionBuilder<'a, 'v> {
             fix_deps_tool: "add_dep".to_owned(),
             direct_jars: NestedSetBuilder::empty_set(Order::NAIVE_LINK_ORDER),
             compile_time_dependency_artifacts: NestedSetBuilder::empty_set(Order::STABLE_ORDER),
-            javac_opts: Vec::new(),
+            javac_opts: Arc::default(),
             utf8_environment: None,
             execution_info: IndexMap::new(),
             compress_jar: false,
@@ -452,7 +452,7 @@ impl<'a, 'v> JavaCompileActionBuilder<'a, 'v> {
     fn build_param_file_contents(
         &self,
         outputs: &JavaCompileOutputs,
-        javac_opts: &[String],
+        javac_opts: &Arc<Vec<String>>,
     ) -> starlark::Result<CustomCommandLine> {
         let mut result = CustomCommandLine::builder();
 
@@ -484,7 +484,7 @@ impl<'a, 'v> JavaCompileActionBuilder<'a, 'v> {
             // Java: com/google/devtools/build/lib/rules/java/JavaCompileActionBuilder.java:304 JavaCompileActionBuilder.buildParamFileContents
             result
                 .add("--javacopts")
-                .add_object_iterable(javac_opts.to_vec());
+                .add_object_iterable(javac_opts.clone());
             // terminate --javacopts with `--` to support javac flags that start with `--`
             result.add("--");
         }
@@ -591,7 +591,7 @@ impl<'a, 'v> JavaCompileActionBuilder<'a, 'v> {
     }
 
     // Java: com/google/devtools/build/lib/rules/java/JavaCompileActionBuilder.java:392 JavaCompileActionBuilder.setJavacOpts
-    pub fn set_javac_opts(&mut self, copts: Vec<String>) -> &mut Self {
+    pub fn set_javac_opts(&mut self, copts: Arc<Vec<String>>) -> &mut Self {
         self.javac_opts = copts;
         self
     }

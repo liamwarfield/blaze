@@ -30,6 +30,7 @@ pub mod system_gc;
 pub mod system_properties;
 pub mod test_type;
 pub mod testutil;
+pub mod thin_slice;
 pub mod thin_str;
 pub mod thread_dump_analyzer;
 pub mod thread_dumper;

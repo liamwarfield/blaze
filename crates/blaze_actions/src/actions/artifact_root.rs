@@ -1,5 +1,6 @@
 //! Port of `lib/actions/ArtifactRoot.java`.
 
+use std::cell::RefCell;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -52,7 +53,22 @@ impl ArtifactRoot {
     /// Returns the given path as a source root. The path may not be `null`.
     // Java: com/google/devtools/build/lib/actions/ArtifactRoot.java:102 ArtifactRoot.asSourceRoot
     pub fn as_source_root(root: Root) -> ArtifactRoot {
-        ArtifactRoot::new(root, PathFragment::empty_fragment(), RootType::MAIN_SOURCE)
+        // Java interns every root. This one is asked for once per source file, with one of a few
+        // package path entries: the last ones are kept.
+        thread_local! {
+            static RECENT: RefCell<Vec<ArtifactRoot>> = const { RefCell::new(Vec::new()) };
+        }
+        const MAX_RECENT: usize = 4;
+        RECENT.with_borrow_mut(|recent| {
+            if let Some(found) = recent.iter().find(|r| *r.get_root() == root) {
+                return found.clone();
+            }
+            let new =
+                ArtifactRoot::new(root, PathFragment::empty_fragment(), RootType::MAIN_SOURCE);
+            recent.truncate(MAX_RECENT - 1);
+            recent.insert(0, new.clone());
+            new
+        })
     }
 
     /// Returns the given path as a source root for an external repository: the root is

@@ -66,7 +66,7 @@ pub fn get_rule_required_fragments_if_enabled<'a>(
     let rule_class = target.get_rule_class_object();
     let attributes = ConfiguredAttributeMapper::of(
         target.clone(),
-        Arc::new(config_conditions.as_providers().clone()),
+        config_conditions.as_providers().clone(),
         configuration,
     );
     let mut required_fragments = get_required_fragments(
@@ -141,7 +141,7 @@ pub fn get_aspect_required_fragments_if_enabled<'a>(
         aspect,
         &ConfiguredAttributeMapper::of(
             associated_target.clone(),
-            Arc::new(config_conditions.as_providers().clone()),
+            config_conditions.as_providers().clone(),
             configuration,
         ),
         &option_details,
@@ -234,7 +234,7 @@ fn add_required_fragments_from_rule_transitions(
             target.get_rule_class_object().get_transition_factory(),
             &RuleTransitionData::create(
                 target.clone(),
-                Arc::new(config_conditions.as_providers().clone()),
+                config_conditions.as_providers().clone(),
                 config_hash.to_owned(),
             ),
         ),

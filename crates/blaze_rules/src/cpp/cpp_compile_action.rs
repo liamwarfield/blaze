@@ -67,7 +67,7 @@ use blaze_vfs::{Path, PathFragment};
 use indexmap::IndexMap;
 use parking_lot::Mutex;
 
-use super::cc_artifact::{CcArtifact, CcPathMapper};
+use super::cc_artifact::{CcPathMapper, to_cc_artifact};
 use super::cc_compilation_context::CcCompilationContext;
 use super::cpp_file_types;
 use super::cpp_include_extraction_context::{
@@ -1592,7 +1592,7 @@ struct CcArtifactTable(Mutex<HashMap<cc::ArtifactRef, Artifact>>);
 
 impl CcArtifactTable {
     fn wrap(&self, artifact: &Artifact) -> cc::ArtifactRef {
-        let r = cc::ArtifactRef(Arc::new(CcArtifact::new(artifact.clone())));
+        let r = to_cc_artifact(artifact);
         self.0
             .lock()
             .entry(r.clone())

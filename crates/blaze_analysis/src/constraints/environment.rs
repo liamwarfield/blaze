@@ -56,7 +56,7 @@ impl RuleConfiguredTargetFactory for Environment {
             .build();
         let mut builder = RuleConfiguredTargetBuilder::new(rule_context);
         builder
-            .add_provider(SupportedEnvironments::create(
+            .add_provider_arc(SupportedEnvironments::create(
                 env.clone(),
                 env,
                 indexmap::IndexMap::new(),

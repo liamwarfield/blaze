@@ -273,7 +273,7 @@ fn apply_path_mapper_map_fn<T: VectorArgElement>(
 /// The values of a vector arg or of a top-level nested set: a collection or a nested set.
 #[derive(Clone)]
 enum VectorValues<T> {
-    Collection(Vec<T>),
+    Collection(Arc<Vec<T>>),
     NestedSet(NestedSet<T>),
 }
 
@@ -405,14 +405,14 @@ impl<T: VectorArgElement> ErasedVectorValues for TypedVectorValues<T> {
             },
             VectorValues::Collection(values) => match self.map_fn {
                 Some(map_fn) => {
-                    for object in values {
+                    for object in values.iter() {
                         map_fn.expand_to_command_line(object, &mut |s: &str| {
                             fingerprint.add_string(s);
                         })?;
                     }
                 }
                 None => {
-                    for object in values {
+                    for object in values.iter() {
                         fingerprint.add_string(&object.expand_item_to_command_line());
                     }
                 }
@@ -442,7 +442,7 @@ impl<T: VectorArgElement> ErasedVectorValues for TypedVectorValues<T> {
                 }
             }
             VectorValues::Collection(values) => {
-                for value in values {
+                for value in values.iter() {
                     eval(value, builder);
                 }
             }
@@ -461,7 +461,7 @@ impl<T: VectorArgElement> ErasedVectorValues for TypedVectorValues<T> {
             }
             // Java: `arg instanceof Iterable`.
             VectorValues::Collection(values) => {
-                for value in values {
+                for value in values.iter() {
                     fingerprint.add_string(&value.expand_item_to_command_line());
                 }
                 Ok(())
@@ -515,7 +515,7 @@ impl VectorArgBuilder {
             format_each: self.format_each.clone(),
             before_each: self.before_each.clone(),
             join_with: self.join_with.clone(),
-            values: VectorValues::Collection(values),
+            values: VectorValues::Collection(Arc::new(values)),
         }
     }
 
@@ -1334,11 +1334,14 @@ impl CustomCommandLineBuilder {
     /// each element's string (:1381). [`Self::add_all`] (Java `addAll`, :1200) copies the elements
     /// into separate slots instead. An empty iterable adds an empty slot (it expands to nothing).
     // Java: com/google/devtools/build/lib/analysis/actions/CustomCommandLine.java:799 CustomCommandLine.Builder.addObject
-    pub fn add_object_iterable<T: VectorArgElement>(&mut self, values: Vec<T>) -> &mut Self {
+    pub fn add_object_iterable<T: VectorArgElement>(
+        &mut self,
+        values: impl Into<Arc<Vec<T>>>,
+    ) -> &mut Self {
         // Java: com/google/devtools/build/lib/analysis/actions/CustomCommandLine.java:1169 CustomCommandLine.Builder.addObjectInternal
         self.arguments
             .push(Obj::NestedSet(Box::new(Arc::new(TypedVectorValues {
-                values: VectorValues::Collection(values),
+                values: VectorValues::Collection(values.into()),
                 map_fn: None,
             }))));
         self

@@ -2,6 +2,7 @@
 
 use std::any::Any;
 use std::fmt;
+use std::sync::Arc;
 
 use blaze_cmdline::Label;
 use indexmap::{IndexMap, IndexSet};
@@ -104,8 +105,13 @@ impl AccumulateResults {
 /// A "configuration target" that asserts whether or not it matches the configuration it's bound
 /// to (Java `ConfigMatchingProvider`, an `@AutoValue`).
 // Java: com/google/devtools/build/lib/analysis/config/ConfigMatchingProvider.java:39 ConfigMatchingProvider
+// PORT: shared, as Java's object is: every target with a `select()` keeps the providers of its
+// conditions.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ConfigMatchingProvider {
+pub struct ConfigMatchingProvider(Arc<Inner>);
+
+#[derive(Debug, PartialEq, Eq)]
+struct Inner {
     label: Label,
     /// Java `ImmutableMultimap<String, String>`: keys in insertion order, values per key in
     /// insertion order.
@@ -149,51 +155,51 @@ impl ConfigMatchingProvider {
         constraint_value_settings: IndexSet<Label>,
         result: MatchResult,
     ) -> ConfigMatchingProvider {
-        ConfigMatchingProvider {
+        ConfigMatchingProvider(Arc::new(Inner {
             label,
             settings_map,
             flag_settings_map,
             constraint_values_setting: constraint_value_settings,
             result,
-        }
+        }))
     }
 
     /// The target's label.
     pub fn label(&self) -> &Label {
-        &self.label
+        &self.0.label
     }
 
     /// Java `settingsMap()` as its `entries()`.
     pub fn settings_map(&self) -> &[(String, String)] {
-        &self.settings_map
+        &self.0.settings_map
     }
 
     pub fn flag_settings_map(&self) -> &IndexMap<Label, String> {
-        &self.flag_settings_map
+        &self.0.flag_settings_map
     }
 
     pub fn constraint_values_setting(&self) -> &IndexSet<Label> {
-        &self.constraint_values_setting
+        &self.0.constraint_values_setting
     }
 
     /// Whether or not the configuration criteria defined by this target match its actual
     /// configuration.
     pub fn result(&self) -> &MatchResult {
-        &self.result
+        &self.0.result
     }
 
     /// Returns true if this matcher's conditions are a proper superset of another matcher's
     /// conditions, i.e. if this matcher is a specialization of the other one.
     // Java: com/google/devtools/build/lib/analysis/config/ConfigMatchingProvider.java:192 ConfigMatchingProvider.refines
     pub fn refines(&self, other: &ConfigMatchingProvider) -> bool {
-        let settings: IndexSet<&(String, String)> = self.settings_map.iter().collect();
-        let other_settings: IndexSet<&(String, String)> = other.settings_map.iter().collect();
-        let flag_settings: IndexSet<(&Label, &String)> = self.flag_settings_map.iter().collect();
+        let settings: IndexSet<&(String, String)> = self.0.settings_map.iter().collect();
+        let other_settings: IndexSet<&(String, String)> = other.0.settings_map.iter().collect();
+        let flag_settings: IndexSet<(&Label, &String)> = self.0.flag_settings_map.iter().collect();
         let other_flag_settings: IndexSet<(&Label, &String)> =
-            other.flag_settings_map.iter().collect();
+            other.0.flag_settings_map.iter().collect();
 
-        let constraint_value_settings = &self.constraint_values_setting;
-        let other_constraint_value_settings = &other.constraint_values_setting;
+        let constraint_value_settings = &self.0.constraint_values_setting;
+        let other_constraint_value_settings = &other.0.constraint_values_setting;
 
         if !other_settings.iter().all(|s| settings.contains(s))
             || !other_flag_settings
@@ -216,7 +222,7 @@ impl fmt::Display for ConfigMatchingProvider {
     /// Format this provider as its label.
     // Java: com/google/devtools/build/lib/analysis/config/ConfigMatchingProvider.java:220 ConfigMatchingProvider.toString
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.label)
+        write!(f, "{}", self.0.label)
     }
 }
 

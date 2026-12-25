@@ -567,7 +567,7 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
                 &mut refined_environments,
                 &mut removed_environment_culprits,
             );
-            self.add_provider(SupportedEnvironments::create(
+            self.add_provider_arc(SupportedEnvironments::create(
                 supported_environments,
                 refined_environments.build(),
                 removed_environment_culprits,

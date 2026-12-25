@@ -303,7 +303,7 @@ impl<E: Hash> Hash for Children<E> {
 /// Which field of its [`Slot`] a set's children are in.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChildrenKind {
-    /// Nothing: [`Children::Empty`].
+    /// Nothing: [`Children::Empty`]. In a node, 3 stands for it too: [`SHARED_EMPTY`].
     Empty = 0,
     Leaf = 1,
     Array = 2,
@@ -311,12 +311,33 @@ enum ChildrenKind {
 
 const KIND_SHIFT: u32 = 2;
 
+/// The kind of a node in [`EMPTY_NODES`]: it is not counted and never freed.
+const SHARED_EMPTY: u32 = 3 << KIND_SHIFT;
+
+/// One empty node per order, for every element type: a node without children is the same bytes
+/// for all of them (`repr(C)`), zeros after its order. An empty node's list is not cached and its
+/// identity is its order's, so nothing is ever written here.
+// Java: com/google/devtools/build/lib/collect/nestedset/Order.java:151 Order.emptySet
+static EMPTY_NODES: [EmptyNode; 4] = {
+    const fn node(order: u64) -> EmptyNode {
+        let mut words = [const { AtomicU64::new(0) }; 32];
+        // The second `u32` of the node (`depth_and_order`), little-endian.
+        words[0] = AtomicU64::new((SHARED_EMPTY as u64 | order) << 32);
+        EmptyNode(words)
+    }
+    [node(0), node(1), node(2), node(3)]
+};
+
+#[repr(C, align(16))]
+struct EmptyNode([AtomicU64; 32]);
+
 /// Set iff the set has transitive members (a non-leaf array child), i.e. caching `toList` is
 /// worthwhile and `memoized_flatten_and_get_size` must flatten.
 const HAS_TRANSITIVE: u32 = 1 << 4;
 
 const DEPTH_SHIFT: u32 = 5;
 
+#[repr(C)]
 struct NestedSetInner<E> {
     /// The number of [`NodeRef`]s to this node.
     refcount: AtomicU32,
@@ -410,9 +431,9 @@ impl<E> NestedSetInner<E> {
 
     fn kind(&self) -> ChildrenKind {
         match self.depth_and_order >> KIND_SHIFT & 3 {
-            0 => ChildrenKind::Empty,
             1 => ChildrenKind::Leaf,
-            _ => ChildrenKind::Array,
+            2 => ChildrenKind::Array,
+            _ => ChildrenKind::Empty,
         }
     }
 
@@ -478,6 +499,25 @@ impl<E> NodeRef<E> {
         }
     }
 
+    /// The empty node of `order`.
+    fn empty(order: Order) -> Self {
+        if size_of::<NestedSetInner<E>>() > size_of::<EmptyNode>()
+            || align_of::<NestedSetInner<E>>() > align_of::<EmptyNode>()
+        {
+            return NodeRef::new(NestedSetInner::new(order, 0, false, Children::Empty));
+        }
+        let node = &EMPTY_NODES[order.ordinal() as usize];
+        NodeRef {
+            // The memory is a valid `NestedSetInner<E>` without children (`EMPTY_NODES`).
+            ptr: NonNull::from(node).cast(),
+            _marker: PhantomData,
+        }
+    }
+
+    fn is_shared_empty(&self) -> bool {
+        self.depth_and_order & SHARED_EMPTY == SHARED_EMPTY
+    }
+
     fn ptr_eq(&self, other: &Self) -> bool {
         self.ptr == other.ptr
     }
@@ -494,7 +534,9 @@ impl<E> std::ops::Deref for NodeRef<E> {
 
 impl<E> Clone for NodeRef<E> {
     fn clone(&self) -> Self {
-        if self.refcount.fetch_add(1, Ordering::Relaxed) > i32::MAX as u32 {
+        if !self.is_shared_empty()
+            && self.refcount.fetch_add(1, Ordering::Relaxed) > i32::MAX as u32
+        {
             std::process::abort();
         }
         NodeRef {
@@ -506,7 +548,7 @@ impl<E> Clone for NodeRef<E> {
 
 impl<E> Drop for NodeRef<E> {
     fn drop(&mut self) {
-        if self.refcount.fetch_sub(1, Ordering::Release) != 1 {
+        if self.is_shared_empty() || self.refcount.fetch_sub(1, Ordering::Release) != 1 {
             return;
         }
         fence(Ordering::Acquire);
@@ -626,7 +668,9 @@ impl<E> NestedSet<E> {
     /// Constructs an empty NestedSet. Should only be called by Order.
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:163 NestedSet.<init>
     pub(crate) fn new_empty(order: Order) -> Self {
-        Self::with_children(order, 0, Children::Empty)
+        NestedSet {
+            inner: NodeRef::empty(order),
+        }
     }
 
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:168 NestedSet.<init>

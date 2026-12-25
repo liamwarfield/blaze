@@ -973,7 +973,7 @@ fn compute_dependencies_internal(
         .expect("targetAndConfiguration");
     let dependency_context = state.dependency_context.clone().expect("dependencyContext");
     let toolchain_contexts = dependency_context.toolchain_contexts();
-    let config_conditions = Arc::new(dependency_context.config_conditions.as_providers().clone());
+    let config_conditions = dependency_context.config_conditions.as_providers().clone();
     let dependency_labels = match compute_dependency_labels(
         &ctg_value,
         aspects,

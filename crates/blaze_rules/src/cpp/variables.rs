@@ -15,12 +15,14 @@ use std::sync::Arc;
 use blaze_actions::analysis::starlark::starlark_file::artifact_from_value;
 use blaze_cc_features::actions::{InputMetadataProvider, PathMapper};
 use blaze_cc_features::cc_toolchain_variables::{
-    Structure, VariableObject, VariableValue, VariableValueAdapter,
+    StructType, StructureRef, VariableObject, VariableValue, VariableValueAdapter,
 };
 use blaze_cc_features::errors::{EvalException, ExpansionException};
 use blaze_starlark::depset::Depset;
 use blaze_starlark::label::LabelValue;
 use blaze_starlark::structs::StarlarkInfo;
+use blaze_util::thin_slice::ThinSlice;
+use blaze_util::thin_str::ThinStr;
 use indexmap::IndexMap;
 use starlark::values::ValueLike;
 use starlark::values::dict::DictRef;
@@ -44,8 +46,8 @@ pub fn to_variable_object<'v>(v: Value<'v>, heap: Heap<'v>) -> starlark::Result<
         return Ok(VariableObject::string(s));
     }
     if let Some(label) = v.downcast_ref::<LabelValue>() {
-        return Ok(VariableObject::Label(Arc::from(
-            label.label().expand_to_command_line().as_str(),
+        return Ok(VariableObject::Label(ThinStr::from(
+            label.label().expand_to_command_line(),
         )));
     }
     if let Some(artifact) = artifact_from_value(v) {
@@ -79,19 +81,21 @@ pub fn to_variable_object<'v>(v: Value<'v>, heap: Heap<'v>) -> starlark::Result<
             keys.push(intern_struct_str(name));
             values.push(to_variable_object(value, heap)?);
         }
-        return Ok(VariableObject::Structure(Arc::new(ConvertedStructure {
+        let struct_type = StructType {
             type_name: intern_struct_str(v.get_type()),
             truth: v.to_bool(),
-            keys: intern_struct_keys(keys),
-            values: values.into_boxed_slice(),
-        })));
+        };
+        return Ok(VariableObject::Structure(StructureRef::of_fields(
+            intern_struct_shape(struct_type, keys),
+            values,
+        )));
     }
     // Java: `default -> (VariableValue) o`.
-    Ok(VariableObject::Value(Box::new(VariableValue::Custom(Arc::new(
-        UnwrappableValue {
+    Ok(VariableObject::Value(Box::new(VariableValue::Custom(
+        Arc::new(UnwrappableValue {
             java_type: v.get_type().to_owned(),
-        },
-    )))))
+        }),
+    ))))
 }
 
 fn iterable<'v>(
@@ -122,9 +126,8 @@ pub fn cast_vars<'v>(
 
 // PORT: no Java counterpart (performance, baab60e9).
 fn intern_struct_str(s: &str) -> Arc<str> {
-    static INTERNED: std::sync::LazyLock<
-        parking_lot::RwLock<std::collections::HashSet<Arc<str>>>,
-    > = std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashSet::new()));
+    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<std::collections::HashSet<Arc<str>>>> =
+        std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashSet::new()));
     const MAX_INTERNED: usize = 1024;
     if let Some(existing) = INTERNED.read().get(s) {
         return Arc::clone(existing);
@@ -141,51 +144,26 @@ fn intern_struct_str(s: &str) -> Arc<str> {
 }
 
 // PORT: no Java counterpart (performance, baab60e9).
-fn intern_struct_keys(keys: Vec<Arc<str>>) -> Arc<[Arc<str>]> {
+fn intern_struct_shape(
+    struct_type: StructType,
+    keys: Vec<Arc<str>>,
+) -> ThinSlice<Arc<str>, StructType> {
     static INTERNED: std::sync::LazyLock<
-        parking_lot::RwLock<std::collections::HashSet<Arc<[Arc<str>]>>>,
+        parking_lot::RwLock<std::collections::HashSet<ThinSlice<Arc<str>, StructType>>>,
     > = std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashSet::new()));
     const MAX_INTERNED: usize = 512;
-    if let Some(existing) = INTERNED.read().get(keys.as_slice()) {
-        return Arc::clone(existing);
+    let shape = ThinSlice::with_header(struct_type, keys);
+    if let Some(existing) = INTERNED.read().get(&shape) {
+        return existing.clone();
     }
-    let arc: Arc<[Arc<str>]> = Arc::from(keys);
     let mut guard = INTERNED.write();
-    if let Some(existing) = guard.get(arc.as_ref()) {
-        return Arc::clone(existing);
+    if let Some(existing) = guard.get(&shape) {
+        return existing.clone();
     }
     if guard.len() < MAX_INTERNED {
-        guard.insert(Arc::clone(&arc));
+        guard.insert(shape.clone());
     }
-    arc
-}
-
-/// A Starlark struct or provider instance captured for `StarlarkStructureAdapter`.
-#[derive(Debug)]
-pub struct ConvertedStructure {
-    type_name: Arc<str>,
-    truth: bool,
-    keys: Arc<[Arc<str>]>,
-    values: Box<[VariableObject]>,
-}
-
-impl Structure for ConvertedStructure {
-    // Java: com/google/devtools/build/lib/packages/StarlarkInfo.java:57 StarlarkInfo.getValue
-    fn get_value(&self, name: &str) -> Result<Option<VariableObject>, EvalException> {
-        Ok(self
-            .keys
-            .iter()
-            .position(|k| k.as_ref() == name)
-            .map(|i| self.values[i].clone()))
-    }
-
-    fn starlark_type(&self) -> String {
-        self.type_name.to_string()
-    }
-
-    fn truth(&self) -> bool {
-        self.truth
-    }
+    shape
 }
 
 /// A value Java's `asVariableValue` would cast to `VariableValue` and fail on

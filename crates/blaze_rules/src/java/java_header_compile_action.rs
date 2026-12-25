@@ -474,7 +474,7 @@ pub struct JavaHeaderCompileActionBuilder<'a> {
     direct_jars: NestedSet<Artifact>,
     header_compilation_direct_jars: NestedSet<Artifact>,
     compile_time_dependency_artifacts: NestedSet<Artifact>,
-    javac_opts: Vec<String>,
+    javac_opts: Arc<Vec<String>>,
     add_turbine_hjar_javac_opt: bool,
     plugins: JavaPluginData,
     additional_inputs: Vec<Artifact>,
@@ -513,7 +513,7 @@ impl<'a> JavaHeaderCompileActionBuilder<'a> {
             direct_jars: NestedSetBuilder::empty_set(Order::NAIVE_LINK_ORDER),
             header_compilation_direct_jars: NestedSetBuilder::empty_set(Order::NAIVE_LINK_ORDER),
             compile_time_dependency_artifacts: NestedSetBuilder::empty_set(Order::STABLE_ORDER),
-            javac_opts: Vec::new(),
+            javac_opts: Arc::default(),
             add_turbine_hjar_javac_opt: false,
             plugins: JavaPluginData::empty(),
             additional_inputs: Vec::new(),
@@ -579,7 +579,7 @@ impl<'a> JavaHeaderCompileActionBuilder<'a> {
 
     /// Sets Java compiler flags.
     // Java: com/google/devtools/build/lib/rules/java/JavaHeaderCompileAction.java:270 JavaHeaderCompileAction.Builder.setJavacOpts
-    pub fn set_javac_opts(&mut self, javac_opts: Vec<String>) -> &mut Self {
+    pub fn set_javac_opts(&mut self, javac_opts: Arc<Vec<String>>) -> &mut Self {
         self.javac_opts = javac_opts;
         self
     }

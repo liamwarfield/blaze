@@ -211,8 +211,7 @@ impl RuleContext {
                 .as_ref()
                 .expect("configConditions")
                 .as_providers()
-                .clone()
-                .into(),
+                .clone(),
             attributes,
             features,
             rule_class_name_for_logging: builder.get_rule_class_name_for_logging(),
@@ -1746,8 +1745,7 @@ impl RuleContextBuilder {
                 .as_ref()
                 .unwrap()
                 .as_providers()
-                .clone()
-                .into(),
+                .clone(),
             &self.configuration,
         ));
         let target_map = self.create_target_map();

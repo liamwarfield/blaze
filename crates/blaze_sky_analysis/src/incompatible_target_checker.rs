@@ -71,7 +71,7 @@ pub fn produce_incompatible_target(
     // Retrieves the label list for the target_compatible_with attribute.
     let attrs = ConfiguredAttributeMapper::of(
         rule.clone(),
-        Arc::new(config_conditions.as_providers().clone()),
+        config_conditions.as_providers().clone(),
         configuration,
     );
     if !attrs.has_typed("target_compatible_with", Type::LabelList) {
@@ -250,7 +250,7 @@ fn create_incompatible_rule_configured_target(
         .add_native(RunfilesProvider::simple(Runfiles::empty()))
         .add_native_arc(FileProvider::empty())
         .add_native_arc(FilesToRunProvider::empty())
-        .add_native(
+        .add_native_arc(
             blaze_analysis::constraints::supported_environments::SupportedEnvironments::empty(),
         );
     if configuration
@@ -273,7 +273,7 @@ fn create_incompatible_rule_configured_target(
             blaze_analysis::providers::visibility::public_visibility(),
             /* is_created_in_symbolic_macro= */ false,
             provider_builder.build(),
-            Arc::new(config_conditions.as_providers().clone()),
+            config_conditions.as_providers().clone(),
             &rule_class_id,
         );
     Arc::new(ConfiguredTargetValue::new(
