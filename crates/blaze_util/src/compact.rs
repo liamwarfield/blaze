@@ -15,6 +15,7 @@ use std::any::Any;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
+use std::mem::ManuallyDrop;
 use std::num::NonZeroU32;
 use std::ptr::NonNull;
 use std::sync::Arc;
@@ -380,18 +381,20 @@ impl<T: fmt::Display> fmt::Display for CompactArc<T> {
     }
 }
 
-type AnyArc = Arc<dyn Any + Send + Sync>;
-
-/// An `Arc<dyn Any + Send + Sync>` in eight bytes instead of sixteen: the object and, as its
+/// An `Arc<T>` of a trait object in eight bytes instead of sixteen: the object and, as its
 /// distance from [`IMAGE`], the table of its type.
-pub struct CompactAny {
+pub struct SmallDyn<T: ?Sized> {
     object: Compact<()>,
     table: u32,
+    owns: PhantomData<Arc<T>>,
 }
 
+/// An `Arc<dyn Any + Send + Sync>` in eight bytes.
+pub type CompactAny = SmallDyn<dyn Any + Send + Sync>;
+
 // SAFETY: owns an `Arc` of a `Send` and `Sync` type.
-unsafe impl Send for CompactAny {}
-unsafe impl Sync for CompactAny {}
+unsafe impl<T: ?Sized + Send + Sync> Send for SmallDyn<T> {}
+unsafe impl<T: ?Sized + Send + Sync> Sync for SmallDyn<T> {}
 
 /// A place in the program's image. A table of a type lies less than 2 GiB from it, as the
 /// compiler's code model asks of every static; [`split`] checks it.
@@ -440,55 +443,62 @@ unsafe fn join<T: ?Sized>(object: *const (), table: u32) -> *const T {
     unsafe { std::mem::transmute_copy(&parts) }
 }
 
-impl From<AnyArc> for CompactAny {
+impl<T: ?Sized> From<Arc<T>> for SmallDyn<T> {
     #[inline]
-    fn from(value: AnyArc) -> Self {
+    fn from(value: Arc<T>) -> Self {
         let (object, table) = split(Arc::into_raw(value));
-        CompactAny {
+        SmallDyn {
             object: Compact::new(NonNull::new(object.cast_mut()).expect("not null")),
             table,
+            owns: PhantomData,
         }
     }
 }
 
-impl CompactAny {
+impl<T: ?Sized> SmallDyn<T> {
     #[inline]
-    fn raw(&self) -> *const (dyn Any + Send + Sync) {
+    fn raw(&self) -> *const T {
         // SAFETY: `from` split it.
         unsafe { join(self.object.get().as_ptr(), self.table) }
     }
 
     /// The same object as an [`Arc`] (one more holder).
     #[inline]
-    pub fn to_arc(&self) -> AnyArc {
-        let raw = self.raw();
-        // SAFETY: the pointer came from `Arc::into_raw` and this holder keeps the object alive.
-        unsafe {
-            Arc::increment_strong_count(raw);
-            Arc::from_raw(raw)
-        }
+    pub fn to_arc(&self) -> Arc<T> {
+        Arc::clone(&self.as_arc())
+    }
+
+    /// The [`Arc`] this holder stands for.
+    #[inline]
+    pub fn as_arc(&self) -> BorrowedArc<'_, T> {
+        // SAFETY: the pointer came from `Arc::into_raw`, and this holder keeps its count while
+        // the borrow lasts, which gives none up.
+        BorrowedArc(
+            ManuallyDrop::new(unsafe { Arc::from_raw(self.raw()) }),
+            PhantomData,
+        )
     }
 }
 
-impl std::ops::Deref for CompactAny {
-    type Target = dyn Any + Send + Sync;
+impl<T: ?Sized> std::ops::Deref for SmallDyn<T> {
+    type Target = T;
 
     #[inline]
-    fn deref(&self) -> &Self::Target {
+    fn deref(&self) -> &T {
         // SAFETY: this holder keeps the object alive.
         unsafe { &*self.raw() }
     }
 }
 
-impl Clone for CompactAny {
+impl<T: ?Sized> Clone for SmallDyn<T> {
     #[inline]
     fn clone(&self) -> Self {
         // An address in the table of addresses gets a place for each holder.
-        CompactAny::from(self.to_arc())
+        SmallDyn::from(self.to_arc())
     }
 }
 
-impl Drop for CompactAny {
+impl<T: ?Sized> Drop for SmallDyn<T> {
     #[inline]
     fn drop(&mut self) {
         let raw = self.raw();
@@ -497,6 +507,123 @@ impl Drop for CompactAny {
             self.object.release();
             drop(Arc::from_raw(raw));
         }
+    }
+}
+
+impl<T: ?Sized + fmt::Debug> fmt::Debug for SmallDyn<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        (**self).fmt(f)
+    }
+}
+
+/// An [`Arc`] that a [`SmallArc`] or a [`SmallDyn`] holds.
+pub struct BorrowedArc<'a, T: ?Sized>(ManuallyDrop<Arc<T>>, PhantomData<&'a T>);
+
+impl<T: ?Sized> std::ops::Deref for BorrowedArc<'_, T> {
+    type Target = Arc<T>;
+
+    #[inline]
+    fn deref(&self) -> &Arc<T> {
+        &self.0
+    }
+}
+
+/// An `Arc<T>` in four bytes. Its object is that of the [`Arc`] it was made from (unlike a
+/// [`CompactArc`]'s, which has a smaller count beside it), so that it can be handed out as one.
+pub struct SmallArc<T> {
+    object: Compact<T>,
+    owns: PhantomData<Arc<T>>,
+}
+
+// SAFETY: owns an `Arc`.
+unsafe impl<T: Send + Sync> Send for SmallArc<T> {}
+unsafe impl<T: Send + Sync> Sync for SmallArc<T> {}
+
+impl<T> From<Arc<T>> for SmallArc<T> {
+    #[inline]
+    fn from(value: Arc<T>) -> Self {
+        let object = NonNull::new(Arc::into_raw(value).cast_mut()).expect("not null");
+        SmallArc {
+            object: Compact::new(object),
+            owns: PhantomData,
+        }
+    }
+}
+
+impl<T> SmallArc<T> {
+    pub fn new(value: T) -> SmallArc<T> {
+        Arc::new(value).into()
+    }
+
+    /// The same object as an [`Arc`] (one more holder).
+    #[inline]
+    pub fn to_arc(&self) -> Arc<T> {
+        Arc::clone(&self.as_arc())
+    }
+
+    /// The [`Arc`] this holder stands for.
+    #[inline]
+    pub fn as_arc(&self) -> BorrowedArc<'_, T> {
+        // SAFETY: the pointer came from `Arc::into_raw`, and this holder keeps its count while
+        // the borrow lasts, which gives none up.
+        BorrowedArc(
+            ManuallyDrop::new(unsafe { Arc::from_raw(self.object.get().as_ptr()) }),
+            PhantomData,
+        )
+    }
+
+    #[inline]
+    pub fn ptr_eq(a: &Self, b: &Self) -> bool {
+        a.object.get() == b.object.get()
+    }
+}
+
+impl<T> std::ops::Deref for SmallArc<T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        // SAFETY: this holder keeps the object alive.
+        unsafe { self.object.get().as_ref() }
+    }
+}
+
+impl<T> Clone for SmallArc<T> {
+    #[inline]
+    fn clone(&self) -> Self {
+        self.to_arc().into()
+    }
+}
+
+impl<T> Drop for SmallArc<T> {
+    #[inline]
+    fn drop(&mut self) {
+        let raw = self.object.get().as_ptr();
+        // SAFETY: this holder's word and its count are given up once.
+        unsafe {
+            self.object.release();
+            drop(Arc::from_raw(raw));
+        }
+    }
+}
+
+impl<T: PartialEq> PartialEq for SmallArc<T> {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl<T: Eq> Eq for SmallArc<T> {}
+
+impl<T: Hash> Hash for SmallArc<T> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (**self).hash(state);
+    }
+}
+
+impl<T: fmt::Debug> fmt::Debug for SmallArc<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        (**self).fmt(f)
     }
 }
 
@@ -620,6 +747,107 @@ impl<T: ?Sized + fmt::Debug> fmt::Debug for CompactDyn<T> {
 impl<T: ?Sized + fmt::Display> fmt::Display for CompactDyn<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         (**self).fmt(f)
+    }
+}
+
+/// A type that is one word, as a [`Compact`] is.
+///
+/// # Safety
+/// A value has the size and the alignment of a `u32`, is never 0, and does not change through a
+/// shared reference.
+pub unsafe trait OneWord {}
+
+// SAFETY: each is a `Compact` (whose word is not 0) beside a `PhantomData`.
+unsafe impl<T> OneWord for CompactArc<T> {}
+// SAFETY: as above.
+unsafe impl<T> OneWord for SmallArc<T> {}
+// SAFETY: as above.
+unsafe impl<T: ?Sized> OneWord for CompactDyn<T> {}
+// SAFETY: as above.
+unsafe impl<T> OneWord for CompactBox<T> {}
+
+/// A [`std::sync::OnceLock`] of a one-word value, itself of one word.
+pub struct CompactOnce<T: OneWord> {
+    /// The value, or 0 before it is set.
+    word: AtomicU32,
+    /// It is shared between threads on the conditions of the standard cell.
+    owns: PhantomData<std::sync::OnceLock<T>>,
+}
+
+impl<T: OneWord> CompactOnce<T> {
+    pub const fn new() -> CompactOnce<T> {
+        const {
+            assert!(std::mem::size_of::<T>() == 4 && std::mem::align_of::<T>() == 4);
+        }
+        CompactOnce {
+            word: AtomicU32::new(0),
+            owns: PhantomData,
+        }
+    }
+
+    #[inline]
+    pub fn get(&self) -> Option<&T> {
+        // Ordering: with the store of `set`, whose thread wrote what the value points to.
+        if self.word.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        // SAFETY: the word is a value moved in by `set`; it does not change any more while
+        // `self` is shared.
+        Some(unsafe { &*(&raw const self.word).cast::<T>() })
+    }
+
+    /// Stores the value, or gives it back if there is one already.
+    pub fn set(&self, value: T) -> Result<(), T> {
+        let value = ManuallyDrop::new(value);
+        // SAFETY: `new` checked the size, and the trait promises a value of one plain word.
+        let word = unsafe { std::mem::transmute_copy::<ManuallyDrop<T>, u32>(&value) };
+        debug_assert_ne!(word, 0);
+        match self
+            .word
+            .compare_exchange(0, word, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => Ok(()),
+            Err(_) => Err(ManuallyDrop::into_inner(value)),
+        }
+    }
+
+    /// The value; `make` gives it if there is none (and is dropped if another thread was first).
+    pub fn get_or_init(&self, make: impl FnOnce() -> T) -> &T {
+        if self.get().is_none() {
+            let _ = self.set(make());
+        }
+        self.get().expect("a value that was just set")
+    }
+}
+
+impl<T: OneWord> Drop for CompactOnce<T> {
+    fn drop(&mut self) {
+        if *self.word.get_mut() != 0 {
+            // SAFETY: the word is a value that `set` moved in; nobody else has the cell.
+            unsafe { std::ptr::drop_in_place((&raw mut self.word).cast::<T>()) };
+        }
+    }
+}
+
+impl<T: OneWord> Default for CompactOnce<T> {
+    fn default() -> Self {
+        CompactOnce::new()
+    }
+}
+
+impl<T: OneWord + Clone> Clone for CompactOnce<T> {
+    fn clone(&self) -> Self {
+        let copy = CompactOnce::new();
+        if let Some(value) = self.get() {
+            let _ = copy.set(value.clone());
+        }
+        copy
+    }
+}
+
+impl<T: OneWord + fmt::Debug> fmt::Debug for CompactOnce<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.get().fmt(f)
     }
 }
 
@@ -779,8 +1007,8 @@ mod tests {
     fn a_compact_any_keeps_the_type() {
         assert_eq!(size_of::<Option<CompactAny>>(), 8);
         let item = Arc::new(());
-        let number = CompactAny::from(Arc::new(7u64) as AnyArc);
-        let pair = CompactAny::from(Arc::new((item.clone(), 8u8)) as AnyArc);
+        let number = CompactAny::from(Arc::new(7u64) as Arc<dyn Any + Send + Sync>);
+        let pair = CompactAny::from(Arc::new((item.clone(), 8u8)) as Arc<dyn Any + Send + Sync>);
         assert_eq!(number.downcast_ref::<u64>(), Some(&7));
         assert!(number.downcast_ref::<i64>().is_none());
         let again = pair.clone();
@@ -806,5 +1034,28 @@ mod tests {
         assert_eq!(Arc::strong_count(&item), 1);
         let nothing = CompactDyn::<dyn fmt::Debug>::new((), |p| p);
         assert_eq!(format!("{nothing:?}"), "()");
+    }
+
+    #[test]
+    fn small_arcs_hold_and_give_back_their_arc() {
+        let arc = Arc::new(String::from("shared"));
+        let small = SmallArc::from(arc.clone());
+        assert_eq!(size_of::<Option<SmallArc<String>>>(), 4);
+        assert!(Arc::ptr_eq(&arc, &small.as_arc()));
+        assert_eq!(Arc::strong_count(&arc), 2);
+        let other = small.clone();
+        assert!(SmallArc::ptr_eq(&small, &other));
+        assert_eq!(Arc::strong_count(&small.as_arc()), 3);
+        assert_eq!(*other, "shared");
+        drop((small, other));
+        assert_eq!(Arc::strong_count(&arc), 1);
+
+        let shown: Arc<dyn std::fmt::Display + Send + Sync> = arc.clone();
+        let small = SmallDyn::from(shown);
+        assert_eq!(size_of_val(&small), 8);
+        assert_eq!(small.clone().to_string(), "shared");
+        assert_eq!(small.to_arc().to_string(), "shared");
+        drop(small);
+        assert_eq!(Arc::strong_count(&arc), 1);
     }
 }

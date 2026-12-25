@@ -4052,7 +4052,7 @@ impl BuildViewTestCase {
             extension_label: parse_label(bzl_label),
             exported_name: provider_symbol.to_string(),
         };
-        aspect.get_providers().get(&key).cloned()
+        aspect.get_providers().get(&key).map(|v| v.clone())
     }
 
     /// `BuildViewTestCase.getAspect(label)`: the only done aspect node whose aspect name is

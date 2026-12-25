@@ -7,31 +7,32 @@
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::fmt;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
 use blaze_util::check_argument;
+use blaze_util::thin_str::ThinStr;
 
-/// Shares `Arc<str>` file names across locations created in the same BUILD / `.bzl` file without
+/// Shares the file names across locations created in the same BUILD / `.bzl` file without
 /// global lock contention or permanent retention.
-fn intern_location_file(file: &str) -> Arc<str> {
+fn intern_location_file(file: &str) -> ThinStr {
     thread_local! {
-        static RECENT: RefCell<Vec<Arc<str>>> = RefCell::new(Vec::with_capacity(16));
+        static RECENT: RefCell<Vec<ThinStr>> = RefCell::new(Vec::with_capacity(16));
     }
     RECENT.with(|cell| {
         let mut recent = cell.borrow_mut();
-        if let Some(pos) = recent.iter().position(|s| s.as_ref() == file) {
+        if let Some(pos) = recent.iter().position(|s| s.as_str() == file) {
             if pos != 0 {
                 let hit = recent.remove(pos);
                 recent.insert(0, hit);
             }
-            return Arc::clone(&recent[0]);
+            return recent[0].clone();
         }
-        let arc: Arc<str> = Arc::from(file);
+        let shared = ThinStr::new(file);
         if recent.len() >= 16 {
             recent.pop();
         }
-        recent.insert(0, Arc::clone(&arc));
-        arc
+        recent.insert(0, shared.clone());
+        shared
     })
 }
 
@@ -44,7 +45,7 @@ fn intern_location_file(file: &str) -> Arc<str> {
 // Java: net/starlark/java/syntax/Location.java:30 Location
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Location {
-    file: Arc<str>,
+    file: ThinStr,
     line: i32,
     column: i32,
 }
@@ -57,6 +58,12 @@ impl Location {
             line,
             column,
         }
+    }
+
+    /// [`Location::new`] with a file name that its holder shares.
+    // PORT: no Java counterpart (performance).
+    pub fn with_shared_file(file: ThinStr, line: i32, column: i32) -> Self {
+        Location { file, line, column }
     }
 
     /// Returns the name of the file containing this location.
@@ -124,7 +131,7 @@ impl Ord for Location {
     fn cmp(&self, that: &Self) -> Ordering {
         // PORT: Java String.compareTo compares UTF-16 code units; file names are internal
         // strings (chars up to U+00FF), whose `str` order is that order.
-        let cmp = self.file.cmp(&that.file);
+        let cmp = self.file.as_str().cmp(that.file.as_str());
         if cmp != Ordering::Equal {
             return cmp;
         }

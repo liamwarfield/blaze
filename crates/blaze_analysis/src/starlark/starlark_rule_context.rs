@@ -321,7 +321,7 @@ impl<'v> StarlarkRuleContext<'v> {
             (rc.get_label().get_canonical_form(), rc.get_rule().clone())
         };
         let fragments = heap.alloc(FragmentCollection::new(&handle.borrow()));
-        let rule_class_under_evaluation = rule.get_rule_class_object().clone();
+        let rule_class_under_evaluation = rule.get_rule_class_object().to_arc();
         let is_executable = rule_class_under_evaluation.is_executable_starlark();
 
         let attributes_collection;

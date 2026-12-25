@@ -355,31 +355,7 @@ impl StructureRef {
 
 // PORT: no Java counterpart (performance, baab60e9). Equal strings are indistinguishable.
 fn intern_var_str(s: &str) -> ThinStr {
-    if s.len() > 64 {
-        return ThinStr::new(s);
-    }
-    const SHARDS: usize = 32;
-    const MAX_PER_SHARD: usize = 2048;
-    static TABLE: std::sync::LazyLock<
-        [parking_lot::RwLock<blaze_util::FastHashSet<ThinStr>>; SHARDS],
-    > = std::sync::LazyLock::new(|| {
-        std::array::from_fn(|_| parking_lot::RwLock::new(blaze_util::FastHashSet::default()))
-    });
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    s.hash(&mut h);
-    let shard = &TABLE[(h.finish() as usize) & (SHARDS - 1)];
-    if let Some(existing) = shard.read().get(s) {
-        return existing.clone();
-    }
-    let new = ThinStr::new(s);
-    let mut guard = shard.write();
-    if let Some(existing) = guard.get(s) {
-        return existing.clone();
-    }
-    if guard.len() < MAX_PER_SHARD {
-        guard.insert(new.clone());
-    }
-    new
+    ThinStr::shared(s)
 }
 
 impl VariableObject {

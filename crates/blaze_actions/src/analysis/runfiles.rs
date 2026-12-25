@@ -16,10 +16,12 @@ use blaze_cmdline::EvalException;
 use blaze_cmdline::label_constants::EXTERNAL_RUNFILES_PATH_PREFIX;
 use blaze_collect::command_line_item::{ExceptionlessMapFn, MapFn, MapFnError};
 use blaze_collect::{NestedSet, NestedSetBuilder, Order};
+use blaze_util::compact::{CompactArc, SmallDyn};
+use blaze_util::thin_str::ThinStr;
 use blaze_util::{Fingerprint, check_argument, check_state};
 use blaze_vfs::PathFragment;
 use indexmap::{IndexMap, IndexSet};
-use parking_lot::RwLock;
+use parking_lot::Mutex;
 
 use crate::actions::action_key_context::ActionKeyContext;
 use crate::actions::artifact::Artifact;
@@ -381,7 +383,9 @@ impl<V> JavaHashMap<V> {
 /// ([`Runfiles::ptr_eq`]).
 // Java: com/google/devtools/build/lib/analysis/Runfiles.java:72 Runfiles
 #[derive(Clone)]
-pub struct Runfiles(Arc<RunfilesInner>);
+pub struct Runfiles(CompactArc<RunfilesInner>);
+
+const _: () = assert!(std::mem::size_of::<RunfilesInner>() == 36);
 
 struct RunfilesInner {
     /// The directory to put all runfiles under.
@@ -389,7 +393,7 @@ struct RunfilesInner {
     /// Using "foo" will put runfiles under `<target>.runfiles/foo`.
     ///
     /// This is either set to the workspace name, or the empty string.
-    prefix: String,
+    prefix: ThinStr,
 
     /// The artifacts that should be present in the runfiles directory.
     ///
@@ -416,10 +420,10 @@ struct RunfilesInner {
     all_artifacts: OnceLock<NestedSet<Artifact>>,
 
     /// Generates extra (empty file) inputs.
-    empty_files_supplier: EmptyFilesSupplierRef,
+    empty_files_supplier: SmallDyn<dyn EmptyFilesSupplier>,
 
     /// Policy for this Runfiles tree. Mutable in Java (`setConflictPolicy`).
-    conflict_policy: RwLock<ConflictPolicy>,
+    conflict_policy: Mutex<ConflictPolicy>,
 }
 
 impl Runfiles {
@@ -432,14 +436,14 @@ impl Runfiles {
         empty_files_supplier: EmptyFilesSupplierRef,
         conflict_policy: ConflictPolicy,
     ) -> Runfiles {
-        Runfiles(Arc::new(RunfilesInner {
-            prefix,
+        Runfiles(CompactArc::new(RunfilesInner {
+            prefix: ThinStr::shared(&prefix),
             artifacts,
             symlinks,
             root_symlinks,
             all_artifacts: OnceLock::new(),
-            empty_files_supplier,
-            conflict_policy: RwLock::new(conflict_policy),
+            empty_files_supplier: empty_files_supplier.into(),
+            conflict_policy: Mutex::new(conflict_policy),
         }))
     }
 
@@ -450,7 +454,7 @@ impl Runfiles {
 
     /// Java `==` on `Runfiles` references.
     pub fn ptr_eq(a: &Runfiles, b: &Runfiles) -> bool {
-        Arc::ptr_eq(&a.0, &b.0)
+        CompactArc::ptr_eq(&a.0, &b.0)
     }
 
     // Java: com/google/devtools/build/lib/analysis/Runfiles.java:217 Runfiles.isImmutable
@@ -489,7 +493,7 @@ impl Runfiles {
 
     // Java: com/google/devtools/build/lib/analysis/Runfiles.java:255 Runfiles.getEmptyFilenames
     pub fn get_empty_filenames(&self) -> Vec<PathFragment> {
-        if is_dummy_empty_files_supplier(&self.0.empty_files_supplier) {
+        if is_dummy_empty_files_supplier(&self.0.empty_files_supplier.as_arc()) {
             return Vec::new();
         }
         let mut manifest_keys: IndexSet<PathFragment> = IndexSet::new();
@@ -672,8 +676,8 @@ impl Runfiles {
 
     /// Returns the manifest expander specified for this runfiles tree.
     // Java: com/google/devtools/build/lib/analysis/Runfiles.java:416 Runfiles.getEmptyFilesProvider
-    pub fn get_empty_files_provider(&self) -> &EmptyFilesSupplierRef {
-        &self.0.empty_files_supplier
+    pub fn get_empty_files_provider(&self) -> EmptyFilesSupplierRef {
+        self.0.empty_files_supplier.to_arc()
     }
 
     /// Returns the unified map of path fragments to artifacts, taking into account artifacts and
@@ -718,13 +722,13 @@ impl Runfiles {
     /// Returns currently policy for conflicting symlink entries.
     // Java: com/google/devtools/build/lib/analysis/Runfiles.java:450 Runfiles.getConflictPolicy
     pub fn get_conflict_policy(&self) -> ConflictPolicy {
-        *self.0.conflict_policy.read()
+        *self.0.conflict_policy.lock()
     }
 
     /// Set whether we should warn about conflicting symlink entries.
     // Java: com/google/devtools/build/lib/analysis/Runfiles.java:456 Runfiles.setConflictPolicy
     pub fn set_conflict_policy(&self, conflict_policy: ConflictPolicy) -> Runfiles {
-        *self.0.conflict_policy.write() = conflict_policy;
+        *self.0.conflict_policy.lock() = conflict_policy;
         self.clone()
     }
 
@@ -902,7 +906,7 @@ impl Runfiles {
 // Java: Object.equals (identity).
 impl PartialEq for Runfiles {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        CompactArc::ptr_eq(&self.0, &other.0)
     }
 }
 
@@ -911,7 +915,7 @@ impl Eq for Runfiles {}
 // Java: Object.hashCode (identity).
 impl Hash for Runfiles {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        (Arc::as_ptr(&self.0) as usize).hash(state);
+        (CompactArc::as_ptr(&self.0) as usize).hash(state);
     }
 }
 
@@ -1134,7 +1138,7 @@ impl RunfilesBuilder {
         // The prefix should be the same within any blaze build, except for the EMPTY runfiles,
         // which may have an empty prefix, but that is covered above.
         check_argument!(
-            self.prefix == runfiles.0.prefix,
+            self.prefix == *runfiles.0.prefix,
             "{} != {}",
             self.prefix,
             runfiles.0.prefix
@@ -1146,12 +1150,12 @@ impl RunfilesBuilder {
         self.root_symlinks_builder
             .add_transitive(runfiles.get_root_symlinks());
         if is_dummy_empty_files_supplier(&self.empty_files_supplier) {
-            self.empty_files_supplier = runfiles.get_empty_files_provider().clone();
+            self.empty_files_supplier = runfiles.get_empty_files_provider();
         } else {
             let other_supplier = runfiles.get_empty_files_provider();
             check_state!(
-                is_dummy_empty_files_supplier(other_supplier)
-                    || Arc::ptr_eq(&self.empty_files_supplier, other_supplier)
+                is_dummy_empty_files_supplier(&other_supplier)
+                    || Arc::ptr_eq(&self.empty_files_supplier, &other_supplier)
                     || self.empty_files_supplier.equals(other_supplier.as_ref())
             );
         }

@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use blaze_util::compact::SmallArc;
+use blaze_util::thin_str::ThinStr;
 use blaze_vfs::PathFragment;
 use indexmap::IndexMap;
 
@@ -17,9 +19,9 @@ use crate::cpp_rule_classes::UNFILTERED_COMPILE_FLAGS_FEATURE_NAME;
 #[derive(Clone, Debug)]
 pub struct CompileCommandLine {
     copts_filter: CoptsFilter,
-    feature_configuration: Arc<FeatureConfiguration>,
-    variables: CcToolchainVariablesRef,
-    action_name: String,
+    feature_configuration: SmallArc<FeatureConfiguration>,
+    variables: SmallArc<CcToolchainVariables>,
+    action_name: ThinStr,
 }
 
 impl CompileCommandLine {
@@ -102,10 +104,10 @@ impl CompileCommandLine {
     ) -> Result<Vec<String>, CommandLineExpansionException> {
         let mut options = Vec::new();
 
-        let mut updated_variables = self.variables.clone();
+        let mut updated_variables = self.variables.to_arc();
         if let Some(overwritten_variables) = overwritten_variables {
             let mut variables_builder =
-                CcToolchainVariables::builder_with_parent(Some(self.variables.clone()));
+                CcToolchainVariables::builder_with_parent(Some(self.variables.to_arc()));
             variables_builder.add_all_non_transitive(overwritten_variables);
             updated_variables = variables_builder.build();
         }
@@ -139,8 +141,8 @@ impl CompileCommandLine {
     }
 
     // Java: com/google/devtools/build/lib/rules/cpp/CompileCommandLine.java:159 CompileCommandLine.getVariables
-    pub fn get_variables(&self) -> &CcToolchainVariablesRef {
-        &self.variables
+    pub fn get_variables(&self) -> CcToolchainVariablesRef {
+        self.variables.to_arc()
     }
 
     /// Returns all user provided copts flags.
@@ -161,12 +163,15 @@ impl CompileCommandLine {
     }
 
     // Java: com/google/devtools/build/lib/rules/cpp/CompileCommandLine.java:184 CompileCommandLine.builder
-    pub fn builder(copts_filter: CoptsFilter, action_name: &str) -> CompileCommandLineBuilder {
+    pub fn builder(
+        copts_filter: CoptsFilter,
+        action_name: impl Into<ThinStr>,
+    ) -> CompileCommandLineBuilder {
         CompileCommandLineBuilder {
             copts_filter,
             feature_configuration: None,
             variables: CcToolchainVariables::empty(),
-            action_name: action_name.to_string(),
+            action_name: action_name.into(),
         }
     }
 }
@@ -177,7 +182,7 @@ pub struct CompileCommandLineBuilder {
     copts_filter: CoptsFilter,
     feature_configuration: Option<Arc<FeatureConfiguration>>,
     variables: CcToolchainVariablesRef,
-    action_name: String,
+    action_name: ThinStr,
 }
 
 impl CompileCommandLineBuilder {
@@ -188,8 +193,9 @@ impl CompileCommandLineBuilder {
             feature_configuration: self
                 .feature_configuration
                 .clone()
-                .unwrap_or_else(|| panic!("NullPointerException")),
-            variables: self.variables.clone(),
+                .unwrap_or_else(|| panic!("NullPointerException"))
+                .into(),
+            variables: self.variables.clone().into(),
             action_name: self.action_name.clone(),
         }
     }

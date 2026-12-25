@@ -278,7 +278,7 @@ fn create_incompatible_rule_configured_target(
         );
     Arc::new(ConfiguredTargetValue::new(
         ConfiguredTarget::Rule(Arc::new(configured_target)),
-        Vec::new(),
+        blaze_util::thin_slice::ThinSlice::new(Vec::new()),
         transitive_state.transitive_packages(),
         Some(target_and_configuration.get_target().clone()),
     ))

@@ -1,12 +1,12 @@
 //! Port of `packages/PackageGroup.java`.
 
 use std::fmt;
-use std::sync::Arc;
 
 use blaze_cmdline::Label;
 use blaze_cmdline::PackageIdentifier;
 use blaze_events::EventHandler;
 use blaze_starlark::Location;
+use blaze_util::compact::SmallArc;
 
 use crate::exceptions::PackageLoadingCode;
 use crate::package::Package;
@@ -27,8 +27,8 @@ pub struct PackageGroup {
     contains_errors: bool,
     label: Label,
     location: Location,
-    package_metadata: Arc<PackageMetadata>,
-    package_declarations: Arc<PackageDeclarations>,
+    package_metadata: SmallArc<PackageMetadata>,
+    package_declarations: SmallArc<PackageDeclarations>,
     package_specifications: PackageGroupContents,
     includes: Vec<Label>,
 }
@@ -38,8 +38,8 @@ impl PackageGroup {
     // Java: com/google/devtools/build/lib/packages/PackageGroup.java:42 PackageGroup.<init>
     pub fn new(
         label: Label,
-        package_metadata: Arc<PackageMetadata>,
-        package_declarations: Arc<PackageDeclarations>,
+        package_metadata: impl Into<SmallArc<PackageMetadata>>,
+        package_declarations: impl Into<SmallArc<PackageDeclarations>>,
         package_specifications: &[String],
         includes: Vec<Label>,
         allow_public_private: bool,
@@ -47,6 +47,7 @@ impl PackageGroup {
         event_handler: &dyn EventHandler,
         location: Location,
     ) -> Self {
+        let package_metadata = package_metadata.into();
         // TODO(bazel-team): Consider refactoring so constructor takes a PackageGroupContents.
         let mut packages = Vec::new();
         let mut errors_found = false;
@@ -75,7 +76,7 @@ impl PackageGroup {
             label,
             location,
             package_metadata,
-            package_declarations,
+            package_declarations: package_declarations.into(),
             package_specifications: PackageGroupContents::create(&packages),
             includes,
         }
@@ -121,12 +122,12 @@ impl PackageGroup {
     }
 
     // Java: com/google/devtools/build/lib/packages/PackageGroup.java:125 PackageGroup.getPackageMetadata
-    pub fn get_package_metadata(&self) -> &Arc<PackageMetadata> {
+    pub fn get_package_metadata(&self) -> &SmallArc<PackageMetadata> {
         &self.package_metadata
     }
 
     // Java: com/google/devtools/build/lib/packages/PackageGroup.java:130 PackageGroup.getPackageDeclarations
-    pub fn get_package_declarations(&self) -> &Arc<PackageDeclarations> {
+    pub fn get_package_declarations(&self) -> &SmallArc<PackageDeclarations> {
         &self.package_declarations
     }
 

@@ -273,6 +273,7 @@ impl<'a> ActionGraphTextOutputFormatterCallback<'a> {
                 action
                     .get_owner()
                     .get_execution_platform()
+                    .as_ref()
                     .map(|platform| platform.label()),
                 /* spawn_runner= */ None,
             ));

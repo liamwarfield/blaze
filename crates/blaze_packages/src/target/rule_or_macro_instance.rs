@@ -3,10 +3,14 @@
 //! [`RuleOrMacroInstance`].
 
 use std::sync::Arc;
-use std::sync::OnceLock;
 
 use blaze_cmdline::Label;
 use blaze_events::EventHandler;
+use blaze_util::compact::CompactBox;
+use blaze_util::compact::CompactOnce;
+use blaze_util::compact::SmallArc;
+use blaze_util::thin_slice::ThinSlice;
+use blaze_util::thin_str::ThinStr;
 
 use crate::attribute::Attribute;
 use crate::attribute::AttributeInfoProvider;
@@ -33,121 +37,113 @@ pub const GENERATOR_LOCATION: &str = "generator_location";
 /// reference `TestSuiteImplicitTestsAccumulator` hands out for `$implicit_tests`).
 pub type ImplicitTestsRef = Arc<parking_lot::RwLock<Vec<Label>>>;
 
-/// Compact inline bitset for per-attribute flags (`explicit` and `omitted`): avoids heap
-/// allocation for rules/macros with <= 128 attributes (the vast majority of rule classes), while
-/// keeping 8-byte alignment (avoiding 16-byte `u128` padding in `AttributeContainer` and `Rule`).
-// PORT: no Java counterpart (performance, 43a077f9)
+/// One attribute slot of an unfrozen container: a slot exists if it has a value or was set
+/// explicitly.
+// PORT: no Java counterpart (performance): Java's `attrValues` and `attrBytes` entries.
 #[derive(Debug, Clone, PartialEq)]
-enum SmallBitSet {
-    Inline([u64; 2]),
-    Heap(Box<[u64]>),
+struct Slot {
+    index: u16,
+    explicit: bool,
+    /// `None` is Java null.
+    value: Option<AttrValue>,
 }
 
-impl SmallBitSet {
-    fn new(len: usize) -> Self {
-        if len <= 128 {
-            SmallBitSet::Inline([0, 0])
-        } else {
-            let words = len.div_ceil(64);
-            SmallBitSet::Heap(vec![0u64; words].into_boxed_slice())
-        }
-    }
+/// The index of an attribute, and in the highest bit whether it was set explicitly.
+#[derive(Debug, Clone, Copy)]
+struct AttrKey(u16);
 
-    #[inline]
-    fn get(&self, idx: usize) -> bool {
-        match self {
-            SmallBitSet::Inline(words) => (words[idx / 64] >> (idx % 64)) & 1 != 0,
-            SmallBitSet::Heap(words) => (words[idx / 64] >> (idx % 64)) & 1 != 0,
-        }
-    }
+const EXPLICIT: u16 = 1 << 15;
 
-    #[inline]
-    fn set(&mut self, idx: usize) {
-        match self {
-            SmallBitSet::Inline(words) => words[idx / 64] |= 1u64 << (idx % 64),
-            SmallBitSet::Heap(words) => words[idx / 64] |= 1u64 << (idx % 64),
-        }
-    }
-}
-
-/// Compact frozen representation of one `(attr_index, AttrValue)` entry (24 bytes vs 64 bytes
-/// for `(u16, AttrValue)`), shrinking `AttributeContainer`'s frozen attribute table by ~62% and
-/// trimming `Vec`/`String` over-capacity on frozen rules.
+/// Compact frozen representation of a [`Slot`] (8 bytes).
 // PORT: no Java counterpart (performance, baab60e9)
 #[derive(Debug)]
 enum FrozenAttr {
-    Int(u16, i32),
-    Bool(u16, bool),
-    TriState(u16, crate::types::TriState),
-    Label(u16, Label),
-    String(u16, Box<str>),
-    StringList(u16, Box<[String]>),
-    IntList(u16, Box<[i32]>),
-    LabelList(u16, Box<[Label]>),
-    SelectorList(u16, Arc<BuildTypeSelectorList>),
-    Other(u16, Box<AttrValue>),
+    /// An attribute explicitly set to Java null.
+    Null(AttrKey),
+    Int(AttrKey, i32),
+    Bool(AttrKey, bool),
+    TriState(AttrKey, crate::types::TriState),
+    Label(AttrKey, Label),
+    String(AttrKey, ThinStr),
+    StringList(AttrKey, ThinSlice<ThinStr>),
+    IntList(AttrKey, ThinSlice<i32>),
+    LabelList(AttrKey, ThinSlice<Label>),
+    SelectorList(AttrKey, SmallArc<BuildTypeSelectorList>),
+    Other(AttrKey, CompactBox<AttrValue>),
 }
 
-const _: () = assert!(std::mem::size_of::<FrozenAttr>() == 24);
+const _: () = assert!(std::mem::size_of::<FrozenAttr>() == 8);
 
 impl FrozenAttr {
     #[inline]
+    fn key(&self) -> AttrKey {
+        match self {
+            FrozenAttr::Null(k)
+            | FrozenAttr::Int(k, _)
+            | FrozenAttr::Bool(k, _)
+            | FrozenAttr::TriState(k, _)
+            | FrozenAttr::Label(k, _)
+            | FrozenAttr::String(k, _)
+            | FrozenAttr::StringList(k, _)
+            | FrozenAttr::IntList(k, _)
+            | FrozenAttr::LabelList(k, _)
+            | FrozenAttr::SelectorList(k, _)
+            | FrozenAttr::Other(k, _) => *k,
+        }
+    }
+
+    #[inline]
     fn index(&self) -> u16 {
-        match self {
-            FrozenAttr::Int(i, _)
-            | FrozenAttr::Bool(i, _)
-            | FrozenAttr::TriState(i, _)
-            | FrozenAttr::Label(i, _)
-            | FrozenAttr::String(i, _)
-            | FrozenAttr::StringList(i, _)
-            | FrozenAttr::IntList(i, _)
-            | FrozenAttr::LabelList(i, _)
-            | FrozenAttr::SelectorList(i, _)
-            | FrozenAttr::Other(i, _) => *i,
-        }
+        self.key().0 & !EXPLICIT
     }
 
-    fn from_pair(idx: u16, value: AttrValue) -> Self {
+    #[inline]
+    fn is_explicit(&self) -> bool {
+        self.key().0 & EXPLICIT != 0
+    }
+
+    fn from_slot(slot: Slot) -> Self {
+        let key = AttrKey(slot.index | if slot.explicit { EXPLICIT } else { 0 });
+        let Some(value) = slot.value else {
+            return FrozenAttr::Null(key);
+        };
         match value {
-            AttrValue::Int(v) => FrozenAttr::Int(idx, v),
-            AttrValue::Bool(v) => FrozenAttr::Bool(idx, v),
-            AttrValue::TriState(v) => FrozenAttr::TriState(idx, v),
-            AttrValue::Label(v) => FrozenAttr::Label(idx, v),
-            AttrValue::String(v) => FrozenAttr::String(idx, v.into_boxed_str()),
-            AttrValue::StringList(v) => FrozenAttr::StringList(idx, v.into_boxed_slice()),
-            AttrValue::IntList(v) => FrozenAttr::IntList(idx, v.into_boxed_slice()),
-            AttrValue::LabelList(v) => FrozenAttr::LabelList(idx, v.into_boxed_slice()),
-            AttrValue::SelectorList(v) => FrozenAttr::SelectorList(idx, v),
-            other => FrozenAttr::Other(idx, Box::new(other)),
+            AttrValue::Int(v) => FrozenAttr::Int(key, v),
+            AttrValue::Bool(v) => FrozenAttr::Bool(key, v),
+            AttrValue::TriState(v) => FrozenAttr::TriState(key, v),
+            AttrValue::Label(v) => FrozenAttr::Label(key, v),
+            AttrValue::String(v) => FrozenAttr::String(key, ThinStr::shared(&v)),
+            AttrValue::StringList(v) => {
+                FrozenAttr::StringList(key, v.iter().map(|s| ThinStr::shared(s)).collect())
+            }
+            AttrValue::IntList(v) => FrozenAttr::IntList(key, ThinSlice::new(v)),
+            AttrValue::LabelList(v) => FrozenAttr::LabelList(key, ThinSlice::new(v)),
+            AttrValue::SelectorList(v) => FrozenAttr::SelectorList(key, v.into()),
+            other => FrozenAttr::Other(key, CompactBox::new(other)),
         }
     }
 
-    fn to_attr_value(&self) -> AttrValue {
-        match self {
+    fn to_attr_value(&self) -> Option<AttrValue> {
+        Some(match self {
+            FrozenAttr::Null(_) => return None,
             FrozenAttr::Int(_, v) => AttrValue::Int(*v),
             FrozenAttr::Bool(_, v) => AttrValue::Bool(*v),
             FrozenAttr::TriState(_, v) => AttrValue::TriState(*v),
             FrozenAttr::Label(_, v) => AttrValue::Label(v.clone()),
-            FrozenAttr::String(_, v) => AttrValue::String(v.to_string()),
-            FrozenAttr::StringList(_, v) => AttrValue::StringList(v.to_vec()),
+            FrozenAttr::String(_, v) => AttrValue::String(v.as_str().to_owned()),
+            FrozenAttr::StringList(_, v) => {
+                AttrValue::StringList(v.iter().map(|s| s.as_str().to_owned()).collect())
+            }
             FrozenAttr::IntList(_, v) => AttrValue::IntList(v.to_vec()),
             FrozenAttr::LabelList(_, v) => AttrValue::LabelList(v.to_vec()),
-            FrozenAttr::SelectorList(_, v) => AttrValue::SelectorList(v.clone()),
+            FrozenAttr::SelectorList(_, v) => AttrValue::SelectorList(v.to_arc()),
             FrozenAttr::Other(_, v) => (**v).clone(),
-        }
+        })
     }
 }
 
 // PORT: skipped (rust-idiom): one sorted (index, value) slice replaces the small and large packed layouts and their byte-index search: RuleOrMacroInstance.freezeSmall, RuleOrMacroInstance.freezeLarge, RuleOrMacroInstance.binarySearchAttrBytes
 // PORT: skipped (dead-at-pin): no caller at the pin: RuleOrMacroInstance.copyAttributesFrom
-/// The compact (frozen) state of an [`AttributeContainer`] (Java `AttrState.FROZEN_*`).
-// PORT: Java compacts `attrValues`/`attrBytes` on freeze, omitting non-explicit values equal to
-// the attribute default. We drop omitted entries and shrink `stored` to an exact-sized boxed slice.
-#[derive(Debug)]
-struct FrozenAttrState {
-    stored: Box<[FrozenAttr]>,
-}
-
 /// The attribute values of a rule or macro instance: sparse sorted storage of populated slots
 /// with explicit-set bits (Java fields `attrValues`, `attrBytes`, `label`,
 /// `generatorNamePrefixLength` of `RuleOrMacroInstance`).
@@ -158,47 +154,53 @@ pub struct AttributeContainer {
     /// Length in bytes of the generator name when it is a prefix of the name.
     pub(crate) generator_name_prefix_length: i32,
     attr_count: u16,
-    /// Sparse sorted `(attr_index, value)` pairs while unfrozen; boxed and freed on `freeze()`.
-    mutable_stored: parking_lot::Mutex<Option<Box<Vec<(u16, AttrValue)>>>>,
-    explicit: SmallBitSet,
+    /// Slots sorted by index while unfrozen; boxed and freed on `freeze()`.
+    mutable_stored: parking_lot::Mutex<Option<CompactBox<Vec<Slot>>>>,
     /// Index and shared list of a `test_suite`'s `$implicit_tests` value (boxed: rare).
-    pub(crate) implicit_tests: Option<Box<(usize, ImplicitTestsRef)>>,
-    /// Populated once on `freeze()`; all post-freeze reads hit this lock-free.
-    frozen_state: OnceLock<FrozenAttrState>,
+    pub(crate) implicit_tests: Option<CompactBox<(usize, ImplicitTestsRef)>>,
+    /// The compact (frozen) state (Java `AttrState.FROZEN_*`), sorted by index. Populated once
+    /// on `freeze()`; all post-freeze reads hit this lock-free.
+    // PORT: Java compacts `attrValues`/`attrBytes` on freeze, omitting non-explicit values equal
+    // to the attribute default. We drop omitted entries.
+    frozen_state: CompactOnce<ThinSlice<FrozenAttr>>,
 }
+
+const _: () = assert!(std::mem::size_of::<AttributeContainer>() == 28);
 
 /// Java `equalsHelper`: the generator name prefix length, the stored values and explicit bits
 /// (`attrValues` and `attrBytes`) and the label.
 ///
 /// PORT: Java compares its two arrays, whose layout differs between the mutable and the frozen
 /// state; here the containers compare equal only in the same state, then by attribute count,
-/// explicit bits, the `$implicit_tests` list (part of `attrValues` in Java) and the stored
-/// `(index, value)` pairs in index order.
+/// the `$implicit_tests` list (part of `attrValues` in Java) and the slots (index, explicit bit
+/// and value) in index order.
 // Java: com/google/devtools/build/lib/packages/RuleOrMacroInstance.java:116 RuleOrMacroInstance.equalsHelper
 impl PartialEq for AttributeContainer {
     fn eq(&self, other: &Self) -> bool {
         self.generator_name_prefix_length == other.generator_name_prefix_length
             && self.is_frozen() == other.is_frozen()
             && self.attr_count == other.attr_count
-            && self.explicit == other.explicit
             && match (&self.implicit_tests, &other.implicit_tests) {
                 (None, None) => true,
                 (Some(a), Some(b)) => a.0 == b.0 && *a.1.read() == *b.1.read(),
                 _ => false,
             }
-            && self.stored_pairs() == other.stored_pairs()
+            && self.slots() == other.slots()
             && self.label == other.label
     }
 }
 
 impl AttributeContainer {
-    /// The stored `(index, value)` pairs in index order, from the frozen or the mutable state.
-    fn stored_pairs(&self) -> Vec<(u16, AttrValue)> {
+    /// The slots in index order, from the frozen or the mutable state.
+    fn slots(&self) -> Vec<Slot> {
         match self.frozen_state.get() {
             Some(frozen) => frozen
-                .stored
                 .iter()
-                .map(|a| (a.index(), a.to_attr_value()))
+                .map(|a| Slot {
+                    index: a.index(),
+                    explicit: a.is_explicit(),
+                    value: a.to_attr_value(),
+                })
                 .collect(),
             None => self
                 .mutable_stored
@@ -208,20 +210,77 @@ impl AttributeContainer {
                 .unwrap_or_default(),
         }
     }
+
+    /// Reads the slot at `attr_index` with the function of the state the container is in; `None`
+    /// if there is no slot.
+    #[inline]
+    fn read_slot<R>(
+        &self,
+        attr_index: usize,
+        frozen: impl Fn(&FrozenAttr) -> R,
+        mutable: impl FnOnce(&Slot) -> R,
+    ) -> Option<R> {
+        let key = attr_index as u16;
+        let in_frozen = |stored: &ThinSlice<FrozenAttr>| {
+            let pos = stored.binary_search_by_key(&key, FrozenAttr::index).ok()?;
+            Some(frozen(&stored[pos]))
+        };
+        if let Some(stored) = self.frozen_state.get() {
+            return in_frozen(stored);
+        }
+        let guard = self.mutable_stored.lock();
+        if let Some(stored) = self.frozen_state.get() {
+            drop(guard);
+            return in_frozen(stored);
+        }
+        let slots = guard.as_ref()?;
+        let pos = slots.binary_search_by_key(&key, |slot| slot.index).ok()?;
+        Some(mutable(&slots[pos]))
+    }
+
+    /// The slot at `attr_index` of an unfrozen container, made if there is none.
+    fn slot_mut(&mut self, attr_index: usize) -> &mut Slot {
+        let index = attr_index as u16;
+        let slots = self.mutable_stored.get_mut().get_or_insert_default();
+        let pos = match slots.binary_search_by_key(&index, |slot| slot.index) {
+            Ok(pos) => pos,
+            Err(pos) => {
+                slots.insert(
+                    pos,
+                    Slot {
+                        index,
+                        explicit: false,
+                        value: None,
+                    },
+                );
+                pos
+            }
+        };
+        &mut slots[pos]
+    }
+
+    fn check_index(&self, attr_index: usize) {
+        let attr_count = self.attr_count as usize;
+        blaze_util::check_argument!(
+            attr_index < attr_count,
+            "index ({}) must not be greater than size ({})",
+            attr_index,
+            attr_count as i64 - 1
+        );
+    }
 }
 
 impl AttributeContainer {
     // Java: com/google/devtools/build/lib/packages/RuleOrMacroInstance.java:90 RuleOrMacroInstance.<init>
     pub fn new(label: Label, attr_count: usize) -> Self {
-        debug_assert!(attr_count <= u16::MAX as usize);
+        assert!(attr_count <= EXPLICIT as usize, "{attr_count} attributes");
         AttributeContainer {
             label,
             generator_name_prefix_length: 0,
             attr_count: attr_count as u16,
             mutable_stored: parking_lot::Mutex::new(None),
-            explicit: SmallBitSet::new(attr_count),
             implicit_tests: None,
-            frozen_state: OnceLock::new(),
+            frozen_state: CompactOnce::new(),
         }
     }
 
@@ -241,26 +300,11 @@ impl AttributeContainer {
 
     // PORT: no Java counterpart (performance, 43a077f9)
     pub(crate) fn set_attr(&mut self, attr_index: usize, value: Option<AttrValue>) {
-        let key = attr_index as u16;
-        let slot = self.mutable_stored.get_mut();
-        let Some(stored) = slot.as_deref_mut() else {
-            if let Some(v) = value {
-                *slot = Some(Box::new(vec![(key, v)]));
-            }
-            return;
-        };
-        match stored.binary_search_by_key(&key, |&(idx, _)| idx) {
-            Ok(pos) => match value {
-                Some(v) => stored[pos].1 = v,
-                None => {
-                    stored.remove(pos);
-                }
-            },
-            Err(pos) => {
-                if let Some(v) = value {
-                    stored.insert(pos, (key, v));
-                }
-            }
+        let slot = self.slot_mut(attr_index);
+        if value.is_some() || slot.explicit {
+            slot.value = value;
+        } else if let Some(slots) = self.mutable_stored.get_mut() {
+            slots.retain(|slot| slot.index != attr_index as u16);
         }
     }
 
@@ -275,39 +319,36 @@ impl AttributeContainer {
         if self.is_frozen() {
             return;
         }
-        let raw = guard.take().map(|b| *b).unwrap_or_default();
-        let implicit_idx = self.implicit_tests.as_deref().map(|(idx, _)| *idx as u16);
-        let mut compacted: Vec<(u16, AttrValue)> = Vec::with_capacity(raw.len());
-        for (idx, value) in raw {
-            if Some(idx) == implicit_idx {
-                continue;
-            }
-            let i = idx as usize;
-            if !self.explicit.get(i) {
-                let attr = attribute_provider.get_attribute(i);
-                if Some(&value) == attr.get_default_value_unchecked() {
-                    // Non-explicit value matches the attribute's default. Save space by omitting
-                    // storage.
-                    continue;
-                }
-            }
-            compacted.push((idx, value));
-        }
-        if let Some((index, list)) = self.implicit_tests.as_deref() {
-            let key = *index as u16;
-            let value = AttrValue::LabelList(list.read().clone());
-            match compacted.binary_search_by_key(&key, |&(idx, _)| idx) {
-                Ok(pos) => compacted[pos].1 = value,
-                Err(pos) => compacted.insert(pos, (key, value)),
-            }
-        }
-        let _ = self.frozen_state.set(FrozenAttrState {
-            stored: compacted
-                .into_iter()
-                .map(|(idx, val)| FrozenAttr::from_pair(idx, val))
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
+        let mut slots = guard.take().map(CompactBox::into_inner).unwrap_or_default();
+        let implicit_idx = self.implicit_tests.as_ref().map(|tests| tests.0 as u16);
+        slots.retain(|slot| {
+            // Non-explicit value matches the attribute's default. Save space by omitting
+            // storage.
+            slot.explicit
+                || Some(slot.index) == implicit_idx
+                || slot.value.as_ref()
+                    != attribute_provider
+                        .get_attribute(slot.index as usize)
+                        .get_default_value_unchecked()
         });
+        if let Some(tests) = self.implicit_tests.as_ref() {
+            let index = tests.0 as u16;
+            let value = Some(AttrValue::LabelList(tests.1.read().clone()));
+            match slots.binary_search_by_key(&index, |slot| slot.index) {
+                Ok(pos) => slots[pos].value = value,
+                Err(pos) => slots.insert(
+                    pos,
+                    Slot {
+                        index,
+                        explicit: false,
+                        value,
+                    },
+                ),
+            }
+        }
+        let _ = self
+            .frozen_state
+            .set(slots.into_iter().map(FrozenAttr::from_slot).collect());
     }
 
     /// Returns the stored `SelectorList` at `attr_index`, if any, without cloning other values.
@@ -316,78 +357,29 @@ impl AttributeContainer {
         &self,
         attr_index: usize,
     ) -> Option<Arc<BuildTypeSelectorList>> {
-        let attr_count = self.attr_count as usize;
-        blaze_util::check_argument!(
-            attr_index < attr_count,
-            "index ({}) must not be greater than size ({})",
+        self.check_index(attr_index);
+        self.read_slot(
             attr_index,
-            attr_count as i64 - 1
-        );
-        let key = attr_index as u16;
-        if let Some(frozen) = self.frozen_state.get() {
-            return frozen
-                .stored
-                .binary_search_by_key(&key, FrozenAttr::index)
-                .ok()
-                .and_then(|pos| match &frozen.stored[pos] {
-                    FrozenAttr::SelectorList(_, sl) => Some(sl.clone()),
-                    _ => None,
-                });
-        }
-        let guard = self.mutable_stored.lock();
-        if let Some(frozen) = self.frozen_state.get() {
-            drop(guard);
-            return frozen
-                .stored
-                .binary_search_by_key(&key, FrozenAttr::index)
-                .ok()
-                .and_then(|pos| match &frozen.stored[pos] {
-                    FrozenAttr::SelectorList(_, sl) => Some(sl.clone()),
-                    _ => None,
-                });
-        }
-        guard.as_deref().and_then(|v| {
-            v.binary_search_by_key(&key, |&(idx, _)| idx)
-                .ok()
-                .and_then(|pos| match &v[pos].1 {
-                    AttrValue::SelectorList(sl) => Some(sl.clone()),
-                    _ => None,
-                })
-        })
+            |frozen| match frozen {
+                FrozenAttr::SelectorList(_, list) => Some(list.to_arc()),
+                _ => None,
+            },
+            |slot| match &slot.value {
+                Some(AttrValue::SelectorList(list)) => Some(list.clone()),
+                _ => None,
+            },
+        )
+        .flatten()
     }
 
     /// The stored value at `attr_index`, if any (Java `getAttrIfStored`).
     // Java: com/google/devtools/build/lib/packages/RuleOrMacroInstance.java:280 RuleOrMacroInstance.getAttrIfStored
     pub fn get_attr_if_stored(&self, attr_index: usize) -> Option<AttrValue> {
-        let attr_count = self.attr_count as usize;
-        blaze_util::check_argument!(
-            attr_index < attr_count,
-            "index ({}) must not be greater than size ({})",
-            attr_index,
-            attr_count as i64 - 1
-        );
-        let key = attr_index as u16;
-        if let Some(frozen) = self.frozen_state.get() {
-            return frozen
-                .stored
-                .binary_search_by_key(&key, FrozenAttr::index)
-                .ok()
-                .map(|pos| frozen.stored[pos].to_attr_value());
-        }
-        let guard = self.mutable_stored.lock();
-        if let Some(frozen) = self.frozen_state.get() {
-            drop(guard);
-            return frozen
-                .stored
-                .binary_search_by_key(&key, FrozenAttr::index)
-                .ok()
-                .map(|pos| frozen.stored[pos].to_attr_value());
-        }
-        guard.as_deref().and_then(|v| {
-            v.binary_search_by_key(&key, |&(idx, _)| idx)
-                .ok()
-                .map(|pos| v[pos].1.clone())
+        self.check_index(attr_index);
+        self.read_slot(attr_index, FrozenAttr::to_attr_value, |slot| {
+            slot.value.clone()
         })
+        .flatten()
     }
 
     /// Java `getRawAttrValues()`.
@@ -400,12 +392,14 @@ impl AttributeContainer {
 
     // Java: com/google/devtools/build/lib/packages/RuleOrMacroInstance.java:501 RuleOrMacroInstance.getExplicitBit
     pub fn get_explicit_bit(&self, attr_index: usize) -> bool {
-        self.explicit.get(attr_index)
+        self.read_slot(attr_index, FrozenAttr::is_explicit, |slot| slot.explicit)
+            .unwrap_or(false)
     }
 
     // Java: com/google/devtools/build/lib/packages/RuleOrMacroInstance.java:508 RuleOrMacroInstance.setExplicitBit
     pub fn set_explicit_bit(&mut self, attr_index: usize) {
-        self.explicit.set(attr_index);
+        blaze_util::check_state!(!self.is_frozen(), "Already frozen: {}", self.label);
+        self.slot_mut(attr_index).explicit = true;
     }
 }
 
@@ -432,14 +426,14 @@ pub trait RuleOrMacroInstance: Send + Sync {
     fn get_default_visibility(&self) -> RuleVisibility;
 
     // Java: com/google/devtools/build/lib/packages/RuleOrMacroInstance.java:573 RuleOrMacroInstance.getPackageMetadata
-    fn get_package_metadata(&self) -> &Arc<PackageMetadata>;
+    fn get_package_metadata(&self) -> &SmallArc<PackageMetadata>;
 
     // Java: com/google/devtools/build/lib/packages/RuleOrMacroInstance.java:575 RuleOrMacroInstance.getPackageDeclarations
-    fn get_package_declarations(&self) -> &Arc<PackageDeclarations>;
+    fn get_package_declarations(&self) -> &SmallArc<PackageDeclarations>;
 
     /// The innermost symbolic macro that declared this instance, if any.
     // Java: com/google/devtools/build/lib/packages/RuleOrMacroInstance.java:583 RuleOrMacroInstance.getDeclaringMacro
-    fn get_declaring_macro(&self) -> Option<&Arc<MacroInstance>>;
+    fn get_declaring_macro(&self) -> Option<&SmallArc<MacroInstance>>;
 
     // Java: com/google/devtools/build/lib/packages/RuleOrMacroInstance.java:590 RuleOrMacroInstance.reportError
     fn report_error(&self, message: &str, event_handler: &dyn EventHandler);
@@ -535,7 +529,7 @@ pub trait RuleOrMacroInstance: Send + Sync {
             .get_attribute_provider()
             .get_attribute_index(attribute.get_name())
             .expect("attribute index");
-        self.attribute_container_mut().implicit_tests = Some(Box::new((attr_index, tests)));
+        self.attribute_container_mut().implicit_tests = Some(CompactBox::new((attr_index, tests)));
     }
 
     /// The raw value of the named attribute (may be a select or a computed default); `None` if

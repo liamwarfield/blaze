@@ -69,6 +69,10 @@ pub struct PackageMetadata {
     pub config_setting_visibility_policy: Option<ConfigSettingVisibilityPolicy>,
     pub succinct_target_not_found_errors: bool,
     pub source_root: Root,
+    /// The path string of `build_filename`, for the locations of the package's targets that
+    /// outlive them (action owners).
+    // PORT: no Java counterpart (performance). Java's locations share the parser's file name.
+    build_file_name: blaze_util::thin_str::ThinStr,
 }
 
 impl PartialEq for PackageMetadata {
@@ -112,6 +116,7 @@ impl PackageMetadata {
         };
         let source_root =
             PackageMetadata::compute_source_root(&package_identifier, &build_filename);
+        let build_file_name = build_filename.as_path().get_path_string().into();
         PackageMetadata {
             package_identifier,
             build_filename,
@@ -123,7 +128,12 @@ impl PackageMetadata {
             config_setting_visibility_policy,
             succinct_target_not_found_errors,
             source_root,
+            build_file_name,
         }
+    }
+
+    pub(crate) fn build_file_name(&self) -> &blaze_util::thin_str::ThinStr {
+        &self.build_file_name
     }
 
     // Java: com/google/devtools/build/lib/packages/Package.java:1495 Package.Metadata.getName

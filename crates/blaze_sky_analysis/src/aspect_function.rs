@@ -715,7 +715,7 @@ impl AspectFunction {
             let metadata = original_target.get_package_metadata();
             builder.add(
                 blaze_actions::analysis::repo_mapping_manifest_action::RepoMappingPackageMetadata::new(
-                    std::sync::Arc::clone(metadata),
+                    metadata.clone(),
                 ),
             );
             if let Some(p) = transitive_state.transitive_packages() {

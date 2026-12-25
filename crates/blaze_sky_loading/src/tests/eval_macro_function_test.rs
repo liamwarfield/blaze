@@ -1094,7 +1094,7 @@ fn package_piece_for_build_file_builder_basic_functionality() {
     assert_eq!(bar.get_name(), "bar");
     assert!(Arc::ptr_eq(bar.get_macro_class(), &macro_class));
     assert!(Arc::ptr_eq(
-        bar.get_package_metadata(),
+        &bar.get_package_metadata().as_arc(),
         build_file_piece.get_metadata()
     ));
 }
@@ -1185,7 +1185,10 @@ fn package_piece_for_macro_builder_basic_functionality() {
     assert_eq!(foo_test.get_rule_class(), faux_test_class.get_name());
     assert_packageoid_is(foo_test, &foo_macro_piece);
     assert!(Arc::ptr_eq(
-        foo_test.get_declaring_macro().expect("declaring macro"),
+        &foo_test
+            .get_declaring_macro()
+            .expect("declaring macro")
+            .as_arc(),
         &foo_macro
     ));
     assert_eq!(
@@ -1212,7 +1215,10 @@ fn package_piece_for_macro_builder_basic_functionality() {
     assert_eq!(foo_bar_test.get_rule_class(), faux_test_class.get_name());
     assert_packageoid_is(foo_bar_test, &foo_bar_macro_piece);
     assert!(Arc::ptr_eq(
-        foo_bar_test.get_declaring_macro().expect("declaring macro"),
+        &foo_bar_test
+            .get_declaring_macro()
+            .expect("declaring macro")
+            .as_arc(),
         &foo_bar_macro
     ));
     assert_eq!(

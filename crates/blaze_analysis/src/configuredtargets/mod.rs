@@ -28,6 +28,8 @@ use blaze_packages::starlark_defs::builtin_providers::{
     ANALYSIS_FAILURE_INFO, DEFAULT_INFO, INSTRUMENTED_FILES_INFO, OUTPUT_GROUP_INFO,
 };
 use blaze_packages::target::{PackageGroup, RuleOrMacroInstance};
+use blaze_util::compact::SmallArc;
+use blaze_util::thin_slice::ThinSlice;
 use blaze_util::{check_argument, check_state};
 use indexmap::{IndexMap, IndexSet};
 use starlark::values::OwnedFrozenValue;
@@ -61,7 +63,7 @@ use crate::toolchains::toolchain_context::ToolchainContext;
 fn base_of(lookup_key: ActionLookupKeyRef, visibility: Visibility) -> ConfiguredTargetBase {
     ConfiguredTargetBase {
         lookup_key,
-        visibility: Some(Arc::new(VisibilityProviderData::new(visibility))),
+        visibility: Some(SmallArc::new(VisibilityProviderData::new(visibility))),
     }
 }
 
@@ -102,12 +104,13 @@ pub struct RuleConfiguredTarget {
     pub base: ConfiguredTargetBase,
     /// The configuration transition keys of implicit deps (Java `implicitDeps`), interned so
     /// targets with the same implicit deps share one set.
-    implicit_deps: Arc<IndexSet<ConfiguredTargetKey>>,
+    implicit_deps: SmallArc<IndexSet<ConfiguredTargetKey>>,
     providers: TransitiveInfoProviderMap,
-    config_conditions: Arc<IndexMap<Label, ConfigMatchingProvider>>,
+    config_conditions: SmallArc<IndexMap<Label, ConfigMatchingProvider>>,
     /// Java `ruleClassId`: the rule class's name and key, shared by the class's targets.
-    rule_class_id: Arc<RuleClassId>,
-    actions: Vec<ActionRef>,
+    rule_class_id: SmallArc<RuleClassId>,
+    /// Shared with the target's `ConfiguredTargetValue`, as in Java.
+    actions: ThinSlice<ActionRef>,
 }
 
 /// The one `Arc<RuleClassId>` of a rule class.
@@ -196,15 +199,13 @@ impl RuleConfiguredTarget {
         // Initialize every StarlarkApiProvider: no class extends StarlarkApiProvider at the
         // pin, so no provider is one.
         // PORT: skipped, no subclass at the pin: StarlarkApiProvider.init, StarlarkApiProvider.getInfo
-        let mut actions = actions;
-        actions.shrink_to_fit();
         RuleConfiguredTarget {
             base: base_of(action_lookup_key, visibility),
-            implicit_deps,
+            implicit_deps: implicit_deps.into(),
             providers: provider_builder.build(),
-            config_conditions,
-            rule_class_id: intern_rule_class_id(rule_class_id),
-            actions,
+            config_conditions: config_conditions.into(),
+            rule_class_id: intern_rule_class_id(rule_class_id).into(),
+            actions: ThinSlice::new(actions),
         }
     }
 
@@ -276,8 +277,8 @@ impl RuleConfiguredTarget {
     }
 
     // Java: com/google/devtools/build/lib/analysis/configuredtargets/RuleConfiguredTarget.java:190 RuleConfiguredTarget.getConfigConditions
-    pub fn get_config_conditions(&self) -> &Arc<IndexMap<Label, ConfigMatchingProvider>> {
-        &self.config_conditions
+    pub fn get_config_conditions(&self) -> Arc<IndexMap<Label, ConfigMatchingProvider>> {
+        self.config_conditions.to_arc()
     }
 
     /// The implicit dependencies (Java `getImplicitDeps()`), used by cquery's
@@ -300,7 +301,13 @@ impl RuleConfiguredTarget {
 
     // Java: com/google/devtools/build/lib/analysis/configuredtargets/RuleConfiguredTarget.java:296 RuleConfiguredTarget.getActions
     pub fn get_actions(&self) -> &[ActionRef] {
-        &self.actions
+        self.actions.as_slice()
+    }
+
+    /// [`Self::get_actions`] for another holder of the same list.
+    // PORT: no Java counterpart (performance).
+    pub fn shared_actions(&self) -> ThinSlice<ActionRef> {
+        self.actions.clone()
     }
 
     /// Returns the output artifact of an output file of this rule.
@@ -314,7 +321,7 @@ impl RuleConfiguredTarget {
             label
         );
         let relative_output_path = output_label.to_path_fragment();
-        for action in &self.actions {
+        for action in self.get_actions() {
             for output in action.get_outputs() {
                 if output.get_exec_path().ends_with(&relative_output_path) {
                     return output;
@@ -543,11 +550,11 @@ impl OutputFileConfiguredTarget {
         let instrumented = generating_rule
             .providers()
             .get(&INSTRUMENTED_FILES_INFO.key())
-            .cloned()
+            .map(|v| v.clone())
             .unwrap_or_else(crate::test::instrumented_files_info::empty_instrumented_files_info);
         b.put_info(instrumented);
         if let Some(ogi) = generating_rule.providers().get(&OUTPUT_GROUP_INFO.key()) {
-            let validation_outputs = downcast_info::<OutputGroupInfo>(ogi)
+            let validation_outputs = downcast_info::<OutputGroupInfo>(&ogi)
                 .expect("OutputGroupInfo")
                 .get_output_group(output_group_info::VALIDATION);
             if !validation_outputs.is_empty() {
@@ -977,7 +984,7 @@ impl MergedConfiguredTarget {
         &self,
         provider_key: &ProviderKey,
     ) -> Option<OwnedFrozenValue> {
-        let provider = self.non_base_providers.get(provider_key).cloned();
+        let provider = self.non_base_providers.get(provider_key).map(|v| v.clone());
         if provider.is_none() {
             return get_info(&self.base_configured_target, provider_key);
         }
@@ -1381,7 +1388,7 @@ pub fn get_info(ct: &ConfiguredTarget, key: &ProviderKey) -> Option<OwnedFrozenV
     // group nothing.
     // Java: com/google/devtools/build/lib/analysis/configuredtargets/PackageGroupConfiguredTarget.java:73 PackageGroupConfiguredTarget.rawGetStarlarkProvider
     // Java: com/google/devtools/build/lib/analysis/configuredtargets/EnvironmentGroupConfiguredTarget.java:39 EnvironmentGroupConfiguredTarget.rawGetStarlarkProvider
-    ct.providers().get(key).cloned()
+    ct.providers().get(key).map(|v| v.clone())
 }
 
 /// Java `DefaultInfo.build(this)` (a `DelegatingDefaultInfo`).

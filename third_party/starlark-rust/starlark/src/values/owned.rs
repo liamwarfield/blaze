@@ -102,6 +102,25 @@ impl OwnedFrozenValue {
         }
     }
 
+    /// BLAZE PATCH 0116: the owner's reference as a pointer (null for the static heap) and the
+    /// value, for a holder that stores the pointer in less than a word.
+    pub fn into_raw_parts(self) -> (*const (), FrozenValue) {
+        // BLAZE PATCH 0116
+        (self.owner.into_raw(), self.value)
+    }
+
+    /// BLAZE PATCH 0116.
+    ///
+    /// # Safety
+    /// The parts came from [`OwnedFrozenValue::into_raw_parts`]; they are taken back once.
+    pub unsafe fn from_raw_parts(owner: *const (), value: FrozenValue) -> OwnedFrozenValue {
+        // BLAZE PATCH 0116
+        OwnedFrozenValue {
+            owner: unsafe { FrozenHeapRef::from_raw(owner) },
+            value,
+        }
+    }
+
     /// Create an [`OwnedFrozenValue`] - generally [`OwnedFrozenValue`]s are obtained
     /// from [`FrozenModule::get`](crate::environment::FrozenModule::get).
     /// Safe provided the `value` (and any values it points at) are kept alive by the

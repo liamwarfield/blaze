@@ -1,17 +1,21 @@
 //! Port of `lib/actions/ParamFileInfo.java`.
 
+use blaze_util::thin_str::ThinStr;
+
 use super::parameter_file::ParameterFileType;
+use crate::analysis::starlark::starlark_custom_command_line::intern_arg_str;
 
 /// An object that encapsulates how a params file should be constructed: what is the filetype,
 /// what charset to use and what prefix (typically "@") to use.
 // Java: com/google/devtools/build/lib/actions/ParamFileInfo.java:30 ParamFileInfo
-// PORT: Java interns instances (`BlazeInterners.newWeakInterner`); values are compared by
+// PORT: Java interns instances (`BlazeInterners.newWeakInterner`); here the format string is
+// shared and the rest is as small as a pointer. Values are compared by
 // `equals`, which the derive reproduces. Java's `hashCode` omits `flagsOnly`; the derived hash
 // includes it, which is consistent with `equals`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ParamFileInfo {
     file_type: ParameterFileType,
-    flag_format_string: String,
+    flag_format_string: ThinStr,
     always: bool,
     flags_only: bool,
 }
@@ -93,7 +97,8 @@ impl ParamFileInfoBuilder {
     pub fn build(&self) -> ParamFileInfo {
         ParamFileInfo {
             file_type: self.file_type,
-            flag_format_string: self.flag_format_string.clone(),
+
+            flag_format_string: intern_arg_str(&self.flag_format_string),
             always: self.always,
             flags_only: self.flags_only,
         }

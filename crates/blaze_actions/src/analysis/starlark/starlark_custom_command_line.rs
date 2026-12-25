@@ -37,7 +37,7 @@ use blaze_util::FastHashMap as HashMap;
 use blaze_util::FastHashSet as HashSet;
 use std::cell::Cell;
 use std::fmt;
-use std::hash::{BuildHasher, Hash, Hasher};
+use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::mem::{ManuallyDrop, MaybeUninit};
 use std::sync::Arc;
@@ -80,31 +80,9 @@ use super::starlark_file::{StarlarkFile, alloc_file_root, unpack_file_root};
 // ---------------------------------------------------------------------------------------------
 // Values
 
-/// Keeps one copy of the short command-line strings (`len <= 64`, e.g. `-I`, `--output`, format
-/// templates, join separators) repeated across hundreds of thousands of Starlark actions: a table
-/// of fixed size with one place per hash, taken over by the last string that was put there.
-// PORT: no Java counterpart (performance, baab60e9). Equal strings are indistinguishable.
+/// The shared copy of an argument string.
 pub(crate) fn intern_arg_str(s: &str) -> ThinStr {
-    const SHARDS: usize = 64;
-    const PER_SHARD: usize = 1024;
-    type Shard = parking_lot::RwLock<[Option<ThinStr>; PER_SHARD]>;
-    static TABLE: [Shard; SHARDS] =
-        [const { parking_lot::RwLock::new([const { None }; PER_SHARD]) }; SHARDS];
-    if s.len() > 64 {
-        return ThinStr::new(s);
-    }
-    let hash = blaze_util::FastFixedState::default().hash_one(s);
-    let shard = &TABLE[(hash >> 48) as usize % SHARDS];
-    let place = (hash >> 32) as usize % PER_SHARD;
-    if let Some(existing) = &shard.read()[place]
-        && existing.as_str() == s
-    {
-        return existing.clone();
-    }
-    let new = ThinStr::new(s);
-    // The string that was here is dropped after the lock.
-    let _old = shard.write()[place].replace(new.clone());
-    new
+    ThinStr::shared(s)
 }
 
 /// A value on a Starlark command line (Java: the `Object`s stored in the arguments array, as

@@ -799,7 +799,7 @@ fn create_configured_target(
     let value = match &configured_target {
         ConfiguredTarget::Rule(rule_configured_target) => ConfiguredTargetValue::new(
             configured_target.clone(),
-            rule_configured_target.get_actions().to_vec(),
+            rule_configured_target.shared_actions(),
             transitive_packages,
             Some(target.clone()),
         ),
@@ -815,7 +815,7 @@ fn create_configured_target(
             // not ported.
             ConfiguredTargetValue::new(
                 configured_target.clone(),
-                Vec::new(),
+                blaze_util::thin_slice::ThinSlice::new(Vec::new()),
                 transitive_packages,
                 Some(target.clone()),
             )
@@ -826,6 +826,6 @@ fn create_configured_target(
 
 /// Java `ConfiguredTargetAndData` constructor helper for callers that need the `Target` of a
 /// configured target key's value (cquery).
-pub fn target_of_value(value: &ConfiguredTargetValue) -> Option<&Target> {
+pub fn target_of_value(value: &ConfiguredTargetValue) -> Option<Target> {
     value.get_target()
 }

@@ -189,7 +189,7 @@ impl LtoBackendAction {
             MNEMONIC,
             OutputPathsMode::OFF,
         )
-        .with_java_class("com.google.devtools.build.lib.rules.cpp.LtoBackendAction");
+        .with_java_class(&"com.google.devtools.build.lib.rules.cpp.LtoBackendAction");
         check_state!(
             all_bitcode_files.is_none() == imports_file.is_none(),
             "Either both or neither bitcodeFiles and imports files should be null"

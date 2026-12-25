@@ -18,9 +18,10 @@ use blaze_collect::command_line_item::{
     CommandLineExpansionException, InterruptedException, MapFnError,
 };
 use blaze_collect::{NestedSet, NestedSetBuilder, Order};
+use blaze_util::thin_slice::ThinSlice;
 use blaze_util::{Fingerprint, check_state};
 use indexmap::{IndexMap, IndexSet};
-use parking_lot::RwLock;
+use parking_lot::Mutex;
 
 use super::action_environment::ActionEnvironment;
 use super::action_key_context::ActionKeyContext;
@@ -174,17 +175,17 @@ pub fn merge_maps(
 
 /// Compact storage for an action's outputs (mirrors Java `AbstractAction.singletonOrArray`):
 /// single-output actions (the vast majority) store the `Artifact` inline with zero heap
-/// allocation; multi-output actions store an exact-sized `Box<[Artifact]>`.
+/// allocation; multi-output actions store an exact-sized slice.
 // Java: com/google/devtools/build/lib/actions/AbstractAction.java:106 AbstractAction.singletonOrArray
 // PORT: an enum in place of Java's `Object outputs` holding an `Artifact` or an `Artifact[]`
 // (performance, baab60e9).
 #[derive(Debug)]
 enum ActionOutputs {
     Single(Artifact),
-    Many(Box<[Artifact]>),
+    Many(ThinSlice<Artifact>),
 }
 
-const _: () = assert!(std::mem::size_of::<ActionOutputs>() <= 24);
+const _: () = assert!(std::mem::size_of::<ActionOutputs>() == 8);
 
 impl ActionOutputs {
     fn from_iter(outputs: impl IntoIterator<Item = Artifact>) -> Self {
@@ -202,21 +203,21 @@ impl ActionOutputs {
             return if set.len() == 1 {
                 ActionOutputs::Single(set.into_iter().next().unwrap())
             } else {
-                ActionOutputs::Many(set.into_iter().collect::<Vec<_>>().into_boxed_slice())
+                ActionOutputs::Many(ThinSlice::new(set.into_iter().collect()))
             };
         }
         let mut set: IndexSet<Artifact> = IndexSet::with_capacity(2 + iter.size_hint().0);
         set.insert(first);
         set.insert(second);
         set.extend(iter);
-        ActionOutputs::Many(set.into_iter().collect::<Vec<_>>().into_boxed_slice())
+        ActionOutputs::Many(ThinSlice::new(set.into_iter().collect()))
     }
 
     #[inline]
     fn as_slice(&self) -> &[Artifact] {
         match self {
             ActionOutputs::Single(a) => std::slice::from_ref(a),
-            ActionOutputs::Many(slice) => slice,
+            ActionOutputs::Many(slice) => slice.as_slice(),
         }
     }
 }
@@ -227,8 +228,8 @@ impl ActionOutputs {
 pub struct AbstractAction {
     owner: ActionOwner,
     /// The variable inputs is non-final only so that actions that discover their inputs can
-    /// modify it.
-    inputs: RwLock<NestedSet<Artifact>>,
+    /// modify it. (A lock of one byte: it is held only to copy the handle.)
+    inputs: Mutex<NestedSet<Artifact>>,
     /// Duplicate-free outputs, in insertion order.
     outputs: ActionOutputs,
 }
@@ -244,7 +245,7 @@ impl AbstractAction {
         // Java: com/google/devtools/build/lib/actions/AbstractAction.java:106 AbstractAction.singletonOrArray
         AbstractAction {
             owner,
-            inputs: RwLock::new(inputs),
+            inputs: Mutex::new(inputs),
             outputs: ActionOutputs::from_iter(outputs),
         }
     }
@@ -254,7 +255,7 @@ impl AbstractAction {
     }
 
     pub fn inputs(&self) -> NestedSet<Artifact> {
-        self.inputs.read().clone()
+        self.inputs.lock().clone()
     }
 
     pub fn outputs(&self) -> &[Artifact] {
@@ -264,7 +265,7 @@ impl AbstractAction {
     /// Replaces the inputs (Java's assignments to the `inputs` field by input-discovering
     /// actions).
     pub fn set_inputs(&self, inputs: NestedSet<Artifact>) {
-        *self.inputs.write() = inputs;
+        *self.inputs.lock() = inputs;
     }
 }
 
@@ -700,7 +701,7 @@ pub trait Action: Send + Sync + fmt::Debug + Any {
 
     // Java: com/google/devtools/build/lib/actions/AbstractAction.java:665 AbstractAction.getExecutionPlatform
     fn get_execution_platform(&self) -> Option<PlatformInfoRef> {
-        self.get_owner().get_execution_platform().cloned()
+        self.get_owner().get_execution_platform()
     }
 
     /// Returns artifacts that should be subject to path mapping, but aren't inputs of the action.

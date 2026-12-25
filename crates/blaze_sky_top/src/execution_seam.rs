@@ -1115,8 +1115,9 @@ pub fn get_all_artifacts_to_build_of_aspect(
 ) -> IndexMap<String, NestedSet<Artifact>> {
     let providers = aspect.get_providers();
     // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:173 OutputGroupInfo.get
-    let output_group_info: Option<&OutputGroupInfo> = providers
-        .get(&OUTPUT_GROUP_INFO.key())
+    let output_group_info = providers.get(&OUTPUT_GROUP_INFO.key());
+    let output_group_info: Option<&OutputGroupInfo> = output_group_info
+        .as_ref()
         .map(|v| downcast_info::<OutputGroupInfo>(v).expect("OutputGroupInfo"));
     // Java: com/google/devtools/build/lib/analysis/TopLevelArtifactHelper.java:247 TopLevelArtifactHelper.getFilesToBuild
     let files_to_build: Option<NestedSet<Artifact>> = if let Some(file_provider) =

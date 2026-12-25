@@ -8,6 +8,7 @@ use blaze_cmdline::PackageIdentifier;
 use blaze_events::EventHandler;
 use blaze_starlark::Location;
 use blaze_starlark::error::StackEntry;
+use blaze_util::compact::SmallArc;
 
 use crate::attribute::AggregatingAttributeMapper;
 use crate::attribute::Attribute;
@@ -29,9 +30,9 @@ use crate::types::Type;
 #[derive(Debug)]
 pub struct MacroInstance {
     container: AttributeContainer,
-    package_metadata: Arc<PackageMetadata>,
-    package_declarations: Arc<PackageDeclarations>,
-    parent: Option<Arc<MacroInstance>>,
+    package_metadata: SmallArc<PackageMetadata>,
+    package_declarations: SmallArc<PackageDeclarations>,
+    parent: Option<SmallArc<MacroInstance>>,
     generator_name: Option<String>,
     build_file_location: Location,
     parent_call_stack: Option<Arc<CallStackNode>>,
@@ -61,8 +62,8 @@ impl PartialEq for MacroInstance {
 impl MacroInstance {
     // Java: com/google/devtools/build/lib/packages/MacroInstance.java:85 MacroInstance.<init>
     pub fn new(
-        package_metadata: Arc<PackageMetadata>,
-        package_declarations: Arc<PackageDeclarations>,
+        package_metadata: impl Into<SmallArc<PackageMetadata>>,
+        package_declarations: impl Into<SmallArc<PackageDeclarations>>,
         parent: Option<Arc<MacroInstance>>,
         generator_name: Option<String>,
         build_file_location: Location,
@@ -75,9 +76,9 @@ impl MacroInstance {
         let attr_count = macro_class.get_attribute_provider().get_attribute_count();
         MacroInstance {
             container: AttributeContainer::new(label, attr_count),
-            package_metadata,
-            package_declarations,
-            parent,
+            package_metadata: package_metadata.into(),
+            package_declarations: package_declarations.into(),
+            parent: parent.map(SmallArc::from),
             generator_name,
             build_file_location,
             parent_call_stack,
@@ -95,12 +96,12 @@ impl MacroInstance {
     }
 
     // Java: com/google/devtools/build/lib/packages/MacroInstance.java:140 MacroInstance.getPackageMetadata
-    pub fn get_package_metadata(&self) -> &Arc<PackageMetadata> {
+    pub fn get_package_metadata(&self) -> &SmallArc<PackageMetadata> {
         &self.package_metadata
     }
 
     // Java: com/google/devtools/build/lib/packages/MacroInstance.java:158 MacroInstance.getParent
-    pub fn get_parent(&self) -> Option<&Arc<MacroInstance>> {
+    pub fn get_parent(&self) -> Option<&SmallArc<MacroInstance>> {
         self.parent.as_ref()
     }
 
@@ -279,17 +280,17 @@ impl RuleOrMacroInstance for MacroInstance {
         )])
     }
 
-    fn get_package_metadata(&self) -> &Arc<PackageMetadata> {
+    fn get_package_metadata(&self) -> &SmallArc<PackageMetadata> {
         &self.package_metadata
     }
 
     // Java: com/google/devtools/build/lib/packages/MacroInstance.java:145 MacroInstance.getPackageDeclarations
-    fn get_package_declarations(&self) -> &Arc<PackageDeclarations> {
+    fn get_package_declarations(&self) -> &SmallArc<PackageDeclarations> {
         &self.package_declarations
     }
 
     // Java: com/google/devtools/build/lib/packages/MacroInstance.java:167 MacroInstance.getDeclaringMacro
-    fn get_declaring_macro(&self) -> Option<&Arc<MacroInstance>> {
+    fn get_declaring_macro(&self) -> Option<&SmallArc<MacroInstance>> {
         self.parent.as_ref()
     }
 

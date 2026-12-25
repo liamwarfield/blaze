@@ -287,7 +287,7 @@ impl<'v> StarlarkValue<'v> for ToolchainAspectsProviders {
     fn at(&self, index: Value<'v>, heap: Heap<'v>) -> starlark::Result<Value<'v>> {
         let (key, printable_name) = self.select_exported_provider(index, "index")?;
         if let Some(declared_provider) = self.aspects_providers.get(&key) {
-            return Ok(Self::owned_to_value(declared_provider, heap));
+            return Ok(Self::owned_to_value(&declared_provider, heap));
         }
         Err(errorf(format!(
             "{self} doesn't contain declared provider '{printable_name}'"

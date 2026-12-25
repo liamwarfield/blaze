@@ -8,10 +8,12 @@ use std::sync::Arc;
 use blaze_cmdline::Label;
 use blaze_events::location::Location;
 use blaze_protos::build_event_stream;
+use blaze_util::compact::{CompactArc, CompactBox, SmallArc, SmallDyn};
+use blaze_util::thin_str::ThinStr;
 use indexmap::IndexMap;
 
 use super::command_line_limits::CommandLineLimits;
-use super::platform_info::PlatformInfoRef;
+use super::platform_info::{PlatformInfo, PlatformInfoRef};
 
 /// The `BuildConfigurationEvent` of a configuration: its event id (the configuration checksum) and
 /// the BEP `Configuration` payload.
@@ -135,28 +137,28 @@ pub struct AspectDescriptor {
 /// the analysis and actions packages, the RuleConfiguredTarget provides an instance of this class.
 // Java: com/google/devtools/build/lib/actions/ActionOwner.java:40 ActionOwner
 // PORT: Java's `LiteActionOwner` and `FullActionOwner` (a memory optimization) are one struct
-// shared behind an `Arc` so cloning an owner onto every action of a target is O(1).
+// shared by count so cloning an owner onto every action of a target is O(1).
 #[derive(Clone)]
-pub struct ActionOwner(Arc<ActionOwnerInner>);
+pub struct ActionOwner(CompactArc<ActionOwnerInner>);
 
 // PORT: no Java counterpart (performance, baab60e9). Strings equal by `equals` are
 // indistinguishable, so sharing one copy changes no behaviour.
-fn intern_target_kind(s: &str) -> Arc<str> {
-    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<std::collections::HashSet<Arc<str>>>> =
+fn intern_target_kind(s: &str) -> ThinStr {
+    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<std::collections::HashSet<ThinStr>>> =
         std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashSet::new()));
     const MAX_INTERNED: usize = 512;
     if let Some(existing) = INTERNED.read().get(s) {
-        return Arc::clone(existing);
+        return existing.clone();
     }
-    let arc: Arc<str> = Arc::from(s);
+    let shared = ThinStr::new(s);
     let mut guard = INTERNED.write();
     if let Some(existing) = guard.get(s) {
-        return Arc::clone(existing);
+        return existing.clone();
     }
     if guard.len() < MAX_INTERNED {
-        guard.insert(Arc::clone(&arc));
+        guard.insert(shared.clone());
     }
-    arc
+    shared
 }
 
 /// Whether `a` and `b` hold the same entries in the same order. `IndexMap`'s `==` ignores order.
@@ -204,12 +206,15 @@ fn intern_exec_properties(map: IndexMap<String, String>) -> Arc<IndexMap<String,
 struct ActionOwnerInner {
     label: Option<Label>,
     location: Location,
-    target_kind: Arc<str>,
-    build_configuration_info: Arc<dyn BuildConfigurationInfo>,
-    execution_platform: Option<PlatformInfoRef>,
-    aspect_descriptors: Option<Box<Vec<AspectDescriptor>>>,
-    exec_properties: Arc<IndexMap<String, String>>,
+    target_kind: ThinStr,
+    build_configuration_info: SmallDyn<dyn BuildConfigurationInfo>,
+    execution_platform: Option<SmallDyn<dyn PlatformInfo>>,
+    aspect_descriptors: Option<CompactBox<Vec<AspectDescriptor>>>,
+    exec_properties: SmallArc<IndexMap<String, String>>,
 }
+
+// One for each configured target with actions.
+const _: () = assert!(std::mem::size_of::<ActionOwnerInner>() == 44);
 
 impl ActionOwner {
     /// Creates a new `ActionOwner`.
@@ -227,15 +232,15 @@ impl ActionOwner {
         let aspect_descriptors = if aspect_descriptors.is_empty() {
             None
         } else {
-            Some(Box::new(aspect_descriptors))
+            Some(CompactBox::new(aspect_descriptors))
         };
-        let exec_properties = intern_exec_properties(exec_properties);
-        ActionOwner(Arc::new(ActionOwnerInner {
+        let exec_properties = intern_exec_properties(exec_properties).into();
+        ActionOwner(CompactArc::new(ActionOwnerInner {
             label,
             location,
             target_kind,
-            build_configuration_info,
-            execution_platform,
+            build_configuration_info: build_configuration_info.into(),
+            execution_platform: execution_platform.map(SmallDyn::from),
             aspect_descriptors,
             exec_properties,
         }))
@@ -337,8 +342,8 @@ impl ActionOwner {
 
     /// Returns the execution platform for this `ActionOwner`, if any.
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:178 ActionOwner.getExecutionPlatform
-    pub fn get_execution_platform(&self) -> Option<&PlatformInfoRef> {
-        self.0.execution_platform.as_ref()
+    pub fn get_execution_platform(&self) -> Option<PlatformInfoRef> {
+        self.0.execution_platform.as_ref().map(SmallDyn::to_arc)
     }
 
     /// Returns the aspect descriptors, outermost first.
@@ -346,8 +351,8 @@ impl ActionOwner {
     pub fn get_aspect_descriptors(&self) -> &[AspectDescriptor] {
         self.0
             .aspect_descriptors
-            .as_deref()
-            .map_or(&[], Vec::as_slice)
+            .as_ref()
+            .map_or(&[], |descriptors| descriptors.as_slice())
     }
 
     /// Returns the execution properties of this owner (from the exec group / target).
@@ -422,7 +427,7 @@ mod tests {
         assert_eq!(keys(&second), vec!["r1_alpha_7f3a", "r1_zed_7f3a"]);
         // The same entries in the same order are still shared.
         let third = owner(props(&[("r1_zed_7f3a", "1"), ("r1_alpha_7f3a", "2")]));
-        assert!(Arc::ptr_eq(
+        assert!(SmallArc::ptr_eq(
             &first.0.exec_properties,
             &third.0.exec_properties
         ));

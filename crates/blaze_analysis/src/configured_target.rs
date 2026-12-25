@@ -7,6 +7,7 @@ use blaze_actions::ActionLookupKeyRef;
 use blaze_build_config::build_configuration_key::BuildConfigurationKey;
 use blaze_cmdline::Label;
 use blaze_packages::rule_class::ProviderKey;
+use blaze_util::compact::SmallArc;
 use starlark::values::OwnedFrozenValue;
 
 use crate::configuredtargets::{
@@ -26,7 +27,7 @@ pub struct ConfiguredTargetBase {
     /// string forms in `NestedSet` order.
     // PORT: the visibility of a configured target only feeds visibility checks; agent C decides
     // the precise representation together with VisibilityProvider.
-    pub visibility: Option<Arc<crate::providers::visibility::VisibilityProviderData>>,
+    pub visibility: Option<SmallArc<crate::providers::visibility::VisibilityProviderData>>,
 }
 
 /// A configured target (Java `ConfiguredTarget`).
@@ -40,6 +41,49 @@ pub enum ConfiguredTarget {
     EnvironmentGroup(Arc<EnvironmentGroupConfiguredTarget>),
     Alias(Arc<AliasConfiguredTarget>),
     Merged(Arc<MergedConfiguredTarget>),
+}
+
+/// A [`ConfiguredTarget`] in half the space, for its value in the graph.
+// PORT: no Java counterpart (performance).
+#[derive(Clone, Debug)]
+pub(crate) enum StoredConfiguredTarget {
+    Rule(SmallArc<RuleConfiguredTarget>),
+    InputFile(SmallArc<InputFileConfiguredTarget>),
+    OutputFile(SmallArc<OutputFileConfiguredTarget>),
+    PackageGroup(SmallArc<PackageGroupConfiguredTarget>),
+    EnvironmentGroup(SmallArc<EnvironmentGroupConfiguredTarget>),
+    Alias(SmallArc<AliasConfiguredTarget>),
+    Merged(SmallArc<MergedConfiguredTarget>),
+}
+
+impl From<ConfiguredTarget> for StoredConfiguredTarget {
+    fn from(target: ConfiguredTarget) -> StoredConfiguredTarget {
+        use StoredConfiguredTarget as Stored;
+        match target {
+            ConfiguredTarget::Rule(t) => Stored::Rule(t.into()),
+            ConfiguredTarget::InputFile(t) => Stored::InputFile(t.into()),
+            ConfiguredTarget::OutputFile(t) => Stored::OutputFile(t.into()),
+            ConfiguredTarget::PackageGroup(t) => Stored::PackageGroup(t.into()),
+            ConfiguredTarget::EnvironmentGroup(t) => Stored::EnvironmentGroup(t.into()),
+            ConfiguredTarget::Alias(t) => Stored::Alias(t.into()),
+            ConfiguredTarget::Merged(t) => Stored::Merged(t.into()),
+        }
+    }
+}
+
+impl StoredConfiguredTarget {
+    pub(crate) fn get(&self) -> ConfiguredTarget {
+        use StoredConfiguredTarget as Stored;
+        match self {
+            Stored::Rule(t) => ConfiguredTarget::Rule(t.to_arc()),
+            Stored::InputFile(t) => ConfiguredTarget::InputFile(t.to_arc()),
+            Stored::OutputFile(t) => ConfiguredTarget::OutputFile(t.to_arc()),
+            Stored::PackageGroup(t) => ConfiguredTarget::PackageGroup(t.to_arc()),
+            Stored::EnvironmentGroup(t) => ConfiguredTarget::EnvironmentGroup(t.to_arc()),
+            Stored::Alias(t) => ConfiguredTarget::Alias(t.to_arc()),
+            Stored::Merged(t) => ConfiguredTarget::Merged(t.to_arc()),
+        }
+    }
 }
 
 impl ConfiguredTarget {
@@ -128,8 +172,8 @@ impl ConfiguredTarget {
     /// Java `getVisibility()`.
     pub fn get_visibility(
         &self,
-    ) -> Option<&Arc<crate::providers::visibility::VisibilityProviderData>> {
-        self.base().visibility.as_ref()
+    ) -> Option<Arc<crate::providers::visibility::VisibilityProviderData>> {
+        self.base().visibility.as_ref().map(SmallArc::to_arc)
     }
 
     /// Java `isRuleConfiguredTarget()`.
@@ -166,7 +210,7 @@ impl ConfiguredTarget {
         indexmap::IndexMap<Label, crate::config::config_matching_provider::ConfigMatchingProvider>,
     > {
         match self {
-            ConfiguredTarget::Rule(t) => t.get_config_conditions().clone(),
+            ConfiguredTarget::Rule(t) => t.get_config_conditions(),
             ConfiguredTarget::Alias(t) => t.get_config_conditions().clone(),
             _ => Arc::new(indexmap::IndexMap::new()),
         }

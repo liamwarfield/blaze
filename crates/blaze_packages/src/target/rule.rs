@@ -14,6 +14,9 @@ use blaze_events::EventHandler;
 use blaze_optdefs::common::test_timeout::TestTimeout;
 use blaze_starlark::Location;
 use blaze_starlark::error::StackEntry;
+use blaze_util::compact::SmallArc;
+use blaze_util::thin_slice::ThinSlice;
+use blaze_util::thin_str::ThinStr;
 use indexmap::IndexMap;
 use indexmap::IndexSet;
 
@@ -63,7 +66,7 @@ pub const IS_EXECUTABLE_ATTRIBUTE_NAME: &str = "$is_executable";
 pub struct RuleOutput {
     pub label: Label,
     /// The implicit output key, or the attribute name for explicit outputs.
-    pub output_key: String,
+    pub output_key: ThinStr,
     pub implicit: bool,
 }
 
@@ -76,45 +79,46 @@ pub struct Rule {
     packageoid: crate::package::PackageoidCell,
     container: AttributeContainer,
     /// Java `pkg.getMetadata()`.
-    package_metadata: Arc<PackageMetadata>,
+    package_metadata: SmallArc<PackageMetadata>,
     /// Java `pkg.getDeclarations()`.
-    package_declarations: Arc<PackageDeclarations>,
+    package_declarations: SmallArc<PackageDeclarations>,
     /// Java `Target.getDeclaringMacro()` (looked up in the package in Java).
     // PORT: stored on the target (see Java's TODO in Target.getDeclaringMacro).
-    declaring_macro: Option<Arc<MacroInstance>>,
-    rule_class: Arc<RuleClass>,
+    declaring_macro: Option<SmallArc<MacroInstance>>,
+    rule_class: SmallArc<RuleClass>,
     location: CompactLocation,
-    interior_call_stack: Option<Arc<CallStackNode>>,
-    /// Implicit outputs first, then explicit ones (Java `outputFiles`).
-    output_files: Box<[RuleOutput]>,
-    /// Java `outputFiles != null`.
-    output_files_populated: bool,
+    interior_call_stack: Option<SmallArc<CallStackNode>>,
+    /// Implicit outputs first, then explicit ones (Java `outputFiles`); `None` is Java null.
+    output_files: Option<ThinSlice<RuleOutput>>,
 }
+
+const _: () = assert!(std::mem::size_of::<Rule>() == 64);
 
 impl Rule {
     // Java: com/google/devtools/build/lib/packages/Rule.java:108 Rule.<init>
     pub fn new(
-        package_metadata: Arc<PackageMetadata>,
-        package_declarations: Arc<PackageDeclarations>,
+        package_metadata: impl Into<SmallArc<PackageMetadata>>,
+        package_declarations: impl Into<SmallArc<PackageDeclarations>>,
         declaring_macro: Option<Arc<MacroInstance>>,
         label: Label,
-        rule_class: Arc<RuleClass>,
+        rule_class: impl Into<SmallArc<RuleClass>>,
         location: Location,
         interior_call_stack: Option<Arc<CallStackNode>>,
     ) -> Self {
+        let package_metadata = package_metadata.into();
+        let rule_class = rule_class.into();
         let attr_count = rule_class.get_attribute_provider().get_attribute_count();
         let compact_loc = CompactLocation::from_location(location, &package_metadata);
         Rule {
             packageoid: crate::package::PackageoidCell::default(),
             container: AttributeContainer::new(label, attr_count),
             package_metadata,
-            package_declarations,
-            declaring_macro,
+            package_declarations: package_declarations.into(),
+            declaring_macro: declaring_macro.map(SmallArc::from),
             rule_class,
             location: compact_loc,
-            interior_call_stack,
-            output_files: Box::new([]),
-            output_files_populated: false,
+            interior_call_stack: interior_call_stack.map(SmallArc::from),
+            output_files: None,
         }
     }
 
@@ -129,22 +133,22 @@ impl Rule {
     }
 
     // Java: com/google/devtools/build/lib/packages/Rule.java:127 Rule.getPackageMetadata
-    pub fn get_package_metadata(&self) -> &Arc<PackageMetadata> {
+    pub fn get_package_metadata(&self) -> &SmallArc<PackageMetadata> {
         &self.package_metadata
     }
 
     // Java: com/google/devtools/build/lib/packages/Rule.java:132 Rule.getPackageDeclarations
-    pub fn get_package_declarations(&self) -> &Arc<PackageDeclarations> {
+    pub fn get_package_declarations(&self) -> &SmallArc<PackageDeclarations> {
         &self.package_declarations
     }
 
     // Java: com/google/devtools/build/lib/packages/Rule.java:143 Rule.getDeclaringMacro
-    pub fn get_declaring_macro(&self) -> Option<&Arc<MacroInstance>> {
+    pub fn get_declaring_macro(&self) -> Option<&SmallArc<MacroInstance>> {
         self.declaring_macro.as_ref()
     }
 
     // Java: com/google/devtools/build/lib/packages/Rule.java:147 Rule.getRuleClassObject
-    pub fn get_rule_class_object(&self) -> &Arc<RuleClass> {
+    pub fn get_rule_class_object(&self) -> &SmallArc<RuleClass> {
         &self.rule_class
     }
 
@@ -208,7 +212,7 @@ impl Rule {
     /// The output file targets of this rule, implicit ones first.
     // Java: com/google/devtools/build/lib/packages/Rule.java:240 Rule.getOutputFiles
     pub fn get_output_files(self: &Arc<Self>) -> Vec<Arc<OutputFile>> {
-        self.output_files
+        self.get_output_entries()
             .iter()
             .map(|o| {
                 Arc::new(OutputFile::new(
@@ -223,7 +227,7 @@ impl Rule {
 
     /// The recorded output entries (implicit first).
     pub fn get_output_entries(&self) -> &[RuleOutput] {
-        &self.output_files
+        self.output_files.as_deref().unwrap_or_default()
     }
 
     // Java: com/google/devtools/build/lib/packages/Rule.java:248 Rule.getImplicitOutputFiles
@@ -295,9 +299,7 @@ impl Rule {
     /// intermediate `String` allocation.
     // PORT: no Java counterpart (performance, baab60e9)
     pub fn get_event_location(&self) -> blaze_events::Location {
-        self.with_location_parts(|file, line, col| {
-            blaze_events::Location::new(file, line as i32, col as i32)
-        })
+        self.location.to_event_location(&self.package_metadata)
     }
 
     // PORT: no Java counterpart (performance, baab60e9)
@@ -313,10 +315,10 @@ impl Rule {
             location: Some(self.get_location()),
             source_line: None,
         }];
-        let mut node = self.interior_call_stack.as_ref();
+        let mut node = self.interior_call_stack.as_deref();
         while let Some(n) = node {
             stack.push(n.to_call_stack_entry());
-            node = n.next();
+            node = n.next().map(|next| &**next);
         }
         stack
     }
@@ -335,7 +337,7 @@ impl Rule {
     }
 
     // Java: com/google/devtools/build/lib/packages/Rule.java:332 Rule.getInteriorCallStack
-    pub fn get_interior_call_stack(&self) -> Option<&Arc<CallStackNode>> {
+    pub fn get_interior_call_stack(&self) -> Option<&SmallArc<CallStackNode>> {
         self.interior_call_stack.as_ref()
     }
 
@@ -441,7 +443,7 @@ impl Rule {
         implicit_outputs_function: &ImplicitOutputsFunction,
         check_labels: bool,
     ) -> Result<(), LabelSyntaxException> {
-        blaze_util::check_state!(!self.output_files_populated);
+        blaze_util::check_state!(self.output_files.is_none());
 
         let mut outputs: Vec<RuleOutput> = Vec::new();
         // Detects collisions where the same output key is used for both an explicit and implicit
@@ -478,7 +480,7 @@ impl Rule {
 
             outputs.push(RuleOutput {
                 label,
-                output_key: output_key.clone(),
+                output_key: ThinStr::shared(&output_key),
                 implicit: true,
             });
             implicit_output_keys.insert(output_key);
@@ -571,13 +573,12 @@ impl Rule {
 
             outputs.push(RuleOutput {
                 label: output_label,
-                output_key: attr_name.to_owned(),
+                output_key: ThinStr::shared(attr_name),
                 implicit: false,
             });
         }
 
-        self.output_files = outputs.into_boxed_slice();
-        self.output_files_populated = true;
+        self.output_files = Some(ThinSlice::new(outputs));
         Ok(())
     }
 
@@ -846,15 +847,15 @@ impl RuleOrMacroInstance for Rule {
         Rule::get_default_visibility(self)
     }
 
-    fn get_package_metadata(&self) -> &Arc<PackageMetadata> {
+    fn get_package_metadata(&self) -> &SmallArc<PackageMetadata> {
         &self.package_metadata
     }
 
-    fn get_package_declarations(&self) -> &Arc<PackageDeclarations> {
+    fn get_package_declarations(&self) -> &SmallArc<PackageDeclarations> {
         &self.package_declarations
     }
 
-    fn get_declaring_macro(&self) -> Option<&Arc<MacroInstance>> {
+    fn get_declaring_macro(&self) -> Option<&SmallArc<MacroInstance>> {
         self.declaring_macro.as_ref()
     }
 

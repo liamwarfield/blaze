@@ -20,6 +20,7 @@ use blaze_cmdline::RepositoryMapping;
 use blaze_events::Event;
 use blaze_events::Postable;
 use blaze_starlark::Location;
+use blaze_util::compact::CompactArc;
 use blaze_vfs::RootedPath;
 use indexmap::IndexMap;
 
@@ -795,8 +796,9 @@ impl TargetDefinitionContext {
             ),
         });
         // Java's targets hold their packageoid from construction (`pkg`).
-        let packageoid =
-            crate::package::packageoid::WeakPackageoid::PackagePiece(Arc::downgrade(&piece));
+        let packageoid = CompactArc::new(crate::package::packageoid::WeakPackageoid::PackagePiece(
+            Arc::downgrade(&piece),
+        ));
         for target in piece.get_targets().values() {
             target.set_packageoid(&packageoid);
         }

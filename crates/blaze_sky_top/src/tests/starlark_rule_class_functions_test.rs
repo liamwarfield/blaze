@@ -89,7 +89,7 @@ fn rule_class_under_evaluation(t: &mut BuildViewTestCase, label: &str) -> Arc<Ru
     t.get_rule_context(&target)
         .get_rule()
         .get_rule_class_object()
-        .clone()
+        .to_arc()
 }
 
 /// `createRuleContext(label).getRuleContext().getRule().getRuleClassObject()
@@ -653,7 +653,7 @@ fn rule_class_of(t: &mut BuildViewTestCase, target: &ConfiguredTarget) -> Arc<Ru
     t.get_rule_context(target)
         .get_rule()
         .get_rule_class_object()
-        .clone()
+        .to_arc()
 }
 
 /// Java `new BazelEvaluationTestCase("//extend_rule_testing:child.bzl")`.

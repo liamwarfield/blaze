@@ -128,7 +128,7 @@ fn get_starlark_provider_of_aspect(
     aspect
         .get_providers()
         .get(&starlark_provider_key(label, provider_symbol))
-        .cloned()
+        .map(|v| v.clone())
 }
 
 /// `AnalysisTestCase.getStarlarkProvider(ConfiguredTarget, providerSymbol)`: the provider
@@ -204,7 +204,7 @@ fn output_group_info_of_aspect(aspect: &AspectValue) -> Option<OutputGroupInfo> 
     let providers = aspect.get_providers();
     let info = providers.get(&OUTPUT_GROUP_INFO.key())?;
     Some(
-        blaze_analysis::info::downcast_info::<OutputGroupInfo>(info)
+        blaze_analysis::info::downcast_info::<OutputGroupInfo>(&info)
             .expect("ClassCastException: OutputGroupInfo")
             .clone(),
     )

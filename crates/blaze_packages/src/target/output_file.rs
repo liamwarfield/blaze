@@ -6,6 +6,8 @@ use std::sync::Arc;
 use blaze_cmdline::Label;
 use blaze_optdefs::common::test_timeout::TestTimeout;
 use blaze_starlark::Location;
+use blaze_util::compact::SmallArc;
+use blaze_util::thin_str::ThinStr;
 
 use crate::package::PackageDeclarations;
 use crate::package::PackageMetadata;
@@ -29,7 +31,7 @@ pub enum OutputFileKind {
 pub struct OutputFile {
     label: Label,
     generating_rule: Arc<Rule>,
-    output_key: String,
+    output_key: ThinStr,
     /// Java subclass `Implicit` vs `Explicit`.
     implicit: bool,
 }
@@ -50,13 +52,13 @@ impl OutputFile {
     pub fn new(
         label: Label,
         generating_rule: Arc<Rule>,
-        output_key: String,
+        output_key: impl Into<ThinStr>,
         implicit: bool,
     ) -> Self {
         OutputFile {
             label,
             generating_rule,
-            output_key,
+            output_key: output_key.into(),
             implicit,
         }
     }
@@ -132,12 +134,12 @@ impl OutputFile {
     }
 
     // Java: com/google/devtools/build/lib/packages/OutputFile.java:111 OutputFile.getPackageMetadata
-    pub fn get_package_metadata(&self) -> &Arc<PackageMetadata> {
+    pub fn get_package_metadata(&self) -> &SmallArc<PackageMetadata> {
         self.generating_rule.get_package_metadata()
     }
 
     // Java: com/google/devtools/build/lib/packages/OutputFile.java:116 OutputFile.getPackageDeclarations
-    pub fn get_package_declarations(&self) -> &Arc<PackageDeclarations> {
+    pub fn get_package_declarations(&self) -> &SmallArc<PackageDeclarations> {
         self.generating_rule.get_package_declarations()
     }
 

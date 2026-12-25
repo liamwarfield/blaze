@@ -228,7 +228,7 @@ pub fn get_full_call_stack(rule: &Rule) -> Option<Arc<CallStackNode>> {
             file,
             line as i32,
             column as i32,
-            rule.get_interior_call_stack().cloned(),
+            rule.get_interior_call_stack().map(|stack| stack.to_arc()),
         ))
     })
 }

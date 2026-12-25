@@ -574,11 +574,11 @@ impl MacroClass {
             ancestor.get_name()
         );
         // Materialize the stack, since we want to output it in reverse order (outermost first).
-        let mut all_ancestors: Vec<&Arc<MacroInstance>> = Vec::new();
-        let mut a = Some(macro_);
+        let mut all_ancestors: Vec<&MacroInstance> = Vec::new();
+        let mut a = Some(&**macro_);
         while let Some(item) = a {
             all_ancestors.push(item);
-            a = item.get_parent();
+            a = item.get_parent().map(|parent| &**parent);
         }
         for item in all_ancestors.into_iter().rev() {
             let pkg = item

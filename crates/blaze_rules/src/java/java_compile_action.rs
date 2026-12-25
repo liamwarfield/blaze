@@ -16,7 +16,7 @@ use blaze_actions::actions::action::{
 use blaze_actions::actions::action_environment::ActionEnvironment;
 use blaze_actions::actions::action_key_context::ActionKeyContext;
 use blaze_actions::actions::action_owner::ActionOwner;
-use blaze_actions::actions::command_line::CommandLineRef;
+use blaze_actions::actions::command_line::{CommandLine, CommandLineRef};
 use blaze_actions::actions::command_line_limits::CommandLineLimits;
 use blaze_actions::actions::command_lines::CommandLines;
 use blaze_actions::actions::param_file_info::ParamFileInfo;
@@ -39,6 +39,8 @@ use blaze_exec::exec::spawn_strategy_resolver::SpawnStrategyResolver;
 use blaze_optdefs::fragment::java_configuration::JavaConfigurationJavaClasspathMode as JavaClasspathMode;
 use blaze_options::converters::JavaEnum;
 use blaze_protos::failure_details::{self, FailureDetail, failure_detail::Category};
+use blaze_util::compact::{CompactBox, SmallArc, SmallDyn};
+use blaze_util::thin_slice::ThinSlice;
 use blaze_util::{Fingerprint, check_state};
 use indexmap::IndexMap;
 
@@ -121,8 +123,8 @@ impl ReducedClasspath {
 pub struct ProgressMessage {
     prefix: &'static str,
     output: Artifact,
-    source_files: usize,
-    source_jars: usize,
+    source_files: u32,
+    source_jars: u32,
     processor_classes: NestedSet<String>,
 }
 
@@ -143,8 +145,8 @@ impl ProgressMessage {
         ProgressMessage {
             prefix,
             output: output.clone(),
-            source_files,
-            source_jars,
+            source_files: u32::try_from(source_files).expect("a list's length"),
+            source_jars: u32::try_from(source_jars).expect("a list's length"),
             processor_classes: plugins.processor_classes().clone(),
         }
     }
@@ -186,7 +188,7 @@ impl ProgressMessage {
     /// Append an input count to the progress message, e.g. "2 source jars". If an input count
     /// has already been appended, prefix with ", ".
     // Java: com/google/devtools/build/lib/rules/java/JavaCompileAction.java:545 JavaCompileAction.ProgressMessage.appendCount
-    fn append_count(sb: &mut String, mut first: bool, count: usize, name: &str) -> bool {
+    fn append_count(sb: &mut String, mut first: bool, count: u32, name: &str) -> bool {
         if count > 0 {
             if !first {
                 sb.push_str(", ");
@@ -238,15 +240,15 @@ pub struct JavaCompileAction {
     base: AbstractAction,
     tools: NestedSet<Artifact>,
     compilation_type: CompilationType,
-    env: Arc<ActionEnvironment>,
-    execution_info: Arc<IndexMap<String, String>>,
-    executable_line: CommandLineRef,
-    flag_line: CommandLineRef,
-    extra_command_line_args: Vec<CommandLineRef>,
+    env: SmallArc<ActionEnvironment>,
+    execution_info: SmallArc<IndexMap<String, String>>,
+    executable_line: SmallDyn<dyn CommandLine>,
+    flag_line: SmallDyn<dyn CommandLine>,
+    extra_command_line_args: Box<[CommandLineRef]>,
     /// The command lines of `extra_args` built after the rule's module is frozen (see
     /// `JavaCompilationHelper::set_extra_args`); they follow `extra_command_line_args`.
-    deferred_extra_command_line_args: std::sync::OnceLock<Vec<CommandLineRef>>,
-    configuration: Arc<BuildConfigurationValue>,
+    deferred_extra_command_line_args: std::sync::OnceLock<ThinSlice<CommandLineRef>>,
+    configuration: SmallArc<BuildConfigurationValue>,
     progress_message: ProgressMessage,
 
     direct_jars: NestedSet<Artifact>,
@@ -256,8 +258,9 @@ pub struct JavaCompileAction {
     output_deps_proto: Option<Artifact>,
     classpath_mode: JavaClasspathMode,
     /// `extraActionInfoSupplier` (null for the header compilation's action).
-    extra_action_info_supplier:
-        Option<Arc<crate::java::java_compile_action_builder::JavaCompileExtraActionInfoSupplier>>,
+    extra_action_info_supplier: Option<
+        CompactBox<crate::java::java_compile_action_builder::JavaCompileExtraActionInfoSupplier>,
+    >,
 }
 
 impl std::fmt::Debug for JavaCompileAction {
@@ -332,9 +335,9 @@ impl JavaCompileAction {
     /// passes its `JavaCompileExtraActionInfoSupplier`; the header compilation passes null).
     pub fn with_extra_action_info_supplier(
         mut self,
-        supplier: Arc<crate::java::java_compile_action_builder::JavaCompileExtraActionInfoSupplier>,
+        supplier: crate::java::java_compile_action_builder::JavaCompileExtraActionInfoSupplier,
     ) -> Self {
-        self.extra_action_info_supplier = Some(supplier);
+        self.extra_action_info_supplier = Some(CompactBox::new(supplier));
         self
     }
 
@@ -389,13 +392,13 @@ impl JavaCompileAction {
             base,
             tools,
             compilation_type,
-            env,
-            execution_info,
-            executable_line,
-            flag_line,
-            extra_command_line_args,
+            env: env.into(),
+            execution_info: execution_info.into(),
+            executable_line: executable_line.into(),
+            flag_line: flag_line.into(),
+            extra_command_line_args: extra_command_line_args.into(),
             deferred_extra_command_line_args: std::sync::OnceLock::new(),
-            configuration,
+            configuration: configuration.into(),
             progress_message,
             direct_jars,
             mandatory_inputs,
@@ -451,14 +454,14 @@ impl JavaCompileAction {
     ) {
         let _ = self
             .deferred_extra_command_line_args
-            .set(extra_command_line_args);
+            .set(ThinSlice::new(extra_command_line_args));
     }
 
     /// Java's `extraCommandLineArgs`: those given at construction, then the deferred ones.
     fn all_extra_command_line_args(&self) -> Vec<CommandLineRef> {
-        let mut all = self.extra_command_line_args.clone();
+        let mut all = self.extra_command_line_args.to_vec();
         if let Some(deferred) = self.deferred_extra_command_line_args.get() {
-            all.extend(deferred.iter().cloned());
+            all.extend_from_slice(deferred.as_slice());
         }
         all
     }
@@ -467,8 +470,8 @@ impl JavaCompileAction {
     pub fn get_command_lines(&self) -> CommandLines {
         let mut builder = CommandLines::builder();
         builder
-            .add_command_line(self.executable_line.clone())
-            .add_command_line_with_param_file(self.flag_line.clone(), Some(param_file_info()))
+            .add_command_line(self.executable_line.to_arc())
+            .add_command_line_with_param_file(self.flag_line.to_arc(), Some(param_file_info()))
             .add_command_line_with_param_file(
                 self.get_full_classpath_line(),
                 Some(param_file_info()),
@@ -547,7 +550,7 @@ impl JavaCompileAction {
     ) {
         let mapper = path_mappers::create(
             self,
-            get_output_paths_mode(&self.configuration),
+            get_output_paths_mode(&self.configuration.as_arc()),
             false,
             Some(metadata),
         );
@@ -658,8 +661,8 @@ impl JavaCompileAction {
 
         let mut command_lines_builder = CommandLines::builder();
         command_lines_builder
-            .add_command_line(self.executable_line.clone())
-            .add_command_line_with_param_file(self.flag_line.clone(), Some(param_file_info()))
+            .add_command_line(self.executable_line.to_arc())
+            .add_command_line_with_param_file(self.flag_line.to_arc(), Some(param_file_info()))
             .add_command_line_with_param_file(
                 Arc::new(classpath_line.build()),
                 Some(param_file_info()),
@@ -963,7 +966,7 @@ impl Action for JavaCompileAction {
         )?;
         let mut command_lines_builder = CommandLines::builder();
         command_lines_builder
-            .add_command_line(self.flag_line.clone())
+            .add_command_line(self.flag_line.to_arc())
             .add_command_line(self.get_full_classpath_line());
         for extra_command_line in &self.all_extra_command_line_args() {
             command_lines_builder.add_command_line(extra_command_line.clone());
@@ -1000,7 +1003,7 @@ impl Action for JavaCompileAction {
     ) -> Result<(), ComputeKeyError> {
         fp.add_uuid(GUID_LEAST as i64, GUID_MOST as i64);
         fp.add_int(classpath_mode_ordinal(self.classpath_mode));
-        let output_paths_mode = get_output_paths_mode(&self.configuration);
+        let output_paths_mode = get_output_paths_mode(&self.configuration.as_arc());
         let execution_info = self.get_execution_info();
         let effective_output_paths_mode = path_mappers::get_effective_output_paths_mode(
             output_paths_mode,
@@ -1058,7 +1061,7 @@ impl Action for JavaCompileAction {
 
     // Java: com/google/devtools/build/lib/rules/java/JavaCompileAction.java:211 JavaCompileAction.getEnvironment
     fn get_environment(&self) -> Arc<ActionEnvironment> {
-        self.env.clone()
+        self.env.to_arc()
     }
 
     // Java: com/google/devtools/build/lib/rules/java/JavaCompileAction.java:514 JavaCompileAction.getRawProgressMessage

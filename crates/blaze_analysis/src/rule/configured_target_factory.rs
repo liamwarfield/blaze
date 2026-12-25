@@ -433,7 +433,7 @@ impl ConfiguredTargetFactory {
         exec_group_collection_builder: ExecGroupCollectionBuilder,
         required_config_fragments: Option<RequiredConfigFragmentsProvider>,
     ) -> Result<Option<ConfiguredTarget>, ConfiguredTargetFactoryError> {
-        let rule_class = rule.get_rule_class_object().clone();
+        let rule_class = rule.get_rule_class_object().to_arc();
         let configuration_fragment_policy = rule_class.get_configuration_fragment_policy().clone();
         let target = Target::Rule(rule.clone());
 

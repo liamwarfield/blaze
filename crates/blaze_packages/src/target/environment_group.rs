@@ -1,7 +1,6 @@
 //! Ports `packages/EnvironmentGroup.java` and `packages/EnvironmentLabels.java`.
 
 use std::fmt;
-use std::sync::Arc;
 
 use blaze_cmdline::Label;
 use blaze_collect::NestedSet;
@@ -9,6 +8,7 @@ use blaze_collect::NestedSetBuilder;
 use blaze_collect::Order;
 use blaze_events::Event;
 use blaze_starlark::Location;
+use blaze_util::compact::SmallArc;
 use indexmap::IndexMap;
 use indexmap::IndexSet;
 
@@ -192,16 +192,16 @@ pub struct EnvironmentGroup {
     packageoid: crate::package::PackageoidCell,
     environment_labels: EnvironmentLabels,
     location: Location,
-    package_metadata: Arc<PackageMetadata>,
-    package_declarations: Arc<PackageDeclarations>,
+    package_metadata: SmallArc<PackageMetadata>,
+    package_declarations: SmallArc<PackageDeclarations>,
 }
 
 impl EnvironmentGroup {
     // Java: com/google/devtools/build/lib/packages/EnvironmentGroup.java:86 EnvironmentGroup.<init>
     pub fn new(
         label: Label,
-        package_metadata: Arc<PackageMetadata>,
-        package_declarations: Arc<PackageDeclarations>,
+        package_metadata: impl Into<SmallArc<PackageMetadata>>,
+        package_declarations: impl Into<SmallArc<PackageDeclarations>>,
         environments: Vec<Label>,
         defaults: Vec<Label>,
         location: Location,
@@ -210,8 +210,8 @@ impl EnvironmentGroup {
             packageoid: crate::package::PackageoidCell::default(),
             environment_labels: EnvironmentLabels::new(label, environments, defaults),
             location,
-            package_metadata,
-            package_declarations,
+            package_metadata: package_metadata.into(),
+            package_declarations: package_declarations.into(),
         }
     }
 
@@ -381,12 +381,12 @@ impl EnvironmentGroup {
     }
 
     // Java: com/google/devtools/build/lib/packages/EnvironmentGroup.java:271 EnvironmentGroup.getPackageMetadata
-    pub fn get_package_metadata(&self) -> &Arc<PackageMetadata> {
+    pub fn get_package_metadata(&self) -> &SmallArc<PackageMetadata> {
         &self.package_metadata
     }
 
     // Java: com/google/devtools/build/lib/packages/EnvironmentGroup.java:276 EnvironmentGroup.getPackageDeclarations
-    pub fn get_package_declarations(&self) -> &Arc<PackageDeclarations> {
+    pub fn get_package_declarations(&self) -> &SmallArc<PackageDeclarations> {
         &self.package_declarations
     }
 

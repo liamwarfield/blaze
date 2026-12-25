@@ -61,7 +61,10 @@ use blaze_exec::exec::action_execution_context::{ActionExecutionContext, get_con
 use blaze_exec::exec::spawn_strategy_resolver::SpawnStrategyResolver;
 use blaze_protos::failure_details::{self, FailureDetail, failure_detail::Category};
 use blaze_shell::ShellEscaper;
+use blaze_util::compact::{CompactBox, SmallArc};
 use blaze_util::profiler::{Profiler, ProfilerTask};
+use blaze_util::thin_slice::ThinSlice;
+use blaze_util::thin_str::ThinStr;
 use blaze_util::{Fingerprint, check_argument, check_state};
 use blaze_vfs::{Path, PathFragment};
 use indexmap::IndexMap;
@@ -147,84 +150,64 @@ fn intern_cpp_execution_info(map: IndexMap<String, String>) -> Arc<IndexMap<Stri
 }
 
 // PORT: no Java counterpart (performance, baab60e9).
-fn intern_cpp_action_name(name: String) -> Arc<str> {
-    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<std::collections::HashSet<Arc<str>>>> =
+fn intern_cpp_action_name(name: &str) -> ThinStr {
+    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<std::collections::HashSet<ThinStr>>> =
         std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashSet::new()));
     const MAX_INTERNED: usize = 128;
-    if let Some(existing) = INTERNED.read().get(name.as_str()) {
-        return Arc::clone(existing);
+    if let Some(existing) = INTERNED.read().get(name) {
+        return existing.clone();
     }
-    let arc: Arc<str> = Arc::from(name);
+    let shared = ThinStr::new(name);
     let mut guard = INTERNED.write();
-    if let Some(existing) = guard.get(arc.as_ref()) {
-        return Arc::clone(existing);
+    if let Some(existing) = guard.get(name) {
+        return existing.clone();
     }
     if guard.len() < MAX_INTERNED {
-        guard.insert(Arc::clone(&arc));
+        guard.insert(shared.clone());
     }
-    arc
+    shared
 }
 
 // PORT: no Java counterpart (performance, baab60e9).
-fn intern_cpp_include_dirs(dirs: Vec<PathFragment>) -> Arc<[PathFragment]> {
-    static EMPTY: std::sync::LazyLock<Arc<[PathFragment]>> =
-        std::sync::LazyLock::new(|| Arc::from(Vec::new()));
-    if dirs.is_empty() {
-        return Arc::clone(&EMPTY);
-    }
-    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<Vec<Arc<[PathFragment]>>>> =
-        std::sync::LazyLock::new(|| parking_lot::RwLock::new(Vec::new()));
-    const MAX_INTERNED: usize = 64;
-    {
-        let guard = INTERNED.read();
-        for existing in guard.iter() {
-            if existing.as_ref() == dirs.as_slice() {
-                return Arc::clone(existing);
-            }
-        }
-    }
-    let arc: Arc<[PathFragment]> = Arc::from(dirs);
-    let mut guard = INTERNED.write();
-    for existing in guard.iter() {
-        if existing.as_ref() == arc.as_ref() {
-            return Arc::clone(existing);
-        }
-    }
-    if guard.len() < MAX_INTERNED {
-        guard.push(Arc::clone(&arc));
-    }
-    arc
+fn intern_cpp_include_dirs(dirs: Vec<PathFragment>) -> ThinSlice<PathFragment> {
+    static INTERNED: SliceInterner<PathFragment> = SliceInterner::new();
+    INTERNED.intern(dirs)
 }
 
 // PORT: no Java counterpart (performance, baab60e9).
-fn intern_cpp_include_files(files: Vec<Artifact>) -> Arc<[Artifact]> {
-    static EMPTY: std::sync::LazyLock<Arc<[Artifact]>> =
-        std::sync::LazyLock::new(|| Arc::from(Vec::new()));
-    if files.is_empty() {
-        return Arc::clone(&EMPTY);
+fn intern_cpp_include_files(files: Vec<Artifact>) -> ThinSlice<Artifact> {
+    static INTERNED: SliceInterner<Artifact> = SliceInterner::new();
+    INTERNED.intern(files)
+}
+
+/// The first 64 different lists of a kind, for actions to share.
+// PORT: no Java counterpart (performance).
+struct SliceInterner<T>(parking_lot::RwLock<Vec<ThinSlice<T>>>);
+
+impl<T: PartialEq> SliceInterner<T> {
+    const fn new() -> Self {
+        SliceInterner(parking_lot::RwLock::new(Vec::new()))
     }
-    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<Vec<Arc<[Artifact]>>>> =
-        std::sync::LazyLock::new(|| parking_lot::RwLock::new(Vec::new()));
-    const MAX_INTERNED: usize = 64;
-    {
-        let guard = INTERNED.read();
-        for existing in guard.iter() {
-            if existing.as_ref() == files.as_slice() {
-                return Arc::clone(existing);
-            }
+
+    fn intern(&self, items: Vec<T>) -> ThinSlice<T> {
+        const MAX_INTERNED: usize = 64;
+        let find = |known: &[ThinSlice<T>]| {
+            let found = known.iter().find(|k| k.as_slice() == items.as_slice());
+            found.cloned()
+        };
+        if let Some(existing) = find(&self.0.read()) {
+            return existing;
         }
-    }
-    let arc: Arc<[Artifact]> = Arc::from(files);
-    let mut guard = INTERNED.write();
-    for existing in guard.iter() {
-        if existing.as_ref() == arc.as_ref() {
-            return Arc::clone(existing);
+        let mut known = self.0.write();
+        if let Some(existing) = find(&known) {
+            return existing;
         }
+        let shared = ThinSlice::new(items);
+        if known.len() < MAX_INTERNED {
+            known.push(shared.clone());
+        }
+        shared
     }
-    if guard.len() < MAX_INTERNED {
-        guard.push(Arc::clone(&arc));
-    }
-    arc
 }
 
 /// Execution-time mutable state of `CppCompileAction`, allocated lazily so analysis-only actions
@@ -259,7 +242,7 @@ pub struct CppCompileAction {
     base: AbstractAction,
     source_file: Artifact,
     dotd_file: Option<Artifact>,
-    configuration: Arc<BuildConfigurationValue>,
+    configuration: SmallArc<BuildConfigurationValue>,
     mandatory_inputs: NestedSet<Artifact>,
     mandatory_spawn_inputs: NestedSet<Artifact>,
     allowed_derived_inputs: NestedSet<Artifact>,
@@ -273,26 +256,26 @@ pub struct CppCompileAction {
     use_header_modules: bool,
     needs_include_validation: bool,
     cc_compilation_context: CcCompilationContext,
-    builtin_include_files: Arc<[Artifact]>,
+    builtin_include_files: ThinSlice<Artifact>,
     pub compile_command_line: CompileCommandLine,
-    execution_info: Arc<IndexMap<String, String>>,
-    action_name: Arc<str>,
-    feature_configuration: Arc<FeatureConfiguration>,
-    built_in_include_directories: Arc<[PathFragment]>,
+    execution_info: SmallArc<IndexMap<String, String>>,
+    action_name: ThinStr,
+    feature_configuration: SmallArc<FeatureConfiguration>,
+    built_in_include_directories: ThinSlice<PathFragment>,
     inputs_discovered: AtomicBool,
     /// Lazily-allocated execution-time mutable state (command line key, discovered headers and
     /// modules, param file input).
-    exec_state: OnceLock<Box<CppCompileExecutionState>>,
+    exec_state: OnceLock<CompactBox<CppCompileExecutionState>>,
     /// Rarely-set optional fields (coverage gcno, grep_includes, modules, param file, extra roots).
-    optional: Option<Box<CppCompileOptional>>,
+    optional: Option<CompactBox<CppCompileOptional>>,
     /// `configuration.getActionEnvironment()`.
-    env: Arc<ActionEnvironment>,
+    env: SmallArc<ActionEnvironment>,
     /// `PathMappers.getOutputPathsMode(configuration)`.
     output_paths_mode: OutputPathsMode,
     /// `getOwner().getExecutionPlatform()` as the analysis layer's `PlatformInfo`: the action
     /// layer's view of the owner's platform does not carry the constraints `getExecutionOs`
     /// reads. Set by `CppCompileActionBuilder`.
-    execution_platform: Option<Arc<AnalysisPlatformInfo>>,
+    execution_platform: Option<SmallArc<AnalysisPlatformInfo>>,
 }
 
 impl std::fmt::Debug for CppCompileAction {
@@ -377,6 +360,7 @@ impl CppCompileAction {
                 &additional_outputs,
             ),
         );
+        let action_name = intern_cpp_action_name(&action_name);
         let compile_command_line = build_command_line(
             copts_filter,
             &action_name,
@@ -427,7 +411,7 @@ impl CppCompileAction {
             || module_files.is_some()
             || modmap_input_file.is_some()
         {
-            Some(Box::new(CppCompileOptional {
+            Some(CompactBox::new(CppCompileOptional {
                 gcno_file,
                 grep_includes,
                 additional_include_scanning_roots: additional_include_scanning_roots
@@ -447,7 +431,7 @@ impl CppCompileAction {
             } else {
                 None
             },
-            configuration,
+            configuration: configuration.into(),
             mandatory_inputs,
             mandatory_spawn_inputs,
             allowed_derived_inputs,
@@ -460,14 +444,14 @@ impl CppCompileAction {
             cc_compilation_context,
             builtin_include_files: intern_cpp_include_files(builtin_include_files),
             compile_command_line,
-            execution_info: intern_cpp_execution_info(execution_info),
-            action_name: intern_cpp_action_name(action_name),
-            feature_configuration,
+            execution_info: intern_cpp_execution_info(execution_info).into(),
+            action_name,
+            feature_configuration: feature_configuration.into(),
             built_in_include_directories: intern_cpp_include_dirs(built_in_include_directories),
             inputs_discovered: AtomicBool::new(false),
             exec_state: OnceLock::new(),
             optional,
-            env,
+            env: env.into(),
             output_paths_mode,
             execution_platform: None,
         };
@@ -478,7 +462,7 @@ impl CppCompileAction {
     // PORT: no Java counterpart (performance, baab60e9).
     fn exec_state(&self) -> &CppCompileExecutionState {
         self.exec_state
-            .get_or_init(|| Box::new(CppCompileExecutionState::default()))
+            .get_or_init(|| CompactBox::new(CppCompileExecutionState::default()))
     }
 
     /// Without include scanning, the exact set of modules used by this compilation is unknown,
@@ -530,12 +514,12 @@ impl CppCompileAction {
 
     // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:494 CppCompileAction.getBuiltInIncludeDirectories
     pub fn get_built_in_include_directories(&self) -> &[PathFragment] {
-        &self.built_in_include_directories
+        self.built_in_include_directories.as_slice()
     }
 
     // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:500 CppCompileAction.getBuiltInIncludeFiles
     pub fn get_built_in_include_files(&self) -> &[Artifact] {
-        &self.builtin_include_files
+        self.builtin_include_files.as_slice()
     }
 
     // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:792 CppCompileAction.getSourceFile
@@ -546,7 +530,7 @@ impl CppCompileAction {
     // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:798 CppCompileAction.getGrepIncludes
     pub fn get_grep_includes(&self) -> Option<&Artifact> {
         self.optional
-            .as_deref()
+            .as_ref()
             .and_then(|o| o.grep_includes.as_ref())
     }
 
@@ -584,7 +568,7 @@ impl CppCompileAction {
 
     pub fn get_additional_include_scanning_roots(&self) -> &[Artifact] {
         self.optional
-            .as_deref()
+            .as_ref()
             .map_or(&[], |o| &o.additional_include_scanning_roots)
     }
 
@@ -593,25 +577,23 @@ impl CppCompileAction {
     }
 
     pub fn get_module_files(&self) -> Option<&NestedSet<Artifact>> {
-        self.optional
-            .as_deref()
-            .and_then(|o| o.module_files.as_ref())
+        self.optional.as_ref().and_then(|o| o.module_files.as_ref())
     }
 
     pub fn get_modmap_input_file(&self) -> Option<&Artifact> {
         self.optional
-            .as_deref()
+            .as_ref()
             .and_then(|o| o.modmap_input_file.as_ref())
     }
 
     pub fn get_gcno_file(&self) -> Option<&Artifact> {
-        self.optional.as_deref().and_then(|o| o.gcno_file.as_ref())
+        self.optional.as_ref().and_then(|o| o.gcno_file.as_ref())
     }
 
     // PORT: no Java counterpart (performance, baab60e9).
     fn param_file_path(&self) -> Option<&PathFragment> {
         self.optional
-            .as_deref()
+            .as_ref()
             .and_then(|o| o.param_file_path.as_ref())
     }
 
@@ -732,7 +714,7 @@ pub(crate) fn build_command_line(
     feature_configuration: Arc<FeatureConfiguration>,
     variables: CcToolchainVariablesRef,
 ) -> CompileCommandLine {
-    let mut b = CompileCommandLine::builder(copts_filter, action_name);
+    let mut b = CompileCommandLine::builder(copts_filter, intern_cpp_action_name(action_name));
     b.set_feature_configuration(feature_configuration)
         .set_variables(variables);
     b.build()
@@ -897,7 +879,7 @@ impl Action for CppCompileAction {
             &self.mandatory_inputs,
             &self.mandatory_spawn_inputs,
             &self.additional_prunable_headers,
-            &self.built_in_include_directories,
+            self.built_in_include_directories.as_slice(),
             self.cc_compilation_context.get_declared_include_srcs(),
             &self.get_mnemonic(),
             self.output_paths_mode,
@@ -1078,7 +1060,7 @@ impl Action for CppCompileAction {
 
     // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:489 CppCompileAction.getEnvironment
     fn get_environment(&self) -> Arc<ActionEnvironment> {
-        self.env.clone()
+        self.env.to_arc()
     }
 
     // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:1011 CppCompileAction.getEffectiveEnvironment
@@ -1120,7 +1102,7 @@ impl Action for CppCompileAction {
 
     // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:1330 CppCompileAction.getRawProgressMessage
     fn get_raw_progress_message(&self) -> Option<String> {
-        let prefix = match self.action_name.as_ref() {
+        let prefix = match self.action_name.as_str() {
             CppActionNames::CPP_HEADER_ANALYSIS => "Header analysis for ",
             CppActionNames::CPP_MODULE_DEPS_SCANNING => "Deps scanning for ",
             _ => "Compiling ",
@@ -2412,7 +2394,7 @@ impl CppCompileAction {
             return Ok(Vec::new());
         }
         // Module dependency scanning only needs source and header files.
-        if self.action_name.as_ref() == CppActionNames::CPP_MODULE_DEPS_SCANNING {
+        if self.action_name.as_str() == CppActionNames::CPP_MODULE_DEPS_SCANNING {
             return Ok(Vec::new());
         }
         if !is_cpp20_module_compilation_action(&self.action_name)
@@ -3478,7 +3460,7 @@ impl CppCompileActionBuilder {
             self.module_files.clone(),
             self.modmap_input_file.clone(),
         );
-        action.execution_platform = self.execution_platform.clone();
+        action.execution_platform = self.execution_platform.clone().map(SmallArc::from);
         Ok(action)
     }
 

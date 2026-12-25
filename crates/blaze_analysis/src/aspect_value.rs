@@ -7,6 +7,8 @@ use blaze_actions::ActionRef;
 use blaze_actions::analysis::repo_mapping_manifest_action::RepoMappingPackageMetadata;
 use blaze_collect::NestedSet;
 use blaze_packages::aspect::Aspect;
+use blaze_util::thin_slice::ThinSlice;
+use parking_lot::Mutex;
 
 use crate::aspect_key_creator::AspectKey;
 use crate::configured_aspect::ConfiguredAspect;
@@ -21,18 +23,18 @@ use crate::provider_map::TransitiveInfoProviderMap;
 // Java: com/google/devtools/build/lib/analysis/AspectValue.java:34 AspectValue
 pub struct AspectValue {
     /// Java `BasicActionLookupValue.actions`.
-    actions: Vec<ActionRef>,
+    actions: ThinSlice<ActionRef>,
     /// `None` only after `clear(true)`.
-    aspect: parking_lot::RwLock<Option<Aspect>>,
+    aspect: Mutex<Option<Aspect>>,
     /// `None` only after `clear(true)`.
-    providers: parking_lot::RwLock<Option<std::sync::Arc<TransitiveInfoProviderMap>>>,
+    providers: Mutex<Option<TransitiveInfoProviderMap>>,
     /// We store this in a boolean because the aspect variable from which it comes may be cleared
     /// to save memory.
     writes_output_to_master_log: bool,
     /// Java `AspectValueWithTransitivePackages.key` (`None` after `clear`).
-    key: parking_lot::RwLock<Option<AspectKey>>,
+    key: Mutex<Option<AspectKey>>,
     /// Java `AspectValueWithTransitivePackages.transitivePackages` (`None` after `clear`).
-    transitive_packages: parking_lot::RwLock<Option<NestedSet<RepoMappingPackageMetadata>>>,
+    transitive_packages: Mutex<Option<NestedSet<RepoMappingPackageMetadata>>>,
     /// Java `instanceof AspectValueWithTransitivePackages` (the class, which `clear` keeps).
     with_transitive_packages: bool,
     /// Java `instanceof AspectValueForAlias || instanceof AspectValueWithTransitivePackagesForAlias`.
@@ -92,15 +94,13 @@ impl AspectValue {
         // AspectValueWithTransitivePackages(key, ...)`.
         let key = transitive_packages.as_ref().map(|_| key);
         AspectValue {
-            actions: configured_aspect.get_actions().to_vec(),
-            aspect: parking_lot::RwLock::new(Some(aspect)),
-            providers: parking_lot::RwLock::new(Some(std::sync::Arc::new(
-                configured_aspect.get_providers().clone(),
-            ))),
+            actions: configured_aspect.shared_actions(),
+            aspect: Mutex::new(Some(aspect)),
+            providers: Mutex::new(Some(configured_aspect.get_providers().clone())),
             writes_output_to_master_log,
             with_transitive_packages: transitive_packages.is_some(),
-            key: parking_lot::RwLock::new(key),
-            transitive_packages: parking_lot::RwLock::new(transitive_packages),
+            key: Mutex::new(key),
+            transitive_packages: Mutex::new(transitive_packages),
             for_alias,
         }
     }
@@ -114,7 +114,7 @@ impl AspectValue {
             );
         }
         self.key
-            .read()
+            .lock()
             .clone()
             .unwrap_or_else(|| panic!("IllegalStateException: the key of a cleared AspectValue"))
     }
@@ -122,22 +122,22 @@ impl AspectValue {
     /// PORT: Java returns null after `clear(true)`; a reader of a cleared value fails here.
     // Java: com/google/devtools/build/lib/analysis/AspectValue.java:91 AspectValue.getAspect
     pub fn get_aspect(&self) -> Aspect {
-        self.aspect.read().clone().unwrap_or_else(|| {
+        self.aspect.lock().clone().unwrap_or_else(|| {
             panic!("IllegalStateException: the aspect of a cleared AspectValue was read")
         })
     }
 
     /// PORT: as [`Self::get_aspect`].
     // Java: com/google/devtools/build/lib/analysis/AspectValue.java:96 AspectValue.getProviders
-    pub fn get_providers(&self) -> std::sync::Arc<TransitiveInfoProviderMap> {
-        self.providers.read().clone().unwrap_or_else(|| {
+    pub fn get_providers(&self) -> TransitiveInfoProviderMap {
+        self.providers.lock().clone().unwrap_or_else(|| {
             panic!("IllegalStateException: the providers of a cleared AspectValue were read")
         })
     }
 
     // Java: com/google/devtools/build/lib/analysis/AspectValue.java:105 AspectValue.isCleared
     pub fn is_cleared(&self) -> bool {
-        self.aspect.read().is_none()
+        self.aspect.lock().is_none()
     }
 
     /// Clears data from this value (`--discard_analysis_cache`): the aspect and the providers
@@ -147,19 +147,19 @@ impl AspectValue {
     // Java: com/google/devtools/build/lib/analysis/AspectValue.java:170 AspectValue.AspectValueWithTransitivePackages.clear
     pub fn clear(&self, clear_everything: bool) {
         if clear_everything {
-            *self.aspect.write() = None;
-            *self.providers.write() = None;
+            *self.aspect.lock() = None;
+            *self.providers.lock() = None;
         }
         if self.with_transitive_packages {
-            *self.transitive_packages.write() = None;
-            *self.key.write() = None;
+            *self.transitive_packages.lock() = None;
+            *self.key.lock() = None;
         }
     }
 
     /// Java `BasicActionLookupValue.getActions()`.
     // Java: com/google/devtools/build/lib/actions/BasicActionLookupValue.java:33 BasicActionLookupValue.getActions
     pub fn get_actions(&self) -> &[ActionRef] {
-        &self.actions
+        self.actions.as_slice()
     }
 
     // Java: com/google/devtools/build/lib/analysis/AspectValue.java:100 AspectValue.getWritesOutputToMasterLog
@@ -170,7 +170,7 @@ impl AspectValue {
     // Java: com/google/devtools/build/lib/analysis/AspectValue.java:124 AspectValue.getTransitivePackages
     // Java: com/google/devtools/build/lib/analysis/AspectValue.java:160 AspectValue.AspectValueWithTransitivePackages.getTransitivePackages
     pub fn get_transitive_packages(&self) -> Option<NestedSet<RepoMappingPackageMetadata>> {
-        self.transitive_packages.read().clone()
+        self.transitive_packages.lock().clone()
     }
 
     /// Java `getConfiguredObject()`: the value itself, as a `ProviderCollection` (a
@@ -205,24 +205,24 @@ impl fmt::Debug for AspectValue {
             f,
             "{}{{actions={:?}, aspect=Aspect {}, providers={:?}",
             self.java_class_simple_name(),
-            self.actions,
+            self.get_actions(),
             self.aspect
-                .read()
+                .lock()
                 .as_ref()
                 .map(|a| a.get_descriptor().to_string())
                 .unwrap_or_else(|| "null".to_owned()),
-            self.providers.read()
+            self.providers.lock()
         )?;
         if self.with_transitive_packages {
             write!(
                 f,
                 ", key={}, transitivePackages={:?}",
                 self.key
-                    .read()
+                    .lock()
                     .as_ref()
                     .map(|k| format!("{k:?}"))
                     .unwrap_or_else(|| "null".to_owned()),
-                self.transitive_packages.read()
+                self.transitive_packages.lock()
             )?;
         }
         f.write_str("}")
@@ -237,16 +237,20 @@ impl fmt::Display for AspectValue {
     // Java: com/google/devtools/build/lib/analysis/AspectValue.java:177 AspectValue.AspectValueWithTransitivePackages.getStringHelper
     // Java: com/google/devtools/build/lib/actions/BasicActionLookupValue.java:38 BasicActionLookupValue.getStringHelper
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let actions: Vec<String> = self.actions.iter().map(|a| a.to_string_java()).collect();
-        let aspect = match self.aspect.read().as_ref() {
+        let actions: Vec<String> = self
+            .get_actions()
+            .iter()
+            .map(|a| a.to_string_java())
+            .collect();
+        let aspect = match self.aspect.lock().as_ref() {
             // Java: com/google/devtools/build/lib/packages/Aspect.java:114 Aspect.toString
             Some(a) => format!("Aspect {}", a.get_descriptor()),
             None => "null".to_owned(),
         };
-        let providers = match self.providers.read().as_ref() {
+        let providers = match self.providers.lock().as_ref() {
             Some(p) => crate::java_hash_codes::object_to_string(
                 "com.google.devtools.build.lib.analysis.TransitiveInfoProviderMapImpl",
-                &**p,
+                p,
             ),
             None => "null".to_owned(),
         };
@@ -257,11 +261,11 @@ impl fmt::Display for AspectValue {
             actions.join(", ")
         )?;
         if self.with_transitive_packages {
-            let key = match self.key.read().as_ref() {
+            let key = match self.key.lock().as_ref() {
                 Some(k) => k.to_string(),
                 None => "null".to_owned(),
             };
-            let transitive_packages = match self.transitive_packages.read().as_ref() {
+            let transitive_packages = match self.transitive_packages.lock().as_ref() {
                 None => "null".to_owned(),
                 Some(packages) => nested_set_to_string(
                     &packages

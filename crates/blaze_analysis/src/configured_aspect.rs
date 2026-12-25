@@ -12,6 +12,7 @@ use blaze_packages::starlark_defs::builtin_providers::OUTPUT_GROUP_INFO;
 use blaze_packages::starlark_defs::provider::StarlarkProvider;
 use blaze_starlark::structs::StarlarkInfo;
 use blaze_util::check_state;
+use blaze_util::thin_slice::ThinSlice;
 use starlark::values::OwnedFrozenValue;
 
 use crate::aspect_value::AspectValue;
@@ -69,7 +70,7 @@ pub enum ConfiguredAspect {
 #[derive(Clone)]
 pub struct AspectValueView {
     value: Arc<AspectValue>,
-    providers: Arc<TransitiveInfoProviderMap>,
+    providers: TransitiveInfoProviderMap,
 }
 
 impl AspectValueView {
@@ -91,10 +92,21 @@ impl ConfiguredAspect {
     // Java: com/google/devtools/build/lib/analysis/ConfiguredAspect.java:56 ConfiguredAspect.getActions
     pub fn get_actions(&self) -> &[ActionRef] {
         match self {
-            ConfiguredAspect::Basic(b) => &b.actions,
+            ConfiguredAspect::Basic(b) => b.actions.as_slice(),
             // Java: NonApplicableAspect.ACTIONS
             ConfiguredAspect::NonApplicable => &[],
             ConfiguredAspect::Value(v) => v.get_actions(),
+        }
+    }
+
+    /// [`Self::get_actions`] for another holder of the same list.
+    // PORT: no Java counterpart (performance).
+    pub(crate) fn shared_actions(&self) -> ThinSlice<ActionRef> {
+        match self {
+            ConfiguredAspect::Basic(b) => b.actions.clone(),
+            ConfiguredAspect::NonApplicable | ConfiguredAspect::Value(_) => {
+                ThinSlice::new(self.get_actions().to_vec())
+            }
         }
     }
 
@@ -116,7 +128,7 @@ impl ConfiguredAspect {
 
     // Java: com/google/devtools/build/lib/analysis/ConfiguredAspect.java:69 ConfiguredAspect.get
     pub fn get(&self, key: &ProviderKey) -> Option<OwnedFrozenValue> {
-        self.get_providers().get(key).cloned()
+        self.get_providers().get(key).map(|v| v.clone())
     }
 
     /// Java `get(String legacyKey)`.
@@ -348,19 +360,22 @@ impl<'a> ConfiguredAspectBuilder<'a> {
 /// Basic implementation of [`ConfiguredAspect`].
 // Java: com/google/devtools/build/lib/analysis/ConfiguredAspect.java:227 ConfiguredAspect.BasicConfiguredAspect
 pub struct BasicConfiguredAspect {
-    actions: Vec<ActionRef>,
+    actions: ThinSlice<ActionRef>,
     providers: TransitiveInfoProviderMap,
 }
 
 impl BasicConfiguredAspect {
     // Java: com/google/devtools/build/lib/analysis/ConfiguredAspect.java:236 ConfiguredAspect.BasicConfiguredAspect.<init>
     fn new(actions: Vec<ActionRef>, providers: TransitiveInfoProviderMap) -> Self {
-        BasicConfiguredAspect { actions, providers }
+        BasicConfiguredAspect {
+            actions: ThinSlice::new(actions),
+            providers,
+        }
     }
 
     // Java: com/google/devtools/build/lib/analysis/ConfiguredAspect.java:243 ConfiguredAspect.BasicConfiguredAspect.getActions
     pub fn get_actions(&self) -> &[ActionRef] {
-        &self.actions
+        self.actions.as_slice()
     }
 
     // Java: com/google/devtools/build/lib/analysis/ConfiguredAspect.java:248 ConfiguredAspect.BasicConfiguredAspect.getProviders
@@ -375,7 +390,8 @@ impl fmt::Debug for BasicConfiguredAspect {
         write!(
             f,
             "BasicConfiguredAspect{{actions={:?}, providers={:?}}}",
-            self.actions, self.providers
+            self.get_actions(),
+            self.providers
         )
     }
 }

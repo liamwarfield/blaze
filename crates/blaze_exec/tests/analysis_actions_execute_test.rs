@@ -1197,7 +1197,7 @@ mod spawn_action_test {
             null_owner.get_location().clone(),
             null_owner.get_target_kind(),
             std::sync::Arc::new(TargetConfig(null_config)),
-            null_owner.get_execution_platform().cloned(),
+            null_owner.get_execution_platform(),
             null_owner.get_aspect_descriptors().to_vec(),
             null_owner.get_exec_properties().clone(),
         )

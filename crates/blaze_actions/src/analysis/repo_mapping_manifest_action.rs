@@ -10,6 +10,7 @@ use blaze_cmdline::{PackageIdentifier, RepositoryMapping, RepositoryName};
 use blaze_collect::command_line_item::{ExceptionlessMapFn, MapFn, MapFnError};
 use blaze_collect::{NestedSet, NestedSetBuilder, Order};
 use blaze_util::Fingerprint;
+use blaze_util::compact::SmallArc;
 use indexmap::{IndexMap, IndexSet};
 
 use crate::actions::action::{
@@ -42,16 +43,16 @@ pub use blaze_packages::package::PackageMetadata;
 /// PackageIdentifier").
 // Java: com/google/devtools/build/lib/packages/Package.java:1389 Package.Metadata
 #[derive(Clone, Debug)]
-pub struct RepoMappingPackageMetadata(std::sync::Arc<PackageMetadata>);
+pub struct RepoMappingPackageMetadata(SmallArc<PackageMetadata>);
 
 impl RepoMappingPackageMetadata {
     /// The element for a package's metadata (`Package.getMetadata()`).
-    pub fn new(metadata: std::sync::Arc<PackageMetadata>) -> RepoMappingPackageMetadata {
-        RepoMappingPackageMetadata(metadata)
+    pub fn new(metadata: impl Into<SmallArc<PackageMetadata>>) -> RepoMappingPackageMetadata {
+        RepoMappingPackageMetadata(metadata.into())
     }
 
     /// The full `Package.Metadata` record.
-    pub fn metadata(&self) -> &std::sync::Arc<PackageMetadata> {
+    pub fn metadata(&self) -> &PackageMetadata {
         &self.0
     }
 
@@ -76,7 +77,7 @@ impl RepoMappingPackageMetadata {
 // Java: record equality of all components.
 impl PartialEq for RepoMappingPackageMetadata {
     fn eq(&self, other: &Self) -> bool {
-        std::sync::Arc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
+        SmallArc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
     }
 }
 

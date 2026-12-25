@@ -4,10 +4,10 @@
 // variant, so it lives with the targets.
 
 use std::fmt;
-use std::sync::Arc;
 
 use blaze_cmdline::Label;
 use blaze_starlark::Location;
+use blaze_util::compact::SmallArc;
 
 use crate::package::PackageDeclarations;
 use crate::package::PackageMetadata;
@@ -20,9 +20,9 @@ use crate::target::TargetData;
 pub struct FakeLoadTarget {
     label: Label,
     /// Java `pkg.getMetadata()` of the package owning the BUILD file.
-    package_metadata: Arc<PackageMetadata>,
+    package_metadata: SmallArc<PackageMetadata>,
     /// Java `pkg.getDeclarations()`.
-    package_declarations: Arc<PackageDeclarations>,
+    package_declarations: SmallArc<PackageDeclarations>,
     /// Java `pkg`: the packageoid owning the BUILD file.
     pkg: crate::package::Packageoid,
 }
@@ -50,8 +50,8 @@ impl FakeLoadTarget {
         );
         FakeLoadTarget {
             label,
-            package_metadata: packageoid_of_build_file.get_metadata().clone(),
-            package_declarations: packageoid_of_build_file.get_declarations().clone(),
+            package_metadata: packageoid_of_build_file.get_metadata().clone().into(),
+            package_declarations: packageoid_of_build_file.get_declarations().clone().into(),
             pkg: packageoid_of_build_file,
         }
     }
@@ -66,12 +66,12 @@ impl FakeLoadTarget {
     }
 
     // Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:64 FakeLoadTarget.getPackageMetadata
-    pub fn get_package_metadata(&self) -> &Arc<PackageMetadata> {
+    pub fn get_package_metadata(&self) -> &SmallArc<PackageMetadata> {
         &self.package_metadata
     }
 
     // Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:69 FakeLoadTarget.getPackageDeclarations
-    pub fn get_package_declarations(&self) -> &Arc<PackageDeclarations> {
+    pub fn get_package_declarations(&self) -> &SmallArc<PackageDeclarations> {
         &self.package_declarations
     }
 

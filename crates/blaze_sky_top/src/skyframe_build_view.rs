@@ -2305,7 +2305,12 @@ filegroup(name = "y")
         let y = t.get_configured_target("//a:y").expect("//a:y");
         let x_key = x.get_lookup_key().clone();
         let y_key = y.get_lookup_key().clone();
-        let value = ConfiguredTargetValue::new(x, vec![], None, None);
+        let value = ConfiguredTargetValue::new(
+            x,
+            blaze_util::thin_slice::ThinSlice::new(Vec::new()),
+            None,
+            None,
+        );
         assert_eq!(promoted_lookup_key(&value, &y_key), x_key);
         value.clear(true);
         assert!(value.is_cleared());

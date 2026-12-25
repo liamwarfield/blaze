@@ -299,7 +299,7 @@ fn get_providers_dict_for_query<'v>(
                     try_add_provider_for_query(
                         &mut dict,
                         &ProviderMapKey::info(key.clone()),
-                        Some(info_value(module, info)),
+                        Some(info_value(module, &info)),
                     );
                 }
             }

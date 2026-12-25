@@ -38,5 +38,5 @@ pub use rule::RuleOutput;
 pub use rule_or_macro_instance::AttributeContainer;
 pub use rule_or_macro_instance::ImplicitTestsRef;
 pub use rule_or_macro_instance::RuleOrMacroInstance;
-pub use target::Target;
+pub use target::{StoredTarget, Target};
 pub use target_data::TargetData;

@@ -9,6 +9,8 @@ use blaze_cmdline::Label;
 use blaze_cmdline::PackageIdentifier;
 use blaze_optdefs::common::test_timeout::TestTimeout;
 use blaze_starlark::Location;
+use blaze_util::compact::CompactArc;
+use blaze_util::compact::SmallArc;
 use blaze_vfs::Path;
 use indexmap::IndexSet;
 
@@ -38,6 +40,44 @@ pub enum Target {
     EnvironmentGroup(Arc<EnvironmentGroup>),
     /// Java `query2/compat/FakeLoadTarget` (query reports loaded .bzl files as targets).
     FakeLoadTarget(Arc<FakeLoadTarget>),
+}
+
+/// A [`Target`] in half the space, for a holder of many of them.
+// PORT: no Java counterpart (performance).
+#[derive(Debug, Clone)]
+pub enum StoredTarget {
+    Rule(SmallArc<Rule>),
+    InputFile(SmallArc<InputFile>),
+    OutputFile(SmallArc<OutputFile>),
+    PackageGroup(SmallArc<PackageGroup>),
+    EnvironmentGroup(SmallArc<EnvironmentGroup>),
+    FakeLoadTarget(SmallArc<FakeLoadTarget>),
+}
+
+impl From<Target> for StoredTarget {
+    fn from(target: Target) -> StoredTarget {
+        match target {
+            Target::Rule(t) => StoredTarget::Rule(t.into()),
+            Target::InputFile(t) => StoredTarget::InputFile(t.into()),
+            Target::OutputFile(t) => StoredTarget::OutputFile(t.into()),
+            Target::PackageGroup(t) => StoredTarget::PackageGroup(t.into()),
+            Target::EnvironmentGroup(t) => StoredTarget::EnvironmentGroup(t.into()),
+            Target::FakeLoadTarget(t) => StoredTarget::FakeLoadTarget(t.into()),
+        }
+    }
+}
+
+impl StoredTarget {
+    pub fn get(&self) -> Target {
+        match self {
+            StoredTarget::Rule(t) => Target::Rule(t.to_arc()),
+            StoredTarget::InputFile(t) => Target::InputFile(t.to_arc()),
+            StoredTarget::OutputFile(t) => Target::OutputFile(t.to_arc()),
+            StoredTarget::PackageGroup(t) => Target::PackageGroup(t.to_arc()),
+            StoredTarget::EnvironmentGroup(t) => Target::EnvironmentGroup(t.to_arc()),
+            StoredTarget::FakeLoadTarget(t) => Target::FakeLoadTarget(t.to_arc()),
+        }
+    }
 }
 
 impl PartialEq for Target {
@@ -133,7 +173,10 @@ impl Target {
     }
 
     /// Records `packageoid` as the packageoid of this target (an output file's is its rule's).
-    pub(crate) fn set_packageoid(&self, packageoid: &crate::package::packageoid::WeakPackageoid) {
+    pub(crate) fn set_packageoid(
+        &self,
+        packageoid: &CompactArc<crate::package::packageoid::WeakPackageoid>,
+    ) {
         match self {
             Target::Rule(r) => r.packageoid_cell().set(packageoid),
             Target::InputFile(f) => f.packageoid_cell().set(packageoid),
@@ -235,7 +278,7 @@ impl Target {
     }
 
     // Java: com/google/devtools/build/lib/packages/Target.java:47 Target.getPackageMetadata
-    pub fn get_package_metadata(&self) -> &Arc<PackageMetadata> {
+    pub fn get_package_metadata(&self) -> &SmallArc<PackageMetadata> {
         match self {
             Target::Rule(t) => t.get_package_metadata(),
             Target::InputFile(t) => t.get_package_metadata(),
@@ -247,7 +290,7 @@ impl Target {
     }
 
     // Java: com/google/devtools/build/lib/packages/Target.java:50 Target.getPackageDeclarations
-    pub fn get_package_declarations(&self) -> &Arc<PackageDeclarations> {
+    pub fn get_package_declarations(&self) -> &SmallArc<PackageDeclarations> {
         match self {
             Target::Rule(t) => t.get_package_declarations(),
             Target::InputFile(t) => t.get_package_declarations(),
@@ -261,7 +304,7 @@ impl Target {
     /// The innermost symbolic macro that declared this target, if any.
     // PORT: stored on the target instead of looked up in the package.
     // Java: com/google/devtools/build/lib/packages/Target.java:61 Target.getDeclaringMacro
-    pub fn get_declaring_macro(&self) -> Option<&Arc<MacroInstance>> {
+    pub fn get_declaring_macro(&self) -> Option<&SmallArc<MacroInstance>> {
         match self {
             Target::Rule(t) => t.get_declaring_macro(),
             Target::InputFile(t) => t.get_declaring_macro(),

@@ -65,7 +65,7 @@ impl ConfiguredTargetAndDataExt for ConfiguredTargetAndData {
 
     fn get_rule_class_object(&self) -> Option<Arc<RuleClass>> {
         match self.get_target() {
-            Target::Rule(r) => Some(r.get_rule_class_object().clone()),
+            Target::Rule(r) => Some(r.get_rule_class_object().to_arc()),
             _ => None,
         }
     }

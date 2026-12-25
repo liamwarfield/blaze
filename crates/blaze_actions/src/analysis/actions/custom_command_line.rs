@@ -20,6 +20,8 @@ use std::sync::Arc;
 use blaze_cmdline::{Label, RepositoryMapping};
 use blaze_collect::NestedSet;
 use blaze_collect::command_line_item::{ExceptionlessMapFn, MapFn, MapFnError};
+use blaze_util::compact::{CompactArc, CompactBox, CompactDyn, SmallArc};
+use blaze_util::thin_slice::ThinSlice;
 use blaze_util::{Fingerprint, check_argument};
 use blaze_vfs::PathFragment;
 use indexmap::IndexMap;
@@ -273,9 +275,12 @@ fn apply_path_mapper_map_fn<T: VectorArgElement>(
 /// The values of a vector arg or of a top-level nested set: a collection or a nested set.
 #[derive(Clone)]
 enum VectorValues<T> {
-    Collection(Arc<Vec<T>>),
+    Collection(SmallArc<Vec<T>>),
     NestedSet(NestedSet<T>),
 }
+
+/// The values of a vector arg, shared by the command lines they are added to.
+type SharedValues = CompactDyn<dyn ErasedVectorValues>;
 
 /// A vector arg's values and optional map function, with the element type erased.
 trait ErasedVectorValues: Send + Sync + fmt::Debug {
@@ -309,6 +314,13 @@ trait ErasedVectorValues: Send + Sync + fmt::Debug {
 struct TypedVectorValues<T: VectorArgElement> {
     values: VectorValues<T>,
     map_fn: Option<&'static dyn MapFn<T>>,
+}
+
+fn erase<T: VectorArgElement>(
+    values: VectorValues<T>,
+    map_fn: Option<&'static dyn MapFn<T>>,
+) -> SharedValues {
+    CompactDyn::new(TypedVectorValues { values, map_fn }, |v| v)
 }
 
 impl<T: VectorArgElement> fmt::Debug for TypedVectorValues<T> {
@@ -515,7 +527,7 @@ impl VectorArgBuilder {
             format_each: self.format_each.clone(),
             before_each: self.before_each.clone(),
             join_with: self.join_with.clone(),
-            values: VectorValues::Collection(Arc::new(values)),
+            values: VectorValues::Collection(SmallArc::new(values)),
         }
     }
 
@@ -618,10 +630,7 @@ impl<T: VectorArgElement> SimpleVectorArg<T> {
             format_each: self.format_each,
             before_each: self.before_each,
             join_with: self.join_with,
-            values: Arc::new(TypedVectorValues {
-                values: self.values,
-                map_fn: Some(map_fn),
-            }),
+            values: erase(self.values, Some(map_fn)),
             has_map_each: true,
             _marker: PhantomData,
         }
@@ -639,7 +648,7 @@ pub struct VectorArg<T> {
     format_each: Option<String>,
     before_each: Option<String>,
     join_with: Option<String>,
-    values: Arc<dyn ErasedVectorValues>,
+    values: SharedValues,
     has_map_each: bool,
     _marker: PhantomData<fn() -> T>,
 }
@@ -653,10 +662,7 @@ impl<T: VectorArgElement> From<SimpleVectorArg<T>> for VectorArg<T> {
             format_each: arg.format_each,
             before_each: arg.before_each,
             join_with: arg.join_with,
-            values: Arc::new(TypedVectorValues {
-                values: arg.values,
-                map_fn: None,
-            }),
+            values: erase(arg.values, None),
             has_map_each: false,
             _marker: PhantomData,
         }
@@ -690,34 +696,34 @@ struct VectorArgFragment {
 enum Obj {
     /// Interned/shared string argument (avoids per-action flag String clones).
     Str(blaze_util::thin_str::ThinStr),
-    /// An `Artifact` argument (8 bytes).
+    /// An `Artifact` argument.
     Artifact(Artifact),
-    /// A `Label` argument (8 bytes).
+    /// A `Label` argument.
     Label(Label),
-    /// Rare `CommandLineArg` variants (`PathFragment`, `LazyString`), boxed to keep `Obj` at 16 bytes.
-    Arg(Box<CommandLineArg>),
+    /// Rare `CommandLineArg` variants (`PathFragment`, `LazyString`), boxed to keep `Obj` small.
+    Arg(CompactBox<CommandLineArg>),
     /// `Integer` (FormatArg's argument count).
     Int(i32),
     /// A top-level `NestedSet` (Java `addAll(NestedSet)` and friends), or a top-level `Iterable`
     /// (Java `addObject(iterable)`: [`CustomCommandLineBuilder::add_object_iterable`]).
-    NestedSet(Box<Arc<dyn ErasedVectorValues>>),
+    NestedSet(SharedValues),
     /// `VectorArgFragment` marker.
     VectorArgFragment(VectorArgFragment),
     /// A vector arg's map fn and values (see the module comment).
-    VectorValues(Box<Arc<dyn ErasedVectorValues>>),
+    VectorValues(SharedValues),
     /// `FormatArg.INSTANCE` marker.
     FormatArg,
     /// `PrefixArg.INSTANCE` marker.
     PrefixArg,
     /// The main repo mapping slot of a `PrefixArg`, boxed to keep `Obj` compact.
-    RepositoryMapping(Box<RepositoryMapping>),
+    RepositoryMapping(CompactBox<RepositoryMapping>),
     /// `ExpandedTreeArtifactArg(treeArtifact)`.
     ExpandedTreeArtifactArg(Artifact),
     /// `TreeFileArtifactExecPathArg(placeHolderTreeArtifact)`.
     TreeFileArtifactExecPathArg(Artifact),
 }
 
-const _: () = assert!(size_of::<Obj>() == 16);
+const _: () = assert!(size_of::<Obj>() == 8);
 
 impl fmt::Debug for Obj {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -761,7 +767,7 @@ impl Obj {
             CommandLineArg::String(s) => Self::string(&s),
             CommandLineArg::Artifact(a) => Obj::Artifact(a),
             CommandLineArg::Label(l) => Obj::Label(l),
-            other => Obj::Arg(Box::new(other)),
+            other => Obj::Arg(CompactBox::new(other)),
         }
     }
 
@@ -809,7 +815,7 @@ fn int_at(arguments: &[Obj], argi: usize) -> i32 {
     }
 }
 
-fn vector_values_at(arguments: &[Obj], argi: usize) -> &Arc<dyn ErasedVectorValues> {
+fn vector_values_at(arguments: &[Obj], argi: usize) -> &SharedValues {
     match &arguments[argi] {
         Obj::VectorValues(v) => v,
         other => panic!("ClassCastException: {:?} is not a vector arg value", other),
@@ -895,7 +901,7 @@ fn push_vector_arg<T>(arguments: &mut Vec<Obj>, vector_arg: &VectorArg<T>) {
         panic!("IllegalArgumentException: Cannot use both 'before' and 'join' in vector arg.");
     }
     arguments.push(Obj::VectorArgFragment(vector_arg_fragment));
-    arguments.push(Obj::VectorValues(Box::new(Arc::clone(&vector_arg.values))));
+    arguments.push(Obj::VectorValues(vector_arg.values.clone()));
     if let Some(format_each) = &vector_arg.format_each {
         arguments.push(Obj::string(format_each));
     }
@@ -951,7 +957,7 @@ fn push_prefix_arg(
     arguments.push(Obj::PrefixArg);
     arguments.push(Obj::string(before));
     if let Some(m) = main_repo_mapping {
-        arguments.push(Obj::RepositoryMapping(Box::new(m)));
+        arguments.push(Obj::RepositoryMapping(CompactBox::new(m)));
     }
     arguments.push(Obj::from_arg(arg));
 }
@@ -1072,9 +1078,9 @@ fn argv_fragment_add_to_fingerprint(
 #[derive(Clone)]
 pub struct CustomCommandLine {
     /// Stored as an array instead of a list to save memory, but is never modified.
-    arguments: Arc<[Obj]>,
+    arguments: ThinSlice<Obj>,
     // Java: com/google/devtools/build/lib/analysis/actions/CustomCommandLine.java:1398 TreeArtifactSubstitutionCustomCommandLine.substitutionMap
-    substitution_map: Option<Arc<IndexMap<Artifact, Artifact>>>,
+    substitution_map: Option<CompactArc<IndexMap<Artifact, Artifact>>>,
 }
 
 impl fmt::Debug for CustomCommandLine {
@@ -1120,8 +1126,8 @@ impl CustomCommandLine {
         }
         // Java: com/google/devtools/build/lib/analysis/actions/CustomCommandLine.java:1400 TreeArtifactSubstitutionCustomCommandLine.<init>
         CustomCommandLine {
-            arguments: Arc::clone(&self.arguments),
-            substitution_map: Some(Arc::new(substitution_map)),
+            arguments: self.arguments.clone(),
+            substitution_map: Some(CompactArc::new(substitution_map)),
         }
     }
 
@@ -1145,7 +1151,7 @@ impl CustomCommandLine {
                         place_holder_tree_artifact
                     ),
                 };
-                Obj::Arg(Box::new(CommandLineArg::PathFragment(
+                Obj::Arg(CompactBox::new(CommandLineArg::PathFragment(
                     artifact.get_exec_path().clone(),
                 )))
             }
@@ -1164,7 +1170,7 @@ impl CustomCommandLine {
         path_mapper: &dyn PathMapper,
     ) -> Result<Vec<String>, CommandLineError> {
         let mut builder: Vec<String> = Vec::new();
-        let arguments: &[Obj] = &self.arguments;
+        let arguments = self.arguments.as_slice();
         let count = arguments.len();
         // Track the last scalar, non-path argument (e.g. "--javacopts") so that the PathMapper
         // can heuristically map subsequent argument collections that contain paths.
@@ -1199,7 +1205,7 @@ impl CustomCommandLine {
                 Obj::Artifact(action_input) => {
                     builder.push(path_mapper.get_mapped_exec_path_string(action_input));
                 }
-                Obj::Arg(arg) => match arg.as_ref() {
+                Obj::Arg(arg) => match &**arg {
                     CommandLineArg::PathFragment(path_fragment) => {
                         builder.push(path_mapper.map(path_fragment).get_path_string().to_string());
                     }
@@ -1241,7 +1247,7 @@ impl CommandLine for CustomCommandLine {
         _effective_output_paths_mode: OutputPathsMode,
         fingerprint: &mut Fingerprint,
     ) -> Result<(), CommandLineError> {
-        let arguments: &[Obj] = &self.arguments;
+        let arguments = self.arguments.as_slice();
         let count = arguments.len();
         let mut i = 0usize;
         while i < count {
@@ -1339,11 +1345,8 @@ impl CustomCommandLineBuilder {
         values: impl Into<Arc<Vec<T>>>,
     ) -> &mut Self {
         // Java: com/google/devtools/build/lib/analysis/actions/CustomCommandLine.java:1169 CustomCommandLine.Builder.addObjectInternal
-        self.arguments
-            .push(Obj::NestedSet(Box::new(Arc::new(TypedVectorValues {
-                values: VectorValues::Collection(values.into()),
-                map_fn: None,
-            }))));
+        let values = VectorValues::Collection(values.into().into());
+        self.arguments.push(Obj::NestedSet(erase(values, None)));
         self
     }
 
@@ -1702,7 +1705,7 @@ impl CustomCommandLineBuilder {
     // Java: com/google/devtools/build/lib/analysis/actions/CustomCommandLine.java:1164 CustomCommandLine.Builder.build
     pub fn build(&self) -> CustomCommandLine {
         CustomCommandLine {
-            arguments: self.arguments.clone().into(),
+            arguments: ThinSlice::new(self.arguments.clone()),
             substitution_map: None,
         }
     }
@@ -1761,11 +1764,8 @@ impl CustomCommandLineBuilder {
 
     // Java: com/google/devtools/build/lib/analysis/actions/CustomCommandLine.java:1217 CustomCommandLine.Builder.addNestedSetInternal
     fn add_nested_set_internal<T: VectorArgElement>(&mut self, values: NestedSet<T>) -> &mut Self {
-        self.arguments
-            .push(Obj::NestedSet(Box::new(Arc::new(TypedVectorValues {
-                values: VectorValues::NestedSet(values),
-                map_fn: None,
-            }))));
+        let values = VectorValues::NestedSet(values);
+        self.arguments.push(Obj::NestedSet(erase(values, None)));
         self
     }
 

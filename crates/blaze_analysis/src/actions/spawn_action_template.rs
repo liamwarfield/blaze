@@ -110,7 +110,7 @@ impl SpawnActionTemplate {
         action_builder
             .build_for_action_template(self.get_owner().clone())
             .with_java_class(
-                "com.google.devtools.build.lib.analysis.actions.SpawnActionTemplate$ExpandedSpawnAction",
+                &"com.google.devtools.build.lib.analysis.actions.SpawnActionTemplate$ExpandedSpawnAction",
             )
     }
 }

@@ -111,6 +111,9 @@ impl<T, H> ThinSlice<T, H> {
     }
 }
 
+// SAFETY: a `Compact`, whose word is not 0; it does not change while shared.
+unsafe impl<T, H> crate::compact::OneWord for ThinSlice<T, H> {}
+
 impl<T, H> Clone for ThinSlice<T, H> {
     #[inline]
     fn clone(&self) -> Self {

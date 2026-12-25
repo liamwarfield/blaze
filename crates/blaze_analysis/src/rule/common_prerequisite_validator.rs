@@ -201,7 +201,7 @@ pub trait CommonPrerequisiteValidator: PrerequisiteValidator {
                 // Rule extensions can't override private attributes, so we can just walk up the
                 // chain to find the rule class that actually introduced the attribute and thus
                 // its default.
-                let mut owning_rule = rule.get_rule_class_object().clone();
+                let mut owning_rule = rule.get_rule_class_object().to_arc();
                 while let Some(parent) = owning_rule.get_starlark_parent() {
                     if parent
                         .get_attribute_provider()
@@ -256,7 +256,7 @@ pub trait CommonPrerequisiteValidator: PrerequisiteValidator {
         check_experimental: bool,
         delegated_through: &mut Vec<Arc<MacroInstance>>,
     ) -> bool {
-        let declaring_macro = consumer.get_declaring_macro().cloned();
+        let declaring_macro = consumer.get_declaring_macro().map(|macro_| macro_.to_arc());
 
         if let Some(declaring_macro) = &declaring_macro {
             // The consumer was declared in a macro. Check whether the macro's caller passed in

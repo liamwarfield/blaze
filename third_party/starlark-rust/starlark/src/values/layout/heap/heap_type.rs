@@ -944,6 +944,21 @@ impl FrozenHeapRef {
         WeakFrozenHeapRef(self.0.as_ref().map(Arc::downgrade)) // BLAZE PATCH 0097
     } // BLAZE PATCH 0097
 
+    /// BLAZE PATCH 0116: this reference as a pointer (null for the static heap), which
+    /// [`FrozenHeapRef::from_raw`] takes back.
+    pub(crate) fn into_raw(self) -> *const () {
+        self.0
+            .map_or(ptr::null(), |heap| Arc::into_raw(heap).cast::<()>())
+    }
+
+    /// BLAZE PATCH 0116.
+    ///
+    /// # Safety
+    /// `raw` came from [`FrozenHeapRef::into_raw`]; each such pointer is taken back once.
+    pub(crate) unsafe fn from_raw(raw: *const ()) -> FrozenHeapRef {
+        FrozenHeapRef((!raw.is_null()).then(|| unsafe { Arc::from_raw(raw.cast()) }))
+    }
+
     /// Number of bytes allocated on this heap, not including any memory
     /// allocated outside of the starlark heap.
     pub fn allocated_bytes(&self) -> usize {

@@ -2,10 +2,13 @@
 //! `PrivateVisibilityInputFile.java` and the parts of `FileTarget.java` input files use.
 
 use std::fmt;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use blaze_cmdline::Label;
 use blaze_starlark::Location;
+use blaze_util::compact::CompactBox;
+use blaze_util::compact::SmallArc;
 use blaze_vfs::Path;
 use blaze_vfs::PathFragment;
 
@@ -18,12 +21,28 @@ use crate::types::License;
 
 /// Compact location stored on [`InputFile`] and [`crate::target::Rule`]: omits the BUILD file
 /// path string (99.9% of targets live in their package's `build_filename`) and boxes non-BUILD
-/// file paths so the inline footprint is 16 bytes with zero heap allocation on the common path.
+/// file paths so the inline footprint is 8 bytes with zero heap allocation on the common path.
 // PORT: no Java counterpart (performance, baab60e9)
 #[derive(Debug, Clone)]
 pub(crate) enum CompactLocation {
-    BuildFile { line: u32, column: u32 },
-    Other(Box<(Arc<str>, u32, u32)>),
+    BuildFile { line: u32, column: OneMore },
+    Other(CompactBox<(Arc<str>, u32, u32)>),
+}
+
+const _: () = assert!(std::mem::size_of::<CompactLocation>() == 8);
+
+/// A number, kept as the next one, which is not 0.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OneMore(NonZeroU32);
+
+impl OneMore {
+    fn new(n: usize) -> OneMore {
+        OneMore(NonZeroU32::MIN.saturating_add(n as u32))
+    }
+
+    fn get(self) -> u32 {
+        self.0.get() - 1
+    }
 }
 
 impl CompactLocation {
@@ -32,10 +51,10 @@ impl CompactLocation {
         if location.file == build_path.get_path_string() {
             CompactLocation::BuildFile {
                 line: location.line as u32,
-                column: location.column as u32,
+                column: OneMore::new(location.column),
             }
         } else {
-            CompactLocation::Other(Box::new((
+            CompactLocation::Other(CompactBox::new((
                 Arc::from(location.file),
                 location.line as u32,
                 location.column as u32,
@@ -52,13 +71,31 @@ impl CompactLocation {
                     .get_path_string()
                     .to_owned(),
                 line: *line as usize,
-                column: *column as usize,
+                column: column.get() as usize,
             },
             CompactLocation::Other(other) => Location {
                 file: other.0.to_string(),
                 line: other.1 as usize,
                 column: other.2 as usize,
             },
+        }
+    }
+
+    pub(crate) fn to_event_location(
+        &self,
+        package_metadata: &PackageMetadata,
+    ) -> blaze_events::Location {
+        match self {
+            CompactLocation::BuildFile { line, column } => {
+                blaze_events::Location::with_shared_file(
+                    package_metadata.build_file_name().clone(),
+                    *line as i32,
+                    column.get() as i32,
+                )
+            }
+            CompactLocation::Other(other) => {
+                blaze_events::Location::new(&other.0, other.1 as i32, other.2 as i32)
+            }
         }
     }
 
@@ -70,7 +107,11 @@ impl CompactLocation {
         match self {
             CompactLocation::BuildFile { line, column } => {
                 let path = package_metadata.build_filename.as_path();
-                f(path.get_path_string(), *line as usize, *column as usize)
+                f(
+                    path.get_path_string(),
+                    *line as usize,
+                    column.get() as usize,
+                )
             }
             CompactLocation::Other(other) => f(&other.0, other.1 as usize, other.2 as usize),
         }
@@ -93,7 +134,7 @@ pub enum InputFileKind {
     Plain,
     /// Java `VisibilityLicenseSpecifiedInputFile` (from `exports_files`).
     // Java: com/google/devtools/build/lib/packages/VisibilityLicenseSpecifiedInputFile.java:24 VisibilityLicenseSpecifiedInputFile
-    VisibilityLicenseSpecified(Box<VisibilityLicenseData>),
+    VisibilityLicenseSpecified(CompactBox<VisibilityLicenseData>),
     /// Java `PrivateVisibilityInputFile` (implicitly created inputs with
     /// `--incompatible_no_implicit_file_export`).
     // Java: com/google/devtools/build/lib/packages/PrivateVisibilityInputFile.java:21 PrivateVisibilityInputFile
@@ -105,7 +146,7 @@ impl InputFileKind {
         visibility: Option<RuleVisibility>,
         license: Option<License>,
     ) -> Self {
-        InputFileKind::VisibilityLicenseSpecified(Box::new(VisibilityLicenseData {
+        InputFileKind::VisibilityLicenseSpecified(CompactBox::new(VisibilityLicenseData {
             visibility,
             license,
         }))
@@ -119,10 +160,10 @@ pub struct InputFile {
     /// Java `InputFile.pkg` (`getPackageoid()`): see [`crate::package::PackageoidCell`].
     packageoid: crate::package::PackageoidCell,
     label: Label,
-    package_metadata: Arc<PackageMetadata>,
-    package_declarations: Arc<PackageDeclarations>,
+    package_metadata: SmallArc<PackageMetadata>,
+    package_declarations: SmallArc<PackageDeclarations>,
     /// PORT: stored on the target (see Rule).
-    declaring_macro: Option<Arc<MacroInstance>>,
+    declaring_macro: Option<SmallArc<MacroInstance>>,
     location: CompactLocation,
     kind: InputFileKind,
 }
@@ -130,12 +171,13 @@ pub struct InputFile {
 impl InputFile {
     // Java: com/google/devtools/build/lib/packages/InputFile.java:47 InputFile.<init>
     pub fn new(
-        package_metadata: Arc<PackageMetadata>,
-        package_declarations: Arc<PackageDeclarations>,
+        package_metadata: impl Into<SmallArc<PackageMetadata>>,
+        package_declarations: impl Into<SmallArc<PackageDeclarations>>,
         label: Label,
         location: Location,
         kind: InputFileKind,
     ) -> Self {
+        let package_metadata = package_metadata.into();
         let compact_loc = CompactLocation::from_location(location, &package_metadata);
         Self::new_with_compact_location(
             package_metadata,
@@ -148,8 +190,8 @@ impl InputFile {
 
     // PORT: no Java counterpart (performance, baab60e9)
     pub(crate) fn new_with_compact_location(
-        package_metadata: Arc<PackageMetadata>,
-        package_declarations: Arc<PackageDeclarations>,
+        package_metadata: impl Into<SmallArc<PackageMetadata>>,
+        package_declarations: impl Into<SmallArc<PackageDeclarations>>,
         label: Label,
         location: CompactLocation,
         kind: InputFileKind,
@@ -157,8 +199,8 @@ impl InputFile {
         InputFile {
             packageoid: crate::package::PackageoidCell::default(),
             label,
-            package_metadata,
-            package_declarations,
+            package_metadata: package_metadata.into(),
+            package_declarations: package_declarations.into(),
             declaring_macro: None,
             location,
             kind,
@@ -168,7 +210,7 @@ impl InputFile {
     /// Records the innermost symbolic macro the file was declared in (Java: the package's
     /// `targetsToDeclaringMacro` entry).
     pub fn with_declaring_macro(mut self, declaring_macro: Option<Arc<MacroInstance>>) -> Self {
-        self.declaring_macro = declaring_macro;
+        self.declaring_macro = declaring_macro.map(SmallArc::from);
         self
     }
 
@@ -190,16 +232,16 @@ impl InputFile {
     }
 
     // Java: com/google/devtools/build/lib/packages/InputFile.java:63 InputFile.getPackageMetadata
-    pub fn get_package_metadata(&self) -> &Arc<PackageMetadata> {
+    pub fn get_package_metadata(&self) -> &SmallArc<PackageMetadata> {
         &self.package_metadata
     }
 
     // Java: com/google/devtools/build/lib/packages/InputFile.java:68 InputFile.getPackageDeclarations
-    pub fn get_package_declarations(&self) -> &Arc<PackageDeclarations> {
+    pub fn get_package_declarations(&self) -> &SmallArc<PackageDeclarations> {
         &self.package_declarations
     }
 
-    pub fn get_declaring_macro(&self) -> Option<&Arc<MacroInstance>> {
+    pub fn get_declaring_macro(&self) -> Option<&SmallArc<MacroInstance>> {
         self.declaring_macro.as_ref()
     }
 

@@ -299,7 +299,7 @@ fn get_res(aspect_value: &AspectValue, bzl_label: &str, provider_name: &str) -> 
     let info = aspect_value
         .get_providers()
         .get(&key)
-        .cloned()
+        .map(|v| v.clone())
         .unwrap_or_else(|| panic!("NullPointerException: no provider {provider_name}"));
     let info = StarlarkInfo::from_value(info.value()).expect("a StarlarkInfo");
     let res = info.get_field("res").expect("field res");

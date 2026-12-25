@@ -4,6 +4,9 @@ use std::io::{self, Write};
 use std::sync::Arc;
 
 use blaze_util::Fingerprint;
+use blaze_util::compact::{CompactArc, SmallDyn};
+use blaze_util::thin_slice::ThinSlice;
+use blaze_util::thin_str::ThinStr;
 use blaze_vfs::PathFragment;
 
 use super::action::{CommandLineError, InputMetadataProvider};
@@ -15,6 +18,7 @@ use super::param_file_info::ParamFileInfo;
 use super::parameter_file::{self, ParameterFileType};
 use super::path_mapper::{NOOP, OutputPathsMode, PathMapper};
 use super::single_string_arg_formatter;
+use crate::analysis::starlark::starlark_custom_command_line::intern_arg_str;
 
 /// A (hopefully) conservative estimate of how much long each param file arg would be eg. the
 /// length of '@path/to/param_file'.
@@ -54,7 +58,7 @@ impl CommandLineAndParamFileInfo {
 /// fragments.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SingleArgument {
-    String(String),
+    String(ThinStr),
     Artifact(Artifact),
     PathFragment(PathFragment),
 }
@@ -63,7 +67,7 @@ pub enum SingleArgument {
 /// `SingletonCommandLine`.
 #[derive(Clone, Debug)]
 enum Part {
-    CommandLine(CommandLineRef),
+    CommandLine(SmallDyn<dyn CommandLine>),
     Single(SingleArgument),
 }
 
@@ -76,19 +80,19 @@ enum NPartElement {
 }
 
 /// The sealed subclasses of `CommandLines` (memory-optimized shapes). Multi-part variants are
-/// heap-allocated behind `Arc` so `CommandLines` stays 24 bytes inline (instead of ~168 bytes).
+/// shared behind one small pointer so `CommandLines` stays 12 bytes inline.
 #[derive(Clone, Debug)]
 enum Repr {
     // Java: com/google/devtools/build/lib/actions/CommandLines.java:394 CommandLines.OnePartCommandLines
-    OnePart(CommandLineRef),
-    OnePartSingle(Arc<SingleArgument>),
+    OnePart(SmallDyn<dyn CommandLine>),
+    OnePartSingle(SingleArgument),
     // Java: com/google/devtools/build/lib/actions/CommandLines.java:408 CommandLines.TwoPartCommandLines
-    TwoPart(Arc<(Part, Part, Option<ParamFileInfo>)>),
+    TwoPart(CompactArc<(Part, Part, Option<ParamFileInfo>)>),
     // Java: com/google/devtools/build/lib/actions/CommandLines.java:427 CommandLines.ThreePartCommandLinesWithoutParamsFiles
-    ThreePartWithoutParamsFiles(Arc<(Part, Part, Part)>),
+    ThreePartWithoutParamsFiles(CompactArc<(Part, Part, Part)>),
     // Java: com/google/devtools/build/lib/actions/CommandLines.java:447 CommandLines.ThreePartCommandLines
     ThreePart(
-        Arc<(
+        CompactArc<(
             Part,
             Part,
             Option<ParamFileInfo>,
@@ -97,10 +101,11 @@ enum Repr {
         )>,
     ),
     // Java: com/google/devtools/build/lib/actions/CommandLines.java:476 CommandLines.NPartCommandLines
-    NPart(Arc<[NPartElement]>),
+    NPart(ThinSlice<NPartElement>),
 }
 
-const _: () = assert!(std::mem::size_of::<CommandLines>() <= 24);
+const _: () = assert!(std::mem::size_of::<CommandLines>() == 12);
+const _: () = assert!(std::mem::size_of::<NPartElement>() == 12);
 
 /// A class that keeps a list of command lines and optional associated parameter file info.
 ///
@@ -282,13 +287,15 @@ impl CommandLines {
     pub fn unpack(&self) -> Vec<CommandLineAndParamFileInfo> {
         match &self.0 {
             // Java: com/google/devtools/build/lib/actions/CommandLines.java:401 OnePartCommandLines.unpack
-            Repr::OnePart(command_line) => vec![CommandLineAndParamFileInfo::new(
-                Arc::clone(command_line),
-                None,
-            )],
+            Repr::OnePart(command_line) => {
+                vec![CommandLineAndParamFileInfo::new(
+                    command_line.to_arc(),
+                    None,
+                )]
+            }
             Repr::OnePartSingle(arg) => vec![CommandLineAndParamFileInfo::new(
                 Arc::new(SingletonCommandLine {
-                    arg: (**arg).clone(),
+                    arg: arg.clone(),
                     has_executable_path: true,
                 }),
                 None,
@@ -330,6 +337,7 @@ impl CommandLines {
             }
             // Java: com/google/devtools/build/lib/actions/CommandLines.java:493 NPartCommandLines.unpack
             Repr::NPart(command_lines) => {
+                let command_lines = command_lines.as_slice();
                 let mut result = Vec::new();
                 let mut i = 0usize;
                 while i < command_lines.len() {
@@ -338,7 +346,7 @@ impl CommandLines {
                     let mut param_file_info: Option<ParamFileInfo> = None;
                     match obj {
                         NPartElement::Part(Part::CommandLine(c)) => {
-                            command_line = Arc::clone(c);
+                            command_line = c.to_arc();
                             if i + 1 < command_lines.len() {
                                 if let NPartElement::ParamFileInfo(p) = &command_lines[i + 1] {
                                     i += 1;
@@ -385,13 +393,13 @@ impl CommandLines {
     /// Returns an instance with a single command line.
     // Java: com/google/devtools/build/lib/actions/CommandLines.java:281 CommandLines.of
     pub fn of(command_line: CommandLineRef) -> CommandLines {
-        CommandLines(Repr::OnePart(command_line))
+        CommandLines(Repr::OnePart(command_line.into()))
     }
 
     /// Returns an instance with a single trivial command line.
     // Java: com/google/devtools/build/lib/actions/CommandLines.java:286 CommandLines.of
     pub fn of_args(args: Vec<String>) -> CommandLines {
-        CommandLines(Repr::OnePart(command_line::of(args)))
+        CommandLines(Repr::OnePart(command_line::of(args).into()))
     }
 
     // Java: com/google/devtools/build/lib/actions/CommandLines.java:290 CommandLines.concat
@@ -440,7 +448,10 @@ pub struct CommandLinesBuilder {
 impl CommandLinesBuilder {
     // Java: com/google/devtools/build/lib/actions/CommandLines.java:318 CommandLines.Builder.addSingleArgument
     pub fn add_single_argument(&mut self, argument: impl Into<String>) -> &mut Self {
-        self.add_internal(Part::Single(SingleArgument::String(argument.into())), None)
+        self.add_internal(
+            Part::Single(SingleArgument::String(intern_arg_str(&argument.into()))),
+            None,
+        )
     }
 
     /// `addSingleArgument(artifact)`.
@@ -465,7 +476,7 @@ impl CommandLinesBuilder {
 
     // Java: com/google/devtools/build/lib/actions/CommandLines.java:327 CommandLines.Builder.addCommandLine
     pub fn add_command_line(&mut self, command_line: CommandLineRef) -> &mut Self {
-        self.add_internal(Part::CommandLine(command_line), None)
+        self.add_internal(Part::CommandLine(command_line.into()), None)
     }
 
     // Java: com/google/devtools/build/lib/actions/CommandLines.java:332 CommandLines.Builder.addCommandLine
@@ -474,7 +485,7 @@ impl CommandLinesBuilder {
         command_line: CommandLineRef,
         param_file_info: Option<ParamFileInfo>,
     ) -> &mut Self {
-        self.add_internal(Part::CommandLine(command_line), param_file_info)
+        self.add_internal(Part::CommandLine(command_line.into()), param_file_info)
     }
 
     // Java: com/google/devtools/build/lib/actions/CommandLines.java:337 CommandLines.Builder.addCommandLine
@@ -482,7 +493,10 @@ impl CommandLinesBuilder {
         &mut self,
         pair: CommandLineAndParamFileInfo,
     ) -> &mut Self {
-        self.add_internal(Part::CommandLine(pair.command_line), pair.param_file_info)
+        self.add_internal(
+            Part::CommandLine(pair.command_line.into()),
+            pair.param_file_info,
+        )
     }
 
     // Java: com/google/devtools/build/lib/actions/CommandLines.java:341 CommandLines.Builder.addInternal
@@ -512,19 +526,19 @@ impl CommandLinesBuilder {
     pub fn build(&self) -> CommandLines {
         let part1 = match &self.part1 {
             None => {
-                return CommandLines(Repr::NPart(self.command_lines.clone().into()));
+                return CommandLines(Repr::NPart(ThinSlice::new(self.command_lines.clone())));
             }
             Some(p) => p.clone(),
         };
         if self.parts == 1 {
             return CommandLines(match part1 {
                 Part::CommandLine(cl) => Repr::OnePart(cl),
-                Part::Single(arg) => Repr::OnePartSingle(Arc::new(arg)),
+                Part::Single(arg) => Repr::OnePartSingle(arg),
             });
         }
         let part2 = self.part2.clone().expect("part2");
         if self.parts == 2 {
-            return CommandLines(Repr::TwoPart(Arc::new((
+            return CommandLines(Repr::TwoPart(CompactArc::new((
                 part1,
                 part2,
                 self.part2_param_file_info.clone(),
@@ -532,11 +546,11 @@ impl CommandLinesBuilder {
         }
         let part3 = self.part3.clone().expect("part3");
         if self.part2_param_file_info.is_none() && self.part3_param_file_info.is_none() {
-            return CommandLines(Repr::ThreePartWithoutParamsFiles(Arc::new((
+            return CommandLines(Repr::ThreePartWithoutParamsFiles(CompactArc::new((
                 part1, part2, part3,
             ))));
         }
-        CommandLines(Repr::ThreePart(Arc::new((
+        CommandLines(Repr::ThreePart(CompactArc::new((
             part1,
             part2,
             self.part2_param_file_info.clone(),
@@ -559,7 +573,7 @@ fn to_non_executable_command_line(obj: &Part) -> CommandLineRef {
 // Java: com/google/devtools/build/lib/actions/CommandLines.java:388 CommandLines.toCommandLine
 fn to_command_line(obj: &Part, has_executable_path: bool) -> CommandLineRef {
     match obj {
-        Part::CommandLine(command_line) => Arc::clone(command_line),
+        Part::CommandLine(command_line) => command_line.to_arc(),
         Part::Single(arg) => Arc::new(SingletonCommandLine {
             arg: arg.clone(),
             has_executable_path,
@@ -678,8 +692,8 @@ impl CommandLine for SingletonCommandLine {
             // possibly for another OS), don't normalize or map it.
             SingleArgument::String(s) if self.has_executable_path => {
                 let path_fragment = PathFragment::create(s);
-                if path_fragment.get_path_string() != s {
-                    s.clone()
+                if path_fragment.get_path_string() != s.as_str() {
+                    s.as_str().to_owned()
                 } else {
                     path_mapper
                         .map(&path_fragment)
@@ -688,7 +702,7 @@ impl CommandLine for SingletonCommandLine {
                 }
             }
             // Java: `default -> CommandLineItem.expandToCommandLine(arg)`.
-            SingleArgument::String(s) => s.clone(),
+            SingleArgument::String(s) => s.as_str().to_owned(),
             SingleArgument::Artifact(a) => a.expand_to_command_line(),
         };
         Ok(vec![s])

@@ -9,8 +9,10 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::sync::OnceLock;
 use std::sync::Weak;
+
+use blaze_util::compact::CompactArc;
+use blaze_util::compact::CompactOnce;
 
 use crate::package::Package;
 use crate::package::PackagePiece;
@@ -92,12 +94,12 @@ pub(crate) enum WeakPackageoid {
 /// A target's packageoid (Java's `pkg` field of `Rule`, `InputFile`, `PackageGroup`,
 /// `EnvironmentGroup`), set once when its package or piece is built.
 #[derive(Clone, Default)]
-pub struct PackageoidCell(OnceLock<WeakPackageoid>);
+pub struct PackageoidCell(CompactOnce<CompactArc<WeakPackageoid>>);
 
 impl PackageoidCell {
     /// Records the packageoid that collects the target; a target already recorded keeps its
     /// first one (the piece it was created in).
-    pub(crate) fn set(&self, packageoid: &WeakPackageoid) {
+    pub(crate) fn set(&self, packageoid: &CompactArc<WeakPackageoid>) {
         let _ = self.0.set(packageoid.clone());
     }
 
@@ -107,7 +109,7 @@ impl PackageoidCell {
         let weak = self.0.get().unwrap_or_else(|| {
             panic!("IllegalStateException: {target} was not collected by a package or piece")
         });
-        let packageoid = match weak {
+        let packageoid = match &**weak {
             WeakPackageoid::Package(pkg) => pkg.upgrade().map(Packageoid::Package),
             WeakPackageoid::PackagePiece(piece) => piece.upgrade().map(Packageoid::PackagePiece),
         };

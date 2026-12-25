@@ -81,7 +81,7 @@ impl GenRuleAction {
             Self::MNEMONIC,
             OutputPathsMode::OFF,
         )
-        .with_java_class("com.google.devtools.build.lib.rules.genrule.GenRuleAction")
+        .with_java_class(&"com.google.devtools.build.lib.rules.genrule.GenRuleAction")
     }
 }
 

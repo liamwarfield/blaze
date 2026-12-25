@@ -14,6 +14,8 @@ use std::sync::Arc;
 use blaze_collect::command_line_item::CommandLineExpansionException;
 use blaze_collect::{NestedSet, NestedSetBuilder, Order};
 use blaze_shell::ShellEscaper;
+use blaze_util::compact::{CompactBox, SmallArc};
+use blaze_util::thin_str::ThinStr;
 use blaze_util::{Fingerprint, check_argument};
 use blaze_vfs::PathFragment;
 use indexmap::{IndexMap, IndexSet};
@@ -180,7 +182,7 @@ pub enum SpawnActionClass {
     // Java: com/google/devtools/build/lib/analysis/actions/StarlarkAction.java:65 StarlarkAction
     Starlark,
     // Java: com/google/devtools/build/lib/analysis/actions/StarlarkAction.java:224 StarlarkAction.EnhancedStarlarkAction
-    EnhancedStarlark(Box<EnhancedStarlarkData>),
+    EnhancedStarlark(CompactBox<EnhancedStarlarkData>),
 }
 
 /// The fields of `EnhancedStarlarkAction`.
@@ -245,29 +247,29 @@ static ENV_INTERNER: std::sync::LazyLock<GcInterner<IndexMap<String, String>>> =
     });
 
 // PORT: no Java counterpart (performance, baab60e9). Equal strings are indistinguishable.
-fn intern_mnemonic(s: &str) -> Arc<str> {
-    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<Vec<Arc<str>>>> =
+fn intern_mnemonic(s: &str) -> ThinStr {
+    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<Vec<ThinStr>>> =
         std::sync::LazyLock::new(|| parking_lot::RwLock::new(Vec::new()));
     const MAX_INTERNED: usize = 256;
     {
         let guard = INTERNED.read();
         for existing in guard.iter() {
-            if existing.as_ref() == s {
-                return Arc::clone(existing);
+            if existing.as_str() == s {
+                return existing.clone();
             }
         }
     }
-    let arc: Arc<str> = Arc::from(s);
+    let shared = ThinStr::new(s);
     let mut guard = INTERNED.write();
     for existing in guard.iter() {
-        if existing.as_ref() == s {
-            return Arc::clone(existing);
+        if existing.as_str() == s {
+            return existing.clone();
         }
     }
     if guard.len() < MAX_INTERNED {
-        guard.push(Arc::clone(&arc));
+        guard.push(shared.clone());
     }
-    arc
+    shared
 }
 
 /// Compact `ResourceSetOrBuilder` storage on [`SpawnAction`]: avoids 72 bytes of inline
@@ -276,8 +278,8 @@ fn intern_mnemonic(s: &str) -> Arc<str> {
 // PORT: no Java counterpart (performance, baab60e9). Java holds a `ResourceSetOrBuilder` field.
 enum StoredResourceSet {
     Default,
-    Fixed(Box<ResourceSet>),
-    Builder(Arc<dyn ResourceSetBuilder>),
+    Fixed(CompactBox<ResourceSet>),
+    Builder(CompactBox<Arc<dyn ResourceSetBuilder>>),
 }
 
 impl StoredResourceSet {
@@ -285,7 +287,7 @@ impl StoredResourceSet {
         if resource_set == ResourceSet::default_resource_set() {
             StoredResourceSet::Default
         } else {
-            StoredResourceSet::Fixed(Box::new(resource_set))
+            StoredResourceSet::Fixed(CompactBox::new(resource_set))
         }
     }
 
@@ -312,18 +314,21 @@ pub struct SpawnAction {
     base: AbstractAction,
     tools: NestedSet<Artifact>,
     command_lines: CommandLines,
-    env: Arc<ActionEnvironment>,
-    progress_message: Option<Box<str>>,
-    mnemonic: Arc<str>,
+    env: SmallArc<ActionEnvironment>,
+    progress_message: Option<ThinStr>,
+    mnemonic: ThinStr,
     resources: StoredResourceSet,
     /// `ImmutableSortedMap` of the execution info, interned across actions.
-    sorted_execution_info: Arc<BTreeMap<String, String>>,
+    sorted_execution_info: SmallArc<BTreeMap<String, String>>,
     output_paths_mode: OutputPathsMode,
     class: SpawnActionClass,
     /// The Java class of a native `SpawnAction`: `SpawnAction` itself, or the subclass a native
     /// rule instantiates (`GenRuleAction`); see [`SpawnAction::with_java_class`].
-    native_java_class: &'static str,
+    native_java_class: &'static &'static str,
 }
+
+// Most of a build's actions.
+const _: () = assert!(std::mem::size_of::<SpawnAction>() == 80);
 
 impl fmt::Debug for SpawnAction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -387,20 +392,20 @@ impl SpawnAction {
             base: AbstractAction::new(owner, inputs, outputs),
             tools,
             command_lines,
-            env,
-            progress_message: progress_message.map(String::into_boxed_str),
+            env: env.into(),
+            progress_message: progress_message.map(ThinStr::from),
             mnemonic: intern_mnemonic(&mnemonic),
             resources: StoredResourceSet::from_fixed(resource_set),
-            sorted_execution_info: intern_sorted_execution_info(execution_info),
+            sorted_execution_info: intern_sorted_execution_info(execution_info).into(),
             output_paths_mode,
             class,
-            native_java_class: "com.google.devtools.build.lib.analysis.actions.SpawnAction",
+            native_java_class: &"com.google.devtools.build.lib.analysis.actions.SpawnAction",
         }
     }
 
     /// The action as an instance of the native subclass `java_class` (binary name) of
     /// `SpawnAction`, for the messages that print its class.
-    pub fn with_java_class(mut self, java_class: &'static str) -> SpawnAction {
+    pub fn with_java_class(mut self, java_class: &'static &'static str) -> SpawnAction {
         self.native_java_class = java_class;
         self
     }
@@ -616,7 +621,7 @@ impl Action for SpawnAction {
 
     // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:462 SpawnAction.getMnemonic
     fn get_mnemonic(&self) -> String {
-        self.mnemonic.as_ref().to_owned()
+        self.mnemonic.as_str().to_owned()
     }
 
     // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:396 SpawnAction.computeKey
@@ -716,7 +721,7 @@ impl Action for SpawnAction {
 
     // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:197 SpawnAction.getEnvironment
     fn get_environment(&self) -> Arc<ActionEnvironment> {
-        Arc::clone(&self.env)
+        self.env.to_arc()
     }
 
     // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:257 SpawnAction.isVolatile
@@ -727,7 +732,7 @@ impl Action for SpawnAction {
     // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:467 SpawnAction.getRawProgressMessage
     fn get_raw_progress_message(&self) -> Option<String> {
         if let Some(m) = &self.progress_message {
-            return Some(m.as_ref().to_owned());
+            return Some(m.as_str().to_owned());
         }
         Some(self.default_progress_message())
     }
@@ -1144,7 +1149,7 @@ impl SpawnActionBuilder {
                 .expect("NullPointerException: outputPathsMode"),
         );
         if let Some(builder) = self.resource_set_builder.clone() {
-            action.resources = StoredResourceSet::Builder(builder);
+            action.resources = StoredResourceSet::Builder(CompactBox::new(builder));
         }
         action
     }
@@ -1213,7 +1218,7 @@ impl SpawnActionBuilder {
             self.mnemonic.clone(),
         );
         if let Some(builder) = self.resource_set_builder.clone() {
-            action.resources = StoredResourceSet::Builder(builder);
+            action.resources = StoredResourceSet::Builder(CompactBox::new(builder));
         }
         action
     }
@@ -1287,7 +1292,7 @@ impl SpawnActionBuilder {
                 progress_message,
                 mnemonic,
                 output_paths_mode,
-                SpawnActionClass::EnhancedStarlark(Box::new(EnhancedStarlarkData {
+                SpawnActionClass::EnhancedStarlark(CompactBox::new(EnhancedStarlarkData {
                     all_starlark_action_inputs: inputs_and_tools,
                     unused_inputs_list: starlark.unused_inputs_list.clone(),
                     shadowed_action: starlark.shadowed_action.clone(),

@@ -309,7 +309,7 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
             };
             let test_result_info = crate::info::downcast_info::<
                 crate::test::execution_info::AnalysisTestResultInfo,
-            >(test_result_info)
+            >(&test_result_info)
             .expect("AnalysisTestResultInfo");
             crate::test::analysis_test_action_builder::AnalysisTestActionBuilder::write_analysis_test_action(
                 rule_context,
@@ -779,7 +779,7 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
 pub fn rule_configured_target_base(rule_context: &RuleContext) -> ConfiguredTargetBase {
     ConfiguredTargetBase {
         lookup_key: rule_context.get_owner().clone(),
-        visibility: Some(Arc::new(
+        visibility: Some(blaze_util::compact::SmallArc::new(
             crate::providers::visibility::VisibilityProviderData::new(
                 rule_context.get_visibility().clone(),
             ),

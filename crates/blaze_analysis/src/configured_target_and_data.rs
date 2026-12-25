@@ -126,7 +126,7 @@ impl ConfiguredTargetAndData {
     // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetAndData.java:240 ConfiguredTargetAndData.getRuleClassObject
     pub fn get_rule_class_object(&self) -> Option<Arc<blaze_packages::rule_class::RuleClass>> {
         match &self.target {
-            Target::Rule(rule) => Some(rule.get_rule_class_object().clone()),
+            Target::Rule(rule) => Some(rule.get_rule_class_object().to_arc()),
             _ => None,
         }
     }

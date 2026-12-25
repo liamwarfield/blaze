@@ -484,7 +484,7 @@ fn get_starlark_provider(
     aspect
         .get_providers()
         .get(&provider_key(bzl_label, provider_name))
-        .cloned()
+        .map(|v| v.clone())
 }
 
 fn provider_key(bzl_label: &str, provider_name: &str) -> ProviderKey {

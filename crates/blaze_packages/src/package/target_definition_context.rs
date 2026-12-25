@@ -24,6 +24,7 @@ use blaze_events::StoredEventHandler;
 use blaze_starlark::Location;
 use blaze_starlark::ThreadContext;
 use blaze_starlark::error::StackEntry;
+use blaze_util::compact::CompactArc;
 use blaze_vfs::RootedPath;
 use indexmap::IndexMap;
 use indexmap::IndexSet;
@@ -574,11 +575,11 @@ impl TargetDefinitionContext {
         if let Some(current_macro) = self.current_macro() {
             location = current_macro.get_build_file_location().clone();
             full_interior_call_stack = call_stack::compact(thread_call_stack, /* start= */ 0);
-            let mut macro_ = Some(current_macro);
+            let mut macro_ = Some(&**current_macro);
             while let Some(m) = macro_ {
                 full_interior_call_stack =
                     call_stack::concatenate(m.get_parent_call_stack(), full_interior_call_stack);
-                macro_ = m.get_parent();
+                macro_ = m.get_parent().map(|parent| &**parent);
             }
         } else {
             location = match thread_call_stack.first() {
@@ -1256,7 +1257,9 @@ impl TargetDefinitionContext {
         ));
         // Java's targets hold their packageoid from construction (`pkg`); a target that came
         // from a package piece keeps the piece.
-        let packageoid = crate::package::packageoid::WeakPackageoid::Package(Arc::downgrade(&pkg));
+        let packageoid = CompactArc::new(crate::package::packageoid::WeakPackageoid::Package(
+            Arc::downgrade(&pkg),
+        ));
         for target in pkg.get_targets().values() {
             target.set_packageoid(&packageoid);
         }

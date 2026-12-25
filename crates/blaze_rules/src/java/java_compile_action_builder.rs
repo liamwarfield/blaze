@@ -13,6 +13,8 @@ use blaze_optdefs::fragment::converters::CoreOptionConvertersStrictDepsMode as S
 use blaze_optdefs::fragment::java_configuration::JavaConfigurationJavaClasspathMode as JavaClasspathMode;
 use blaze_options::converters::JavaEnum;
 use blaze_util::check_state;
+use blaze_util::compact::SmallArc;
+use blaze_util::thin_slice::ThinSlice;
 use blaze_vfs::PathFragment;
 use indexmap::{IndexMap, IndexSet};
 
@@ -53,11 +55,11 @@ pub struct JavaCompileExtraActionInfoSupplier {
     /// The list of annotation processor classes to run.
     processor_names: NestedSet<String>,
     /// Set of additional Java source files to compile.
-    source_jars: Vec<Artifact>,
+    source_jars: ThinSlice<Artifact>,
     /// The set of explicit Java source files to compile.
-    source_files: IndexSet<Artifact>,
+    source_files: ThinSlice<Artifact>,
     /// The compiler options to pass to javac.
-    javac_opts: Arc<Vec<String>>,
+    javac_opts: SmallArc<Vec<String>>,
 }
 
 impl JavaCompileExtraActionInfoSupplier {
@@ -72,10 +74,10 @@ impl JavaCompileExtraActionInfoSupplier {
             Artifact::to_exec_paths(artifacts).collect()
         };
         let mut info = blaze_protos::blaze::JavaCompileInfo {
-            source_file: exec_paths(&mut self.source_files.iter()),
+            source_file: exec_paths(&mut self.source_files.as_slice().iter()),
             classpath: exec_paths(&mut self.classpath_entries.to_list().iter()),
             bootclasspath: exec_paths(&mut self.bootclasspath_entries.to_list().iter()),
-            sourcepath: exec_paths(&mut self.source_jars.iter()),
+            sourcepath: exec_paths(&mut self.source_jars.as_slice().iter()),
             javac_opt: self.javac_opts.to_vec(),
             processor: self.processor_names.to_list().iter().cloned().collect(),
             processorpath: exec_paths(&mut self.processor_path.to_list().iter()),
@@ -373,9 +375,9 @@ impl<'a, 'v> JavaCompileActionBuilder<'a, 'v> {
             system: self.boot_class_path.system_path()?,
             processor_path: self.plugins.processor_classpath().clone(),
             processor_names: self.plugins.processor_classes().clone(),
-            source_jars: self.source_jars.clone(),
-            source_files: self.source_files.clone(),
-            javac_opts: self.javac_opts.clone(),
+            source_jars: ThinSlice::new(self.source_jars.clone()),
+            source_files: ThinSlice::new(self.source_files.iter().cloned().collect()),
+            javac_opts: self.javac_opts.clone().into(),
         };
 
         // TODO(b/123076347): outputDepsProto should never be null if SJD is enabled
@@ -426,7 +428,7 @@ impl<'a, 'v> JavaCompileActionBuilder<'a, 'v> {
             outputs.deps_proto().cloned(),
             self.classpath_mode,
         )
-        .with_extra_action_info_supplier(Arc::new(extra_action_info_supplier)))
+        .with_extra_action_info_supplier(extra_action_info_supplier))
     }
 
     // Java: com/google/devtools/build/lib/rules/java/JavaCompileActionBuilder.java:272 JavaCompileActionBuilder.allOutputs

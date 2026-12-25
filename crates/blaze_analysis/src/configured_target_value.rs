@@ -3,9 +3,11 @@
 
 use blaze_actions::ActionRef;
 use blaze_collect::NestedSet;
-use blaze_packages::target::Target;
+use blaze_packages::target::{StoredTarget, Target};
+use blaze_util::thin_slice::ThinSlice;
+use parking_lot::Mutex;
 
-use crate::configured_target::ConfiguredTarget;
+use crate::configured_target::{ConfiguredTarget, StoredConfiguredTarget};
 
 /// The value of `CONFIGURED_TARGET`.
 ///
@@ -17,13 +19,13 @@ use crate::configured_target::ConfiguredTarget;
 pub struct ConfiguredTargetValue {
     /// `None` only after [`ConfiguredTargetValue::clear`] with `clear_everything`
     /// (`--discard_analysis_cache`).
-    configured_target: parking_lot::RwLock<Option<ConfiguredTarget>>,
+    configured_target: Mutex<Option<StoredConfiguredTarget>>,
     /// Java `RuleConfiguredTargetValue.actions` (`configuredTarget.getActions()`): kept by
     /// `clear`, execution needs them.
-    actions: Vec<ActionRef>,
+    actions: ThinSlice<ActionRef>,
     /// Java `transitivePackages` (`--track_transitive_package_loading`); `None` when not
     /// tracked, and after `clear`.
-    transitive_packages: parking_lot::RwLock<
+    transitive_packages: Mutex<
         Option<
             NestedSet<
                 blaze_actions::analysis::repo_mapping_manifest_action::RepoMappingPackageMetadata,
@@ -31,19 +33,22 @@ pub struct ConfiguredTargetValue {
         >,
     >,
     /// The target this value configures (`None` only for targets created without one).
-    target: Option<Target>,
+    target: Option<StoredTarget>,
     /// Whether Java's value is a `RuleConfiguredTargetValue` (the configured target is a
     /// `RuleConfiguredTarget`) rather than a `NonRuleConfiguredTargetValue`; kept for `toString`
     /// after `clear(true)`.
     is_rule_configured_target_value: bool,
 }
 
+// One for each configured target.
+const _: () = assert!(std::mem::size_of::<ConfiguredTargetValue>() == 36);
+
 impl Clone for ConfiguredTargetValue {
     fn clone(&self) -> Self {
         ConfiguredTargetValue {
-            configured_target: parking_lot::RwLock::new(self.configured_target.read().clone()),
+            configured_target: Mutex::new(self.configured_target.lock().clone()),
             actions: self.actions.clone(),
-            transitive_packages: parking_lot::RwLock::new(self.transitive_packages.read().clone()),
+            transitive_packages: Mutex::new(self.transitive_packages.lock().clone()),
             target: self.target.clone(),
             is_rule_configured_target_value: self.is_rule_configured_target_value,
         }
@@ -53,8 +58,8 @@ impl Clone for ConfiguredTargetValue {
 impl std::fmt::Debug for ConfiguredTargetValue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ConfiguredTargetValue")
-            .field("configured_target", &*self.configured_target.read())
-            .field("actions", &self.actions)
+            .field("configured_target", &*self.configured_target.lock())
+            .field("actions", &self.get_actions())
             .field("target", &self.target)
             .finish()
     }
@@ -63,7 +68,7 @@ impl std::fmt::Debug for ConfiguredTargetValue {
 impl ConfiguredTargetValue {
     pub fn new(
         configured_target: ConfiguredTarget,
-        actions: Vec<ActionRef>,
+        actions: ThinSlice<ActionRef>,
         transitive_packages: Option<
             NestedSet<
                 blaze_actions::analysis::repo_mapping_manifest_action::RepoMappingPackageMetadata,
@@ -75,10 +80,10 @@ impl ConfiguredTargetValue {
         let is_rule_configured_target_value =
             matches!(configured_target, ConfiguredTarget::Rule(_));
         ConfiguredTargetValue {
-            configured_target: parking_lot::RwLock::new(Some(configured_target)),
+            configured_target: Mutex::new(Some(configured_target.into())),
             actions,
-            transitive_packages: parking_lot::RwLock::new(transitive_packages),
-            target,
+            transitive_packages: Mutex::new(transitive_packages),
+            target: target.map(StoredTarget::from),
             is_rule_configured_target_value,
         }
     }
@@ -102,12 +107,13 @@ impl ConfiguredTargetValue {
     /// Java `getConfiguredTarget()`, null after `clear(true)`.
     // Java: com/google/devtools/build/lib/skyframe/AbstractConfiguredTargetValue.java:43 AbstractConfiguredTargetValue.getConfiguredTarget
     pub fn get_configured_target_or_null(&self) -> Option<ConfiguredTarget> {
-        self.configured_target.read().clone()
+        let configured_target = self.configured_target.lock();
+        configured_target.as_ref().map(StoredConfiguredTarget::get)
     }
 
     // Java: com/google/devtools/build/lib/skyframe/AbstractConfiguredTargetValue.java:54 AbstractConfiguredTargetValue.isCleared
     pub fn is_cleared(&self) -> bool {
-        self.configured_target.read().is_none()
+        self.configured_target.lock().is_none()
     }
 
     /// Clears data from this value (`--discard_analysis_cache`): the configured target if
@@ -115,14 +121,14 @@ impl ConfiguredTargetValue {
     // Java: com/google/devtools/build/lib/skyframe/AbstractConfiguredTargetValue.java:59 AbstractConfiguredTargetValue.clear
     pub fn clear(&self, clear_everything: bool) {
         if clear_everything {
-            *self.configured_target.write() = None;
+            *self.configured_target.lock() = None;
         }
-        *self.transitive_packages.write() = None;
+        *self.transitive_packages.lock() = None;
     }
 
     // Java: com/google/devtools/build/lib/skyframe/RuleConfiguredTargetValue.java:46 RuleConfiguredTargetValue.getActions
     pub fn get_actions(&self) -> &[ActionRef] {
-        &self.actions
+        self.actions.as_slice()
     }
 
     // Java: com/google/devtools/build/lib/analysis/ConfiguredObjectValue.java:45 ConfiguredObjectValue.getTransitivePackages
@@ -133,11 +139,11 @@ impl ConfiguredTargetValue {
             blaze_actions::analysis::repo_mapping_manifest_action::RepoMappingPackageMetadata,
         >,
     > {
-        self.transitive_packages.read().clone()
+        self.transitive_packages.lock().clone()
     }
 
-    pub fn get_target(&self) -> Option<&Target> {
-        self.target.as_ref()
+    pub fn get_target(&self) -> Option<Target> {
+        self.target.as_ref().map(StoredTarget::get)
     }
 }
 
@@ -165,7 +171,7 @@ fn configured_target_value_to_string(value: &ConfiguredTargetValue) -> String {
         format!(
             "RuleConfiguredTargetValue{{actions=[{}], configuredTarget={}}}",
             value
-                .actions
+                .get_actions()
                 .iter()
                 .map(|a| a.to_string_java())
                 .collect::<Vec<_>>()
