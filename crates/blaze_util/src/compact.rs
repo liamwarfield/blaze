@@ -147,6 +147,7 @@ pub fn in_the_table() -> usize {
 
 /// An address in four bytes, `None` for free in an `Option`. As a raw pointer it owns nothing:
 /// whoever made it calls [`Compact::release`] once, when no copy is used any more.
+#[repr(transparent)]
 pub struct Compact<T> {
     word: NonZeroU32,
     /// Using the address takes `unsafe`, so the word itself may go to any thread.
@@ -932,6 +933,12 @@ impl<T: PartialEq> PartialEq for CompactBox<T> {
 
 impl<T: Eq> Eq for CompactBox<T> {}
 
+impl<T: Hash> Hash for CompactBox<T> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (**self).hash(state)
+    }
+}
+
 impl<T: fmt::Debug> fmt::Debug for CompactBox<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         (**self).fmt(f)
@@ -1034,6 +1041,41 @@ mod tests {
         assert_eq!(Arc::strong_count(&item), 1);
         let nothing = CompactDyn::<dyn fmt::Debug>::new((), |p| p);
         assert_eq!(format!("{nothing:?}"), "()");
+    }
+
+    #[test]
+    fn a_once_cell_keeps_its_first_value() {
+        assert_eq!(size_of::<CompactOnce<CompactArc<u64>>>(), 4);
+        let first = CompactArc::new(1u64);
+        let cell = CompactOnce::new();
+        assert!(cell.get().is_none());
+        assert!(cell.set(first.clone()).is_ok());
+        assert_eq!(cell.set(CompactArc::new(2)).map_err(|v| *v), Err(2));
+        assert_eq!(**cell.get_or_init(|| unreachable!()), 1);
+        assert_eq!(CompactArc::strong_count(&first), 2);
+        let copy = cell.clone();
+        assert_eq!(CompactArc::strong_count(&first), 3);
+        drop((cell, copy));
+        assert_eq!(CompactArc::strong_count(&first), 1);
+    }
+
+    #[test]
+    fn a_once_cell_is_set_by_one_of_many_threads() {
+        for _ in 0..200 {
+            let cell = CompactOnce::new();
+            let seen: Vec<usize> = std::thread::scope(|scope| {
+                let threads: Vec<_> = (0..4usize)
+                    .map(|i| {
+                        scope.spawn({
+                            let cell = &cell;
+                            move || **cell.get_or_init(|| CompactArc::new(i))
+                        })
+                    })
+                    .collect();
+                threads.into_iter().map(|t| t.join().unwrap()).collect()
+            });
+            assert!(seen.iter().all(|&v| v == seen[0]), "{seen:?}");
+        }
     }
 
     #[test]

@@ -59,17 +59,21 @@ fn test_file_value_to_marker_value() {
     );
 
     // Digest should be returned if the FileValue has it.
-    let fv = FileValue::Regular(FileStateValue::RegularFileWithDigest {
-        size: 3,
-        digest: vec![1, 2, 3, 4],
-    });
+    let fv = FileValue::Regular(blaze_util::compact::SmallArc::new(
+        FileStateValue::RegularFileWithDigest {
+            size: 3,
+            digest: vec![1, 2, 3, 4],
+        },
+    ));
     assert_eq!(file_value_to_marker_value(&path, &fv).unwrap(), "01020304");
 
     // Digest should also be returned if the FileStateValue doesn't have it.
-    let fv = FileValue::Regular(FileStateValue::RegularFileWithContentsProxy {
-        size: 3,
-        contents_proxy: FileContentsProxy::new(100, 100, 200),
-    });
+    let fv = FileValue::Regular(blaze_util::compact::SmallArc::new(
+        FileStateValue::RegularFileWithContentsProxy {
+            size: 3,
+            contents_proxy: FileContentsProxy::new(100, 100, 200),
+        },
+    ));
     let expected_digest = hex::encode(path.as_path().get_digest().unwrap());
     assert_eq!(
         file_value_to_marker_value(&path, &fv).unwrap(),

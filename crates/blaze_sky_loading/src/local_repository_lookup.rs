@@ -5,6 +5,7 @@
 //! always answers "the main repository".
 
 use std::fmt;
+use std::sync::{Arc, LazyLock};
 
 use blaze_cmdline::RepositoryName;
 use blaze_cmdline::repository_name::MAIN;
@@ -187,6 +188,20 @@ impl Key for LocalRepositoryLookupKey {
     /// Java `equals` (see the `PartialEq` impl).
     fn values_equal(old: &LocalRepositoryLookupValue, new: &LocalRepositoryLookupValue) -> bool {
         old == new
+    }
+
+    /// Java's two constants, `MAIN_REPO_VALUE` and `NOT_FOUND_VALUE`.
+    // Java: com/google/devtools/build/lib/skyframe/LocalRepositoryLookupValue.java:68 LocalRepositoryLookupValue.MAIN_REPO_VALUE
+    fn share(value: LocalRepositoryLookupValue) -> Arc<LocalRepositoryLookupValue> {
+        static MAIN: LazyLock<Arc<LocalRepositoryLookupValue>> =
+            LazyLock::new(|| Arc::new(LocalRepositoryLookupValue::MainRepository));
+        static NOT_FOUND: LazyLock<Arc<LocalRepositoryLookupValue>> =
+            LazyLock::new(|| Arc::new(LocalRepositoryLookupValue::NotFound));
+        match value {
+            LocalRepositoryLookupValue::MainRepository => MAIN.clone(),
+            LocalRepositoryLookupValue::NotFound => NOT_FOUND.clone(),
+            LocalRepositoryLookupValue::Successful { .. } => Arc::new(value),
+        }
     }
 }
 

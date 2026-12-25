@@ -14,10 +14,12 @@ use std::fmt;
 use std::hash::Hash;
 use std::hash::Hasher;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
 use std::sync::{Arc, LazyLock};
 
 use allocative::Allocative;
+use blaze_util::compact::Compact;
+use blaze_util::compact::SmallArc;
 use starlark::any::ProvidesStaticType;
 use starlark::coerce::Coerce;
 use starlark::environment::GlobalsBuilder;
@@ -388,9 +390,9 @@ fn intern_field_schema(keys: Vec<Arc<str>>) -> Arc<FieldSchema> {
 #[repr(C)]
 struct Fields<V> {
     /// Sorted unique field names, interned and shared across instances with the same schema.
-    keys: Arc<FieldSchema>,
-    /// A `Box<[V]>` of `keys.len()` values.
-    values: NonNull<V>,
+    keys: SmallArc<FieldSchema>,
+    /// A `Box<[V]>` of `keys.len()` values; `None` if there are none.
+    values: Option<Compact<V>>,
 }
 
 // SAFETY: owns its values, as `Box<[V]>` does.
@@ -400,27 +402,44 @@ unsafe impl<V: Sync> Sync for Fields<V> {}
 impl<V> Fields<V> {
     fn new(keys: Arc<FieldSchema>, values: Vec<V>) -> Self {
         assert_eq!(keys.len(), values.len(), "one value for each field");
+        let values = (!values.is_empty())
+            .then(|| Compact::new(NonNull::from(Box::leak(values.into_boxed_slice())).cast()));
         Fields {
-            keys,
-            values: NonNull::from(Box::leak(values.into_boxed_slice())).cast(),
+            keys: keys.into(),
+            values,
         }
     }
 
     fn values(&self) -> &[V] {
-        // SAFETY: `new` leaked a box of that many values.
-        unsafe { std::slice::from_raw_parts(self.values.as_ptr(), self.keys.len()) }
+        match self.values {
+            // SAFETY: `new` leaked a box of that many values.
+            Some(values) => unsafe {
+                std::slice::from_raw_parts(values.get().as_ptr(), self.keys.len())
+            },
+            None => &[],
+        }
     }
 
     fn values_mut(&mut self) -> &mut [V] {
-        // SAFETY: as `values`; `self` is borrowed mutably.
-        unsafe { std::slice::from_raw_parts_mut(self.values.as_ptr(), self.keys.len()) }
+        match self.values {
+            // SAFETY: as `values`; `self` is borrowed mutably.
+            Some(values) => unsafe {
+                std::slice::from_raw_parts_mut(values.get().as_ptr(), self.keys.len())
+            },
+            None => &mut [],
+        }
     }
 }
 
 impl<V> Drop for Fields<V> {
     fn drop(&mut self) {
-        // SAFETY: `new` leaked this box, freed once.
-        drop(unsafe { Box::from_raw(self.values_mut()) });
+        if let Some(values) = self.values {
+            // SAFETY: `new` leaked this box, freed once.
+            unsafe {
+                drop(Box::from_raw(self.values_mut()));
+                values.release();
+            }
+        }
     }
 }
 
@@ -441,57 +460,75 @@ enum Origin {
     WithMessage(Box<(Arc<crate::Location>, String)>),
 }
 
-/// [`Origin`] in one word: the pointer of either variant, its low bit set for `WithMessage`.
-struct PackedOrigin(NonNull<()>);
+/// An [`Origin`] and the memoized hash of a struct, in eight bytes.
+///
+/// PORT: no Java counterpart (memory).
+struct OriginAndHash {
+    /// The pointer of either variant of the [`Origin`].
+    origin: Compact<()>,
+    /// [`HAS_MESSAGE`] for an [`Origin::WithMessage`], and in the other bits [`NOT_FROZEN`],
+    /// [`NOT_HASHED`] or the hash.
+    word: AtomicU32,
+}
+
+const HAS_MESSAGE: u32 = 1 << 31;
+/// The hash of an instance that is not frozen: its fields can change, so its hash is not kept.
+const NOT_FROZEN: u32 = 0;
+/// The hash of a frozen instance whose hash was not asked for yet.
+const NOT_HASHED: u32 = 1;
 
 // SAFETY: owns an `Origin`.
-unsafe impl Send for PackedOrigin {}
-unsafe impl Sync for PackedOrigin {}
+unsafe impl Send for OriginAndHash {}
+// SAFETY: as above.
+unsafe impl Sync for OriginAndHash {}
 
-const _: () = {
-    assert!(align_of::<crate::Location>() >= 2);
-    assert!(align_of::<(Arc<crate::Location>, String)>() >= 2);
-};
-
-impl PackedOrigin {
+impl OriginAndHash {
     fn new(origin: Origin) -> Self {
-        let ptr = match origin {
-            Origin::At(location) => Arc::into_raw(location).cast::<()>().cast_mut(),
-            Origin::WithMessage(both) => Box::into_raw(both).cast::<()>().map_addr(|a| a | 1),
+        let (ptr, message) = match origin {
+            Origin::At(location) => (Arc::into_raw(location).cast::<()>().cast_mut(), 0),
+            Origin::WithMessage(both) => (Box::into_raw(both).cast::<()>(), HAS_MESSAGE),
         };
-        PackedOrigin(NonNull::new(ptr).expect("a pointer to a value"))
+        OriginAndHash {
+            origin: Compact::new(NonNull::new(ptr).expect("a pointer to a value")),
+            word: AtomicU32::new(message | NOT_FROZEN),
+        }
+    }
+
+    fn has_message(&self) -> bool {
+        self.word.load(AtomicOrdering::Relaxed) & HAS_MESSAGE != 0
     }
 
     fn into_origin(self) -> Origin {
-        let ptr = std::mem::ManuallyDrop::new(self).0.as_ptr();
-        // SAFETY: `new` took the pointer from the variant the low bit names; used once.
+        let this = std::mem::ManuallyDrop::new(self);
+        let ptr = this.origin.get().as_ptr();
+        // SAFETY: `new` took the pointer from the variant that `has_message` names; used once.
         unsafe {
-            if ptr.addr() & 1 == 0 {
-                Origin::At(Arc::from_raw(ptr.cast::<crate::Location>()))
+            this.origin.release();
+            if this.has_message() {
+                Origin::WithMessage(Box::from_raw(ptr.cast()))
             } else {
-                Origin::WithMessage(Box::from_raw(ptr.map_addr(|a| a & !1).cast()))
+                Origin::At(Arc::from_raw(ptr.cast::<crate::Location>()))
             }
         }
     }
 
     /// The location, and the message if there is one.
     fn get(&self) -> (&crate::Location, Option<&String>) {
-        let ptr = self.0.as_ptr();
-        // SAFETY: `new` took the pointer from the variant the low bit names, which `self` owns.
+        let ptr = self.origin.get().as_ptr();
+        // SAFETY: `new` took the pointer from the variant that `has_message` names, which
+        // `self` owns.
         unsafe {
-            if ptr.addr() & 1 == 0 {
-                (&*ptr.cast::<crate::Location>(), None)
-            } else {
-                let both = &*ptr
-                    .map_addr(|a| a & !1)
-                    .cast::<(Arc<crate::Location>, String)>();
+            if self.has_message() {
+                let both = &*ptr.cast::<(Arc<crate::Location>, String)>();
                 (&both.0, Some(&both.1))
+            } else {
+                (&*ptr.cast::<crate::Location>(), None)
             }
         }
     }
 
     fn with_location(self, location: Arc<crate::Location>) -> Self {
-        PackedOrigin::new(match self.into_origin() {
+        OriginAndHash::new(match self.into_origin() {
             Origin::At(_) => Origin::At(location),
             Origin::WithMessage(both) => Origin::WithMessage(Box::new((location, both.1))),
         })
@@ -502,27 +539,54 @@ impl PackedOrigin {
             Origin::At(location) => location,
             Origin::WithMessage(both) => both.0,
         };
-        PackedOrigin::new(Origin::WithMessage(Box::new((location, message))))
+        OriginAndHash::new(Origin::WithMessage(Box::new((location, message))))
+    }
+
+    /// The same for the frozen instance: it may keep its hash.
+    fn frozen(mut self) -> Self {
+        let word = self.word.get_mut();
+        *word = *word & HAS_MESSAGE | NOT_HASHED;
+        self
+    }
+
+    /// The kept hash.
+    fn hash(&self) -> Option<u32> {
+        let hash = self.word.load(AtomicOrdering::Relaxed) & !HAS_MESSAGE;
+        (hash != NOT_FROZEN && hash != NOT_HASHED).then_some(hash)
+    }
+
+    /// Makes a hash that can be kept of `hash`, and keeps it if the instance is frozen.
+    fn keep_hash(&self, hash: u64) -> u32 {
+        let hash = match (hash ^ hash >> 32) as u32 & !HAS_MESSAGE {
+            h @ (NOT_FROZEN | NOT_HASHED) => h + 2,
+            h => h,
+        };
+        let word = self.word.load(AtomicOrdering::Relaxed);
+        if word & !HAS_MESSAGE != NOT_FROZEN {
+            self.word
+                .store(word & HAS_MESSAGE | hash, AtomicOrdering::Relaxed);
+        }
+        hash
     }
 }
 
-impl Drop for PackedOrigin {
+impl Drop for OriginAndHash {
     fn drop(&mut self) {
-        drop(PackedOrigin(self.0).into_origin());
+        drop(
+            OriginAndHash {
+                origin: self.origin,
+                word: AtomicU32::new(*self.word.get_mut()),
+            }
+            .into_origin(),
+        );
     }
 }
 
-impl fmt::Debug for PackedOrigin {
+impl fmt::Debug for OriginAndHash {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.get().fmt(f)
     }
 }
-
-/// [`StarlarkInfoGen::hash`] of an instance that is not frozen: its fields can change, so its
-/// hash is not kept.
-const NOT_FROZEN: u64 = 0;
-/// [`StarlarkInfoGen::hash`] of a frozen instance whose hash was not asked for yet.
-const NOT_HASHED: u64 = 1;
 
 /// A struct-like value: a provider and a field table sorted by name (Java `StarlarkInfoNoSchema`).
 #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
@@ -538,15 +602,16 @@ pub struct StarlarkInfoGen<V: starlark::values::ValueLifetimeless> {
     /// With it, Java `StarlarkInfoWithMessage.unknownFieldError`: a format with one `%s` (the
     /// field name); none for a plain struct (the provider's message).
     // Java: com/google/devtools/build/lib/packages/StarlarkInfo.java:44 StarlarkInfo.StarlarkInfo
+    ///
+    /// And the memoized hash of `java_hash_code_fields` once frozen, avoiding exponential
+    /// re-traversal of DAGs of nested structs (e.g. `rules_go`'s `GoArchive`). Only a frozen
+    /// instance keeps it: its field values are deeply immutable-in-place, so the hash cannot go
+    /// stale.
     #[allocative(skip)]
-    origin: PackedOrigin,
-    /// Memoized hash of `java_hash_code_fields` once frozen, avoiding exponential re-traversal of
-    /// DAGs of nested structs (e.g. `rules_go`'s `GoArchive`); [`NOT_FROZEN`], [`NOT_HASHED`] or
-    /// the hash. Only a frozen instance keeps it: its field values are deeply
-    /// immutable-in-place, so the hash cannot go stale.
-    #[allocative(skip)]
-    hash: AtomicU64,
+    origin: OriginAndHash,
 }
+
+const _: () = assert!(size_of::<StarlarkInfoGen<FrozenValue>>() == 24);
 
 // SAFETY: traces `provider` and every field value `V` in `values`.
 unsafe impl<'v> Trace<'v> for StarlarkInfoGen<Value<'v>> {
@@ -611,8 +676,7 @@ impl<'v> StarlarkInfo<'v> {
             // Java: com/google/devtools/build/lib/packages/StarlarkInfo.java:44 StarlarkInfo.StarlarkInfo
             // `firstNonNull(location, Location.BUILTIN)`; a creator with a location sets it with
             // `with_creation_location`.
-            origin: PackedOrigin::new(Origin::At(crate::Location::builtin_arc())),
-            hash: AtomicU64::new(NOT_FROZEN),
+            origin: OriginAndHash::new(Origin::At(crate::Location::builtin_arc())),
         }
     }
 
@@ -696,9 +760,8 @@ impl<'v, V: ValueLike<'v>> StarlarkInfoGen<V> {
     /// as Java's `hashCode` of the outer value calls the inner one's `hashCode`.
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithSchema.java:228 StarlarkInfoWithSchema.hashCode
     fn java_hash_code_fields(&self, hasher: &mut StarlarkHasher) -> starlark::Result<()> {
-        let cached = self.hash.load(AtomicOrdering::Relaxed);
-        if cached != NOT_FROZEN && cached != NOT_HASHED {
-            cached.hash(hasher);
+        if let Some(hash) = self.origin.hash() {
+            hash.hash(hasher);
             return Ok(());
         }
         let mut local = StarlarkHasher::new();
@@ -707,14 +770,7 @@ impl<'v, V: ValueLike<'v>> StarlarkInfoGen<V> {
             k.hash(&mut local);
             java_hash_code(v.to_value(), &mut local)?;
         }
-        let h = match local.finish() {
-            h @ (NOT_FROZEN | NOT_HASHED) => h + 2,
-            h => h,
-        };
-        if cached == NOT_HASHED {
-            self.hash.store(h, AtomicOrdering::Relaxed);
-        }
-        h.hash(hasher);
+        self.origin.keep_hash(local.finish()).hash(hasher);
         Ok(())
     }
 
@@ -771,9 +827,8 @@ impl<'v> Freeze for StarlarkInfo<'v> {
             .collect::<FreezeResult<Vec<_>>>()?;
         Ok(StarlarkInfoGen {
             provider: self.provider.freeze(freezer)?,
-            fields: Fields::new(self.fields.keys.clone(), values),
-            origin: self.origin,
-            hash: AtomicU64::new(NOT_HASHED),
+            fields: Fields::new(self.fields.keys.to_arc(), values),
+            origin: self.origin.frozen(),
         })
     }
 }
@@ -857,7 +912,7 @@ where
         if !self.provider.to_value().equals(other.provider())? {
             return Ok(false);
         }
-        if !Arc::ptr_eq(&self.fields.keys, &other.fields.keys)
+        if !SmallArc::ptr_eq(&self.fields.keys, &other.fields.keys)
             && self.fields.keys[..] != other.fields.keys[..]
         {
             return Ok(false);
@@ -962,8 +1017,7 @@ fn plus<'v, V: ValueLike<'v>>(
         provider: x.provider.to_value(),
         fields: Fields::new(intern_field_schema(z_keys), z_values),
         // Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:279 StarlarkInfoNoSchema.plus
-        origin: PackedOrigin::new(Origin::At(crate::Location::builtin_arc())),
-        hash: AtomicU64::new(NOT_FROZEN),
+        origin: OriginAndHash::new(Origin::At(crate::Location::builtin_arc())),
     }))
 }
 

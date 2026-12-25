@@ -4,7 +4,9 @@
 //! implementations become one enum, one variant per class.
 
 use std::fmt;
+use std::sync::Arc;
 
+use blaze_util::compact::{CompactBox, SmallArc};
 use blaze_vfs::{PathFragment, RootedPath};
 
 use crate::actions::file_state_value::{FileStateType, FileStateValue};
@@ -69,30 +71,30 @@ pub struct SymlinkWithoutStoredChainData {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum FileValue {
     /// A path whose fully resolved path is the same as the requested path. Java: the
-    /// `FileStateValue` itself (a `RegularFileValue`).
+    /// `FileStateValue` itself (a `RegularFileValue`); here the object of its FILE_STATE node.
     // Java: com/google/devtools/build/lib/actions/FileValue.java:226 FileValue.RegularFileValue
-    Regular(FileStateValue),
+    Regular(SmallArc<FileStateValue>),
     /// A non-symlink with an ancestor symlink whose resolution traversed a symlink chain caused by
     /// a symlink pointing to its own ancestor, but which eventually points to a real file.
     // Java: com/google/devtools/build/lib/actions/FileValue.java:255 FileValue.DifferentRealPathFileValueWithUnboundedAncestorExpansion
-    DifferentRealPathWithUnboundedAncestorExpansion(Box<DifferentRealPathWithUnboundedData>),
+    DifferentRealPathWithUnboundedAncestorExpansion(CompactBox<DifferentRealPathWithUnboundedData>),
     /// A path whose fully resolved path differs from the requested path, but which is not
     /// itself a symlink.
     // Java: com/google/devtools/build/lib/actions/FileValue.java:332 FileValue.DifferentRealPathFileValueWithStoredChain
-    DifferentRealPathWithStoredChain(Box<DifferentRealPathWithStoredChainData>),
+    DifferentRealPathWithStoredChain(CompactBox<DifferentRealPathWithStoredChainData>),
     /// Same as `DifferentRealPathWithStoredChain`, without the logical chain.
     // Java: com/google/devtools/build/lib/actions/FileValue.java:406 FileValue.DifferentRealPathFileValueWithoutStoredChain
-    DifferentRealPathWithoutStoredChain(Box<DifferentRealPathWithoutStoredChainData>),
+    DifferentRealPathWithoutStoredChain(CompactBox<DifferentRealPathWithoutStoredChainData>),
     /// A symlink whose resolution traversed a symlink chain caused by a symlink pointing to its
     /// own ancestor.
     // Java: com/google/devtools/build/lib/actions/FileValue.java:474 FileValue.SymlinkFileValueWithUnboundedAncestorExpansion
-    SymlinkWithUnboundedAncestorExpansion(Box<SymlinkWithUnboundedData>),
+    SymlinkWithUnboundedAncestorExpansion(CompactBox<SymlinkWithUnboundedData>),
     /// A path that is itself a symlink.
     // Java: com/google/devtools/build/lib/actions/FileValue.java:551 FileValue.SymlinkFileValueWithStoredChain
-    SymlinkWithStoredChain(Box<SymlinkWithStoredChainData>),
+    SymlinkWithStoredChain(CompactBox<SymlinkWithStoredChainData>),
     /// Same as `SymlinkWithStoredChain`, without the logical chain.
     // Java: com/google/devtools/build/lib/actions/FileValue.java:607 FileValue.SymlinkFileValueWithoutStoredChain
-    SymlinkWithoutStoredChain(Box<SymlinkWithoutStoredChainData>),
+    SymlinkWithoutStoredChain(CompactBox<SymlinkWithoutStoredChainData>),
 }
 
 impl FileValue {
@@ -292,7 +294,7 @@ impl FileValue {
         path_to_unbounded_ancestor_symlink_expansion_chain: Option<Vec<RootedPath>>,
         unbounded_ancestor_symlink_expansion_chain: Option<Vec<RootedPath>>,
         original_rooted_path: &RootedPath,
-        file_state_value_from_ancestors: FileStateValue,
+        file_state_value_from_ancestors: Arc<FileStateValue>,
         real_rooted_path: RootedPath,
         real_file_state_value: FileStateValue,
     ) -> FileValue {
@@ -315,7 +317,7 @@ impl FileValue {
                 fmt_list(&logical_chain_during_resolution),
                 original_rooted_path
             );
-            return FileValue::Regular(file_state_value_from_ancestors);
+            return FileValue::Regular(file_state_value_from_ancestors.into());
         }
         let should_store_chain = match real_file_state_value.get_type() {
             FileStateType::RegularFile
@@ -326,7 +328,7 @@ impl FileValue {
         if file_state_value_from_ancestors.get_type() == FileStateType::Symlink {
             let symlink_target = file_state_value_from_ancestors.get_symlink_target().clone();
             if let Some(path_to_chain) = path_to_unbounded_ancestor_symlink_expansion_chain {
-                FileValue::SymlinkWithUnboundedAncestorExpansion(Box::new(
+                FileValue::SymlinkWithUnboundedAncestorExpansion(CompactBox::new(
                     SymlinkWithUnboundedData {
                         real_rooted_path,
                         real_file_state_value,
@@ -338,21 +340,23 @@ impl FileValue {
                     },
                 ))
             } else if should_store_chain {
-                FileValue::SymlinkWithStoredChain(Box::new(SymlinkWithStoredChainData {
+                FileValue::SymlinkWithStoredChain(CompactBox::new(SymlinkWithStoredChainData {
                     real_rooted_path,
                     real_file_state_value,
                     logical_chain_during_resolution,
                     link_target: symlink_target,
                 }))
             } else {
-                FileValue::SymlinkWithoutStoredChain(Box::new(SymlinkWithoutStoredChainData {
-                    real_rooted_path,
-                    real_file_state_value,
-                    link_target: symlink_target,
-                }))
+                FileValue::SymlinkWithoutStoredChain(CompactBox::new(
+                    SymlinkWithoutStoredChainData {
+                        real_rooted_path,
+                        real_file_state_value,
+                        link_target: symlink_target,
+                    },
+                ))
             }
         } else if let Some(path_to_chain) = path_to_unbounded_ancestor_symlink_expansion_chain {
-            FileValue::DifferentRealPathWithUnboundedAncestorExpansion(Box::new(
+            FileValue::DifferentRealPathWithUnboundedAncestorExpansion(CompactBox::new(
                 DifferentRealPathWithUnboundedData {
                     real_rooted_path,
                     real_file_state_value,
@@ -363,7 +367,7 @@ impl FileValue {
                 },
             ))
         } else if should_store_chain {
-            FileValue::DifferentRealPathWithStoredChain(Box::new(
+            FileValue::DifferentRealPathWithStoredChain(CompactBox::new(
                 DifferentRealPathWithStoredChainData {
                     real_rooted_path,
                     real_file_state_value,
@@ -371,7 +375,7 @@ impl FileValue {
                 },
             ))
         } else {
-            FileValue::DifferentRealPathWithoutStoredChain(Box::new(
+            FileValue::DifferentRealPathWithoutStoredChain(CompactBox::new(
                 DifferentRealPathWithoutStoredChainData {
                     real_rooted_path,
                     real_file_state_value,
@@ -390,7 +394,7 @@ pub(crate) fn fmt_list<T: fmt::Display>(items: &[T]) -> String {
 impl fmt::Display for FileValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            FileValue::Regular(state) => fmt::Display::fmt(state, f),
+            FileValue::Regular(state) => fmt::Display::fmt(&**state, f),
             // Java: com/google/devtools/build/lib/actions/FileValue.java:318 DifferentRealPathFileValueWithUnboundedAncestorExpansion.toString
             FileValue::DifferentRealPathWithUnboundedAncestorExpansion(d) => write!(
                 f,

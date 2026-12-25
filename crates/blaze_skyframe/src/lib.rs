@@ -365,6 +365,13 @@ pub trait Key: fmt::Debug + Eq + Hash + Send + Sync + 'static {
         false
     }
 
+    /// The object that [`typed`] puts into the node for `value`: a key whose function gives a few
+    /// different values to very many nodes returns a shared one here, as Java's factory methods
+    /// of such values return constants.
+    fn share(value: Self::Value) -> Arc<Self::Value> {
+        Arc::new(value)
+    }
+
     /// Java: the key implements `StallableSkykey`: in an evaluation with a [`StallGate`] its
     /// computation waits for the gate's go-ahead (`NodeEntryVisitor.innerEnqueueEvaluation`'s
     /// `shouldStallAwaitingSignal`).
@@ -823,7 +830,7 @@ where
 {
     move |key: &SkyKey, env: &mut Environment<'_>| {
         let k = key.downcast::<K>().expect("key type matches function name");
-        Ok(f(k, env)?.map(|v| Arc::new(v) as SkyValue))
+        Ok(f(k, env)?.map(|v| K::share(v) as SkyValue))
     }
 }
 

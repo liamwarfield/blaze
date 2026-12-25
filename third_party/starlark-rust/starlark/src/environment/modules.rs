@@ -463,6 +463,18 @@ impl<'v> Module<'v> {
         })
     }
 
+    /// BLAZE PATCH 0117: like `with_temp_heap`, for a module whose frozen values are soon
+    /// dropped: their memory is apart from that of the heaps that are kept.
+    pub fn with_short_lived_heap<R, F>(f: F) -> R
+    where
+        F: for<'v2> FnOnce(Module<'v2>) -> R,
+    {
+        Module::with_temp_heap(|mut module| {
+            module.frozen_heap = FrozenHeap::new_short_lived();
+            f(module)
+        })
+    }
+
     /// Like `with_temp_heap`, but async.
     pub async fn with_temp_heap_async<R, F>(f: F) -> R
     where

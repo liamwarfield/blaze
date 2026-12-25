@@ -189,7 +189,7 @@ impl FileFunction {
                 symlink_resolution_state.path_to_unbounded_ancestor_symlink_expansion_chain,
                 symlink_resolution_state.unbounded_ancestor_symlink_expansion_chain,
                 rooted_path,
-                FileStateValue::NONEXISTENT_FILE_STATE_NODE,
+                FileStateValue::NONEXISTENT_FILE_STATE_NODE.into_shared(),
                 rooted_path_from_ancestors,
                 (*file_state_value_from_ancestors).clone(),
             )));
@@ -217,7 +217,7 @@ impl FileFunction {
             symlink_resolution_state.path_to_unbounded_ancestor_symlink_expansion_chain,
             symlink_resolution_state.unbounded_ancestor_symlink_expansion_chain,
             rooted_path,
-            (*file_state_value_from_ancestors).clone(),
+            file_state_value_from_ancestors,
             real_rooted_path,
             (*real_file_state_value).clone(),
         )))

@@ -1364,7 +1364,8 @@ pub fn call_live<'v, R>(
 }
 
 /// Like [`call_frozen`], but stores the result as `result` in the call's module and freezes it,
-/// so the value outlives the call (Bazel keeps providers returned by analysis).
+/// so the value outlives the call. The value is read and soon dropped (the result of a
+/// transition): its memory is apart from that of the values an analysis keeps.
 pub fn call_frozen_and_freeze(
     function: &OwnedFrozenValue,
     ctx: &ThreadContext,
@@ -1372,7 +1373,7 @@ pub fn call_frozen_and_freeze(
     args: impl for<'v> FnOnce(&Module<'v>) -> (Vec<Value<'v>>, Vec<(String, Value<'v>)>),
 ) -> Result<OwnedFrozenValue, EvalError> {
     let run = AssertUnwindSafe(|| {
-        Module::with_temp_heap(|module| {
+        Module::with_short_lived_heap(|module| {
             {
                 let mut eval = new_evaluator(&module, ctx, EvaluationKind::Calls, Some(opts));
                 let f = frozen_into(&module, function);

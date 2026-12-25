@@ -5,6 +5,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::sync::LazyLock;
 
 use blaze_util::fingerprint::Fingerprint;
 use blaze_util::io::timestamp_granularity_monitor::TimestampGranularityMonitor;
@@ -251,6 +252,19 @@ impl FileStateValue {
     pub const DIRECTORY_FILE_STATE_NODE: FileStateValue = FileStateValue::Directory;
     // Java: com/google/devtools/build/lib/actions/FileStateValue.java:73 FileStateValue.NONEXISTENT_FILE_STATE_NODE
     pub const NONEXISTENT_FILE_STATE_NODE: FileStateValue = FileStateValue::Nonexistent;
+
+    /// The one object of a value that is a constant in Java, and a new one of any other.
+    pub(crate) fn into_shared(self) -> Arc<FileStateValue> {
+        static DIRECTORY: LazyLock<Arc<FileStateValue>> =
+            LazyLock::new(|| Arc::new(FileStateValue::DIRECTORY_FILE_STATE_NODE));
+        static NONEXISTENT: LazyLock<Arc<FileStateValue>> =
+            LazyLock::new(|| Arc::new(FileStateValue::NONEXISTENT_FILE_STATE_NODE));
+        match self {
+            FileStateValue::Directory => DIRECTORY.clone(),
+            FileStateValue::Nonexistent => NONEXISTENT.clone(),
+            other => Arc::new(other),
+        }
+    }
 
     /// `FileStateValue.create(rootedPath, SyscallCache.NO_CACHE, null)`.
     // Java: com/google/devtools/build/lib/actions/FileStateValue.java:78 FileStateValue.create

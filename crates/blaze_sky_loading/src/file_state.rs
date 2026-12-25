@@ -61,6 +61,10 @@ impl Key for FileStateKey {
     fn values_equal(old: &FileStateValue, new: &FileStateValue) -> bool {
         old == new
     }
+
+    fn share(value: FileStateValue) -> Arc<FileStateValue> {
+        value.into_shared()
+    }
 }
 
 /// The action to take when an external path is encountered. See [`FileType`] for the definition

@@ -490,7 +490,7 @@ fn test_resilience_to_filesystem_inconsistencies_directory_existence() {
         None,
         None,
         &pkg_rooted_path,
-        pkg_dir_file_state_value.clone(),
+        std::sync::Arc::new(pkg_dir_file_state_value.clone()),
         pkg_rooted_path.clone(),
         pkg_dir_file_state_value,
     );
@@ -1000,4 +1000,3 @@ fn subpackages_test_symlinks() {
 }
 
 // The test cases below cover scenario when there are multiple GlobRequests defined.
-

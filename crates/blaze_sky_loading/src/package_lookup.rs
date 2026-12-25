@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
+use std::sync::LazyLock;
 
 use blaze_cmdline::label_constants::EXTERNAL_PACKAGE_IDENTIFIER;
 use blaze_cmdline::label_validator;
@@ -330,6 +331,33 @@ impl Key for PackageLookupKey {
     // Java: com/google/devtools/build/lib/skyframe/PackageLookupValue.java:371 PackageLookupValue.NoRepositoryPackageLookupValue
     fn values_equal(old: &PackageLookupValue, new: &PackageLookupValue) -> bool {
         !matches!(old, PackageLookupValue::NoRepository { .. }) && old == new
+    }
+
+    /// Java's two constants, and the last successful value: nearly all packages of a build are
+    /// under one root and have the same build file name.
+    fn share(value: PackageLookupValue) -> Arc<PackageLookupValue> {
+        static NO_BUILD_FILE: LazyLock<Arc<PackageLookupValue>> =
+            LazyLock::new(|| Arc::new(PackageLookupValue::NO_BUILD_FILE_VALUE));
+        static DELETED_PACKAGE: LazyLock<Arc<PackageLookupValue>> =
+            LazyLock::new(|| Arc::new(PackageLookupValue::DELETED_PACKAGE_VALUE));
+        static LAST_SUCCESS: parking_lot::RwLock<Option<Arc<PackageLookupValue>>> =
+            parking_lot::RwLock::new(None);
+        match value {
+            PackageLookupValue::NoBuildFile => NO_BUILD_FILE.clone(),
+            PackageLookupValue::DeletedPackage => DELETED_PACKAGE.clone(),
+            PackageLookupValue::Success { .. } => {
+                if let Some(last) = &*LAST_SUCCESS.read()
+                    && **last == value
+                {
+                    return last.clone();
+                }
+                let shared = Arc::new(value);
+                // The value that was here is dropped after the lock.
+                let _old = LAST_SUCCESS.write().replace(shared.clone());
+                shared
+            }
+            _ => Arc::new(value),
+        }
     }
 }
 
