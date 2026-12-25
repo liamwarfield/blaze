@@ -988,6 +988,25 @@ impl FrozenHeapRef {
         self.0.as_ref().map(|h| h.refs.iter()).into_iter().flatten()
     }
 
+    /// BLAZE PATCH 0114: whether the value at `address` is in this heap itself.
+    fn holds(&self, address: usize) -> bool {
+        self.0.as_ref().is_some_and(|h| h.arena.holds(address))
+    }
+
+    /// BLAZE PATCH 0114: a heap that keeps `value`, which this heap keeps alive, alive too: this
+    /// one if the value is in it; if not, and only one heap is referenced, the value is alive
+    /// through that one, and so on.
+    pub(crate) fn narrowed(&self, value: FrozenValue) -> FrozenHeapRef {
+        let address = value.ptr_value().ptr_value_untagged();
+        let mut heap = self;
+        while let [only] = heap.refs_slice()
+            && !heap.holds(address)
+        {
+            heap = only;
+        }
+        heap.dupe()
+    }
+
     /// Get the frozen heaps that this frozen heap depends on, as a slice.
     pub(crate) fn refs_slice(&self) -> &[FrozenHeapRef] {
         match &self.0 {
@@ -1060,6 +1079,15 @@ impl FrozenHeapRef {
 impl FrozenHeap {
     /// Create a new [`FrozenHeap`].
     pub fn new() -> Self {
+        FrozenHeap {
+            arena: Arena::long_lived(), // BLAZE PATCH 0112
+            ..Self::default()
+        }
+    }
+
+    /// BLAZE PATCH 0112: a heap that is soon dropped; its memory is apart from that of the
+    /// heaps that are kept.
+    pub(crate) fn new_short_lived() -> Self {
         Self::default()
     }
 
@@ -1128,6 +1156,29 @@ impl FrozenHeap {
         let mut refs = self.refs.borrow_mut();
         if !refs.contains(heap) {
             refs.insert(heap.dupe());
+        }
+    }
+
+    /// BLAZE PATCH 0113: drops the references to heaps that another referenced heap references
+    /// itself: they stay alive through it.
+    pub(crate) fn drop_covered_references(&self) {
+        // BLAZE PATCH 0113
+        let mut refs = self.refs.borrow_mut();
+        let mut covered = SmallSet::new();
+        for r in refs.iter() {
+            for x in r.refs_slice() {
+                if refs.contains(x) {
+                    covered.insert(x.dupe());
+                }
+            }
+        }
+        // References go from newer heaps to older ones, so a covered heap's chain of covers ends
+        // in a heap that is not covered.
+        if !covered.is_empty() {
+            *refs = mem::take(&mut *refs)
+                .into_iter()
+                .filter(|r| !covered.contains(r))
+                .collect();
         }
     }
 

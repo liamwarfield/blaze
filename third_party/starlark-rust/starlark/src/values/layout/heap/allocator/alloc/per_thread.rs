@@ -68,6 +68,10 @@ impl PerThreadChunkCache {
 
 thread_local! {
     static PER_THREAD_ALLOCATOR: RefCell<PerThreadChunkCache> = RefCell::new(PerThreadChunkCache::default());
+    /// BLAZE PATCH 0112: the chunks of frozen heaps that are kept, apart from those of heaps that
+    /// are soon dropped: a chunk is freed when all heaps with a part of it are, so a dropped heap
+    /// between two kept ones would leave its memory unused.
+    static LONG_LIVED_ALLOCATOR: RefCell<PerThreadChunkCache> = RefCell::new(PerThreadChunkCache::default());
 }
 
 fn next_chunk_size(chunk_count_in_bump: usize) -> AlignedSize {
@@ -92,11 +96,22 @@ fn next_chunk_size(chunk_count_in_bump: usize) -> AlignedSize {
 pub(crate) fn thread_local_alloc_at_least(
     len: AlignedSize,
     chunk_count_in_bump: usize,
+    long_lived: bool, // BLAZE PATCH 0112
 ) -> ChunkPart {
-    let chunk = match PER_THREAD_ALLOCATOR.with_borrow_mut(|allocator| allocator.fetch(len)) {
+    let fetch = |allocator: &mut PerThreadChunkCache| allocator.fetch(len);
+    let cached = if long_lived {
+        // BLAZE PATCH 0112
+        LONG_LIVED_ALLOCATOR.with_borrow_mut(fetch)
+    } else {
+        PER_THREAD_ALLOCATOR.with_borrow_mut(fetch)
+    };
+    let chunk = match cached {
         Some(chunk) => chunk,
         _ => {
-            let next_chunk_size = next_chunk_size(chunk_count_in_bump) - Chunk::HEADER_SIZE;
+            // BLAZE PATCH 0112: many small frozen heaps share a chunk.
+            let min_size = AlignedSize::new_bytes(if long_lived { 4096 } else { 0 });
+            let next_chunk_size =
+                cmp::max(next_chunk_size(chunk_count_in_bump), min_size) - Chunk::HEADER_SIZE;
             let len = cmp::max(len, next_chunk_size);
             ChunkPart::alloc_at_least(len)
         }
@@ -108,7 +123,7 @@ pub(crate) fn thread_local_alloc_at_least(
 /// Release chunk part to thread-local pool.
 #[allow(clippy::if_same_then_else)]
 #[inline]
-pub(crate) fn thread_local_release(chunk: ChunkPart) {
+pub(crate) fn thread_local_release(chunk: ChunkPart, long_lived: bool) {
     if chunk.is_full() {
         // Chunk part is the full chunk. Better return it to malloc.
         drop(chunk)
@@ -119,6 +134,9 @@ pub(crate) fn thread_local_release(chunk: ChunkPart) {
         // We could reuse the chunk, but since it is not shared,
         // better return it to malloc.
         drop(chunk);
+    } else if long_lived {
+        // BLAZE PATCH 0112
+        LONG_LIVED_ALLOCATOR.with_borrow_mut(|allocator| allocator.store(chunk));
     } else {
         PER_THREAD_ALLOCATOR.with_borrow_mut(|allocator| allocator.store(chunk));
     }

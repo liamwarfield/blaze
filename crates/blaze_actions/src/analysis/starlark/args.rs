@@ -660,10 +660,11 @@ impl FrozenMutableArgs {
             &state,
             &|v: &FrozenValue| v.to_value(),
             &|v: Value| ArgValue::from_frozen_value(owner, v),
-            &|f: &FrozenValue| owner.map(|_| *f),
+            // Kept without the `Args` and what else its heap holds.
+            &|f: &FrozenValue| owner.map(|_| *f).narrowed(),
             main_repo_mapping,
             true,
-            Some(owner.owner()),
+            Some(owner),
         )
     }
 
@@ -686,10 +687,11 @@ impl FrozenMutableArgs {
             &state,
             &|v: &FrozenValue| v.to_value(),
             &|v: Value| ArgValue::from_frozen_value(owner, v),
-            &|f: &FrozenValue| owner.map(|_| *f),
+            // Kept without the `Args` and what else its heap holds.
+            &|f: &FrozenValue| owner.map(|_| *f).narrowed(),
             main_repo_mapping,
             true,
-            Some(owner.owner()),
+            Some(owner),
         );
         let built = BuiltArgs {
             command_line,
@@ -738,7 +740,7 @@ fn build_command_line<'v, V>(
     cache_primitive_depsets: bool,
     // The heap that keeps every frozen value of `state` alive (the frozen Args' owner), which
     // the cross-call depset memo pins; `None` converts non-primitive depsets without it.
-    memo_owner: Option<&starlark::values::FrozenHeapRef>,
+    memo_owner: Option<&OwnedFrozenValue>,
 ) -> CommandLineRef {
     let mut builder = starlark_custom_command_line::Builder::new(state.starlark_semantics.clone());
     for item in &state.items {
@@ -781,9 +783,11 @@ fn build_command_line<'v, V>(
                                 },
                             )
                         } else if cache_primitive_depsets
-                            && raw_val.unpack_frozen().is_some()
+                            && let Some(frozen_depset) = raw_val.unpack_frozen()
                             && let Some(memo_owner) = memo_owner
                         {
+                            // The memo pins the depset's own heap, not that of the `Args`.
+                            let memo_owner = memo_owner.map(|_| frozen_depset).narrowed();
                             // Non-primitive frozen depsets cannot cache inside `FrozenDepset.sets`
                             // (which would form a `FrozenHeap` cycle via `ArgValue::Starlark`),
                             // so memoize in a per-command arena table released at command end
@@ -791,7 +795,7 @@ fn build_command_line<'v, V>(
                             let slot = blaze_util::build_arena::slot::<ArgDepsetMemo>();
                             let mut memo = slot.0.lock();
                             d.to_nested_set_with_memo(
-                                memo_owner,
+                                memo_owner.owner(),
                                 &mut memo,
                                 &mut |v: Value<'v>| -> starlark::Result<ArgValue> {
                                     Ok(to_arg_value(v))
@@ -855,7 +859,8 @@ fn args_debug_print<'v>(v: Value<'v>, eval: &mut starlark::eval::Evaluator<'v, '
             &state,
             &|v: &FrozenValue| v.to_value(),
             &|v: Value| ArgValue::from_frozen_value(&owner, v),
-            &|f: &FrozenValue| owner.map(|_| *f),
+            // Kept without the `Args` and what else its heap holds.
+            &|f: &FrozenValue| owner.map(|_| *f).narrowed(),
             None,
             true,
             // The owner made here is a new empty heap, not the Args' heap: no memo.

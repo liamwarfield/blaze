@@ -42,6 +42,8 @@ pub(crate) struct ChunkAllocator {
     current_ptr: Cell<NonNull<usize>>,
     /// Pointer to the end of the current chunk part.
     end_ptr: Cell<NonNull<usize>>,
+    /// BLAZE PATCH 0112: whether the chunks come from the pool of the heaps that are kept.
+    long_lived: Cell<bool>,
 }
 
 impl Debug for ChunkAllocator {
@@ -62,13 +64,17 @@ impl Default for ChunkAllocator {
             chain: UnsafeCell::new(chain),
             current_ptr,
             end_ptr,
+            long_lived: Cell::new(false), // BLAZE PATCH 0112
         }
     }
 }
 
 impl Drop for ChunkAllocator {
     fn drop(&mut self) {
-        self.chain.get_mut().clear_with(&mut thread_local_release);
+        let long_lived = self.long_lived.get(); // BLAZE PATCH 0112
+        self.chain
+            .get_mut()
+            .clear_with(&mut |chunk| thread_local_release(chunk, long_lived));
     }
 }
 
@@ -106,10 +112,14 @@ impl ChunkAllocator {
     fn alloc_slow(&self, len: AlignedSize) -> NonNull<u8> {
         let (chain, current_ptr) = self.take_chain();
         let (rem_chain, after) = unsafe { chain.split_at_ptr(current_ptr) };
-        thread_local_release(after);
+        thread_local_release(after, self.long_lived.get());
 
         let required_len = len + ChunkChain::HEADER_SIZE;
-        let next_chunk = thread_local_alloc_at_least(required_len, rem_chain.depth());
+        let next_chunk = thread_local_alloc_at_least(
+            required_len,
+            rem_chain.depth(),
+            self.long_lived.get(), // BLAZE PATCH 0112
+        );
 
         let next_chain = ChunkChain::new(next_chunk, rem_chain);
 
@@ -192,7 +202,7 @@ impl ArenaAllocator for ChunkAllocator {
     fn finish(&mut self) {
         let (chain, current_ptr) = self.take_chain();
         let (new_chain, rem) = unsafe { chain.split_at_ptr(current_ptr) };
-        thread_local_release(rem);
+        thread_local_release(rem, self.long_lived.get());
         let current_ptr = new_chain.end();
         self.replace_chain(new_chain);
         self.current_ptr.set(current_ptr);
@@ -212,11 +222,17 @@ unsafe impl Send for FinishedChunks {} // BLAZE PATCH 0110
 impl Drop for FinishedChunks {
     // BLAZE PATCH 0110
     fn drop(&mut self) {
-        self.chain.clear_with(&mut thread_local_release);
+        // A part between others is not worth keeping: the chunk goes with its last heap.
+        self.chain.clear_with(&mut drop);
     }
 }
 
 impl ChunkAllocator {
+    /// BLAZE PATCH 0112: takes chunks from the pool of the heaps that are kept from now on.
+    pub(crate) fn set_long_lived(&self) {
+        self.long_lived.set(true);
+    }
+
     // BLAZE PATCH 0110
     /// `finish()`, and only the chunks.
     pub(crate) fn into_finished(mut self) -> FinishedChunks {

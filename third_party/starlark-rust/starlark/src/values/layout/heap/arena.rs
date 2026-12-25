@@ -262,6 +262,15 @@ impl<'v, T: AValue<'v>> ArenaUninit<'v, T> {
 }
 
 impl Arena<ChunkAllocator> {
+    // BLAZE PATCH 0112
+    /// An arena whose memory comes from the chunks of the heaps that are kept.
+    pub(crate) fn long_lived() -> Arena<ChunkAllocator> {
+        let arena = Self::default();
+        arena.non_drop.set_long_lived();
+        arena.drop.set_long_lived();
+        arena
+    }
+
     // BLAZE PATCH 0110
     /// The arena, finished, in the form a frozen heap keeps (it cannot allocate).
     pub(crate) fn into_finished(mut self) -> Arena<FinishedChunks> {
@@ -280,6 +289,17 @@ enum ArenaVisitEvent<'a> {
 }
 
 impl<A: ArenaAllocator> Arena<A> {
+    /// BLAZE PATCH 0114: whether `address` is in memory this arena has allocated from.
+    pub(crate) fn holds(&self, address: usize) -> bool {
+        // SAFETY: nothing is allocated while the chunks are looked at.
+        [&self.drop, &self.non_drop].into_iter().any(|bump| unsafe {
+            bump.iter_allocated_chunks_rev().any(|chunk| {
+                let range = chunk.as_ptr_range();
+                (range.start as usize..range.end as usize).contains(&address)
+            })
+        })
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.allocated_bytes() == 0
     }

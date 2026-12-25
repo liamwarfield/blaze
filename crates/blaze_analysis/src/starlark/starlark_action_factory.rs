@@ -3004,7 +3004,7 @@ pub(crate) fn finish_pending_actions(
                 if let Some((index, mnemonic, semantics)) = resource_set_callback {
                     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkActionFactory.java:916 StarlarkActionFactory.StarlarkActionResourceSetBuilder.create
                     builder.set_resources_builder(Arc::new(StarlarkActionResourceSetBuilder {
-                        fn_: keep_alive.get(index),
+                        fn_: keep_alive.get(index).narrowed(),
                         mnemonic,
                         semantics,
                     }));
@@ -3127,7 +3127,7 @@ pub(crate) fn finish_pending_actions(
                     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkActionFactory.java:916 StarlarkActionFactory.StarlarkActionResourceSetBuilder.create
                     parts.spawn_action_builder.set_resources_builder(Arc::new(
                         StarlarkActionResourceSetBuilder {
-                            fn_: keep_alive.get(index),
+                            fn_: keep_alive.get(index).narrowed(),
                             mnemonic,
                             semantics,
                         },

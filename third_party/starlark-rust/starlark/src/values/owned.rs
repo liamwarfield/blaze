@@ -91,6 +91,17 @@ impl AllocFrozenValue for OwnedFrozenValue {
 }
 
 impl OwnedFrozenValue {
+    /// BLAZE PATCH 0114: the same value kept alive by the heap the owner has it from, if the
+    /// owner does not hold it itself and references that one only: whoever holds the result does
+    /// not keep the rest of the owner alive.
+    pub fn narrowed(self) -> OwnedFrozenValue {
+        // BLAZE PATCH 0114
+        OwnedFrozenValue {
+            owner: self.owner.narrowed(self.value),
+            value: self.value,
+        }
+    }
+
     /// Create an [`OwnedFrozenValue`] - generally [`OwnedFrozenValue`]s are obtained
     /// from [`FrozenModule::get`](crate::environment::FrozenModule::get).
     /// Safe provided the `value` (and any values it points at) are kept alive by the

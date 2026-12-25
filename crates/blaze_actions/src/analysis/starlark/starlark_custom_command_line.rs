@@ -292,7 +292,7 @@ impl ArgValue {
         let fv = v
             .unpack_frozen()
             .expect("command line values must be frozen before the command line is built");
-        ArgValue::Starlark(Box::new(StarlarkObject::new(owner.map(|_| fv))))
+        ArgValue::Starlark(Box::new(StarlarkObject::new(owner.map(|_| fv).narrowed())))
     }
 
     /// The value as a Starlark value on an evaluation's heap (for `map_each`).

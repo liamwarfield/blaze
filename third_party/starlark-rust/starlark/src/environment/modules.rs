@@ -653,15 +653,16 @@ impl<'v> Module<'v> {
             frozen_heap, heap, ..
         } = self;
         let heaps = heap.referenced_heaps();
+        for r in &heaps {
+            frozen_heap.add_reference(r);
+        }
+        if let Some(cover) = cover {
+            frozen_heap.cover_references(cover);
+        }
+        frozen_heap.drop_covered_references(); // BLAZE PATCH 0113
         let freeze = |to: FrozenHeap,
                       values: &[Value<'v>]|
          -> FreezeResult<(FrozenHeapRef, Vec<OwnedFrozenValue>)> {
-            for r in &heaps {
-                to.add_reference(r);
-            }
-            if let Some(cover) = cover {
-                to.cover_references(cover);
-            }
             let freezer = Freezer::new(&to);
             let frozen = values
                 .iter()
@@ -696,7 +697,8 @@ impl<'v> Module<'v> {
         if scratch.is_empty() {
             return Ok((kept, Vec::new()));
         }
-        let second = FrozenHeap::new();
+        // It references what the module references through the first.
+        let second = FrozenHeap::new_short_lived(); // BLAZE PATCH 0112
         second.add_reference(&first);
         let (_, scratch) = freeze(second, scratch)?;
         Ok((kept, scratch))
