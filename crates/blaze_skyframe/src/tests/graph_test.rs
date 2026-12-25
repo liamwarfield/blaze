@@ -47,7 +47,7 @@ fn key(name: &'static str) -> SkyKey {
 }
 
 fn string_value(v: &str) -> ValueWithMetadata {
-    ValueWithMetadata::Bare(Arc::new(v.to_string()))
+    ValueWithMetadata::bare(Arc::new(v.to_string()))
 }
 
 fn value_of(node: &Node) -> String {

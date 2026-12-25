@@ -26,7 +26,7 @@ use crate::progress::{
 use crate::reset::Reset;
 use crate::reverse_deps_utility::java_list;
 use crate::simple_cycle_detector::SimpleCycleDetector;
-use crate::value_with_metadata::{StoredReportable, ValueWithMetadata};
+use crate::value_with_metadata::{MetadataView, StoredReportable, ValueWithMetadata};
 use crate::version::{IntVersion, Version};
 use crate::{
     ComputeError, ComputeResult, ErrorInfo, GroupedDeps, Interrupted, Key, SkyFunction,
@@ -5908,8 +5908,9 @@ impl<'e> Run<'e> {
                         let state = node_entry_to_check.lock();
                         // Java: getValueMaybeWithMetadata() (null: not done), then
                         // ValueWithMetadata.getMaybeErrorInfo.
-                        match state.entry.get_value_maybe_with_metadata() {
-                            Some(ValueWithMetadata::ErrorInfoValue(d)) => d.error_info.clone(),
+                        let value = state.entry.get_value_maybe_with_metadata();
+                        match value.map(ValueWithMetadata::view) {
+                            Some(MetadataView::ErrorInfoValue(d)) => d.error_info.clone(),
                             _ => continue,
                         }
                     };

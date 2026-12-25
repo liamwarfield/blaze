@@ -1162,7 +1162,7 @@ fn get_compressed_direct_deps_for_done_entry_with(kind: &Kind) {
         }
     }
     entry.set_value(
-        ValueWithMetadata::Bare(integer_value(42)),
+        ValueWithMetadata::bare(integer_value(42)),
         Version::Int(IntVersion::of(42)),
         None,
     );
@@ -1190,7 +1190,7 @@ fn has_at_least_one_dep_true_with(kind: &Kind) {
     entry.add_singleton_temporary_direct_dep(dep.clone());
     entry.signal_dep(initial_version(), Some(&dep));
     entry.set_value(
-        ValueWithMetadata::Bare(integer_value(1)),
+        ValueWithMetadata::bare(integer_value(1)),
         initial_version(),
         None,
     );
@@ -1212,7 +1212,7 @@ fn has_at_least_one_dep_false_with(kind: &Kind) {
     entry.mark_rebuilding();
     entry.add_temporary_direct_dep_group(vec![]);
     entry.set_value(
-        ValueWithMetadata::Bare(integer_value(1)),
+        ValueWithMetadata::bare(integer_value(1)),
         initial_version(),
         None,
     );

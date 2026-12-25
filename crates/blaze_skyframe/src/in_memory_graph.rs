@@ -5,7 +5,7 @@
 use crate::error_info::ErrorInfo;
 use crate::in_memory_node_entry::InMemoryNodeEntry;
 use crate::node_entry::NodeEntry;
-use crate::value_with_metadata::{StoredReportable, ValueWithMetadata};
+use crate::value_with_metadata::{MetadataView, StoredReportable, ValueWithMetadata};
 use crate::version::Version;
 use crate::{SkyKey, SkyValue};
 use blaze_collect::NestedSet;
@@ -104,10 +104,10 @@ impl DoneEntry {
 
     /// The snapshot of a done node's value.
     pub(crate) fn from_value(value: &ValueWithMetadata, version: Version) -> DoneEntry {
-        let (error, events) = match value {
-            ValueWithMetadata::Bare(_) => (None, None),
-            ValueWithMetadata::ValueWithEvents(d) => (None, Some(d.transitive_events.clone())),
-            ValueWithMetadata::ErrorInfoValue(d) => (
+        let (error, events) = match value.view() {
+            MetadataView::Bare(_) => (None, None),
+            MetadataView::ValueWithEvents(d) => (None, Some(d.transitive_events.clone())),
+            MetadataView::ErrorInfoValue(d) => (
                 Some(d.error_info.clone()),
                 Some(d.transitive_events.clone()),
             ),
@@ -1171,7 +1171,7 @@ impl InMemoryGraphImpl {
     }
 }
 
-/// The allocation of a node (with the counts of its `Arc`) fits the allocator's 128-byte class: a
+/// The allocation of a node (with the counts of its `Arc`) fits the allocator's 112-byte class: a
 /// large graph has millions.
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(size_of::<Node>() <= 112);
+const _: () = assert!(size_of::<Node>() <= 96);

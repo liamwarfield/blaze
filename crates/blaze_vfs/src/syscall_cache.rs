@@ -8,11 +8,11 @@
 
 use blaze_util::FastHashMap as HashMap;
 use std::io;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use crate::dirent::{Dirent, DirentType};
 use crate::file_status::FileStatus;
-use crate::file_system::FileSystemRef;
+use crate::file_system::{FileSystemRef, fs_addr};
 use crate::path::Path;
 use crate::symlinks::Symlinks;
 
@@ -538,6 +538,55 @@ type StatResult = Result<Option<FileStatus>, Arc<io::Error>>;
 /// `Collection<Dirent>` or `IOException`.
 type ReaddirResult = Result<Arc<SortedDirents>, Arc<io::Error>>;
 
+/// The key of a cached stat: the first 16 bytes of the BLAKE3 of the path, its file system and the
+/// [`Symlinks`]. Most files are statted once and their paths kept by nobody else, and a path
+/// takes about 130 bytes.
+///
+/// PORT: no Java counterpart (memory): Java's key is the path. Two paths with one key would take
+/// a collision of BLAKE3 cut to 128 bits.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct StatKey([u64; 2]);
+
+impl StatKey {
+    fn new(path: &Path, symlinks: Symlinks) -> StatKey {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&[symlinks as u8]);
+        hasher.update(&fs_addr(path.get_file_system()).to_le_bytes());
+        hasher.update(path.get_path_string().as_bytes());
+        let hash = hasher.finalize();
+        let word = |i: usize| u64::from_le_bytes(hash.as_bytes()[i..i + 8].try_into().expect("8"));
+        StatKey([word(0), word(8)])
+    }
+}
+
+/// A [`StatResult`] in the cache: the status is on the heap, as many files looked for are absent.
+///
+/// PORT: no Java counterpart (memory).
+#[derive(Clone)]
+enum CachedStat {
+    Absent,
+    Present(Arc<FileStatus>),
+    Failed(Arc<io::Error>),
+}
+
+impl CachedStat {
+    fn new(result: StatResult) -> CachedStat {
+        match result {
+            Ok(None) => CachedStat::Absent,
+            Ok(Some(status)) => CachedStat::Present(Arc::new(status)),
+            Err(e) => CachedStat::Failed(e),
+        }
+    }
+
+    fn get(self) -> StatResult {
+        match self {
+            CachedStat::Absent => Ok(None),
+            CachedStat::Present(status) => Ok(Some(*status)),
+            CachedStat::Failed(e) => Err(e),
+        }
+    }
+}
+
 /// Java `DefaultSyscallCache`: caches `stat` and `readdir`, and answers `getType` from a cached
 /// stat or a cached listing of the parent when it can.
 ///
@@ -549,7 +598,10 @@ type ReaddirResult = Result<Arc<SortedDirents>, Arc<io::Error>>;
 // PORT: skipped (rust-idiom): a sizing hint nobody can observe (its value's source is skipped at blaze_runtime/src/workspace.rs:28): DefaultSyscallCache.Builder.setInitialCapacity
 // PORT: skipped (rust-idiom): the NO_STATUS sentinel is `Ok(None)` (`StatResult`), and the sentinel's methods are never called: DefaultSyscallCache.FakeFileStatus.getLastChangeTime, DefaultSyscallCache.FakeFileStatus.getNodeId, DefaultSyscallCache.FakeFileStatus.getLastModifiedTime, DefaultSyscallCache.FakeFileStatus.getSize, DefaultSyscallCache.FakeFileStatus.isDirectory, DefaultSyscallCache.FakeFileStatus.isFile, DefaultSyscallCache.FakeFileStatus.isSpecialFile, DefaultSyscallCache.FakeFileStatus.isSymbolicLink
 pub struct DefaultSyscallCache {
-    stat_cache: ShardedCache<(Path, Symlinks), StatResult>,
+    stat_cache: ShardedCache<StatKey, CachedStat>,
+    /// The file systems of the paths in `stat_cache`, whose keys have only their addresses: kept
+    /// so that no other file system gets such an address.
+    stat_file_systems: RwLock<Vec<FileSystemRef>>,
     /// Caches the result of `readdir(<path>, Symlinks.NOFOLLOW)` calls.
     readdir_cache: ShardedCache<Path, ReaddirResult>,
 }
@@ -559,6 +611,7 @@ impl Default for DefaultSyscallCache {
     fn default() -> Self {
         DefaultSyscallCache {
             stat_cache: ShardedCache::new(),
+            stat_file_systems: RwLock::default(),
             readdir_cache: ShardedCache::new(),
         }
     }
@@ -576,24 +629,40 @@ impl DefaultSyscallCache {
     /// `statCache.get(key)`.
     // Java: com/google/devtools/build/lib/skyframe/DefaultSyscallCache.java:319 DefaultSyscallCache.statImpl
     fn stat_get(&self, path: &Path, symlinks: Symlinks) -> StatResult {
-        let key = (path.clone(), symlinks);
+        let key = StatKey::new(path, symlinks);
         let (lock, owner) = match self.stat_cache.lock(&key).start_or_get(&key) {
-            Ok(v) => return v,
+            Ok(v) => return v.get(),
             Err(pair) => pair,
         };
         let res = lock
-            .get_or_init(|| path.stat_if_found(symlinks).map_err(Arc::new))
+            .get_or_init(|| {
+                self.keep_file_system(path.get_file_system());
+                CachedStat::new(path.stat_if_found(symlinks).map_err(Arc::new))
+            })
             .clone();
         if owner {
             self.stat_cache.lock(&key).finish(&key, &lock, res.clone());
         }
-        res
+        res.get()
+    }
+
+    fn keep_file_system(&self, file_system: &FileSystemRef) {
+        let addr = fs_addr(file_system);
+        let has = |kept: &[FileSystemRef]| kept.iter().any(|f| fs_addr(f) == addr);
+        if has(&self.stat_file_systems.read().unwrap()) {
+            return;
+        }
+        let mut kept = self.stat_file_systems.write().unwrap();
+        if !has(&kept) {
+            kept.push(file_system.clone());
+        }
     }
 
     /// `statCache.getIfPresent(key)`.
     fn stat_get_if_present(&self, path: &Path, symlinks: Symlinks) -> Option<StatResult> {
-        let key = (path.clone(), symlinks);
-        self.stat_cache.lock(&key).get_if_present(&key)
+        let key = StatKey::new(path, symlinks);
+        let cached = self.stat_cache.lock(&key).get_if_present(&key);
+        cached.map(CachedStat::get)
     }
 
     /// `readdirCache.get(path)`.

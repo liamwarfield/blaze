@@ -12,6 +12,7 @@ use crate::value_with_metadata::ValueWithMetadata;
 use crate::version::{NodeVersion, Version};
 use blaze_util::check_state;
 use indexmap::IndexSet;
+use std::alloc::{Layout, alloc, dealloc, handle_alloc_error, realloc};
 use std::collections::HashSet;
 use std::fmt;
 
@@ -19,20 +20,44 @@ use std::fmt;
 ///
 /// PORT: no Java counterpart as a type (performance, 43a077f9). Java's `reverseDeps` field is an
 /// `Object` that `ReverseDepsUtility` reads as nothing, a bare `SkyKey` or a list; this word is
-/// that encoding: null, a [`SkyKey`] as it is, or a `Box<Vec<SkyKey>>` with its lowest bit set.
+/// that encoding: null, a [`SkyKey`] as it is, or a [`ReverseDepList`] with its lowest bit set.
 /// The keys and their order are Java's.
 pub(crate) struct ReverseDeps(*mut ());
+
+/// The head of a list of reverse deps, in one allocation with room for `capacity` keys after it,
+/// the first `len` of them written.
+#[repr(C)]
+struct ReverseDepList {
+    len: u32,
+    capacity: u32,
+}
 
 const _: () = assert!(
     size_of::<ReverseDeps>() == size_of::<SkyKey>()
         && align_of::<ReverseDeps>() == align_of::<SkyKey>()
-        && align_of::<Vec<SkyKey>>() > ReverseDeps::MANY
+        && size_of::<ReverseDepList>() == size_of::<SkyKey>()
+        && align_of::<SkyKey>() > ReverseDeps::MANY
         && SkyKey::ALLOCATION_ALIGN > ReverseDeps::MANY
 );
 
-// SAFETY: it owns a `SkyKey` or a boxed list of them, and both are `Send` and `Sync`.
+// SAFETY: it owns a `SkyKey` or a list of them, which are `Send` and `Sync`.
 unsafe impl Send for ReverseDeps {}
 unsafe impl Sync for ReverseDeps {}
+
+impl ReverseDepList {
+    fn layout(capacity: usize) -> Layout {
+        Layout::array::<SkyKey>(capacity + 1).expect("reverse deps layout overflow")
+    }
+
+    /// The first key.
+    ///
+    /// # Safety
+    /// `list` is an allocation of `layout`.
+    unsafe fn keys(list: *mut ReverseDepList) -> *mut SkyKey {
+        // SAFETY: the head has the size of a key (asserted above).
+        unsafe { list.add(1).cast() }
+    }
+}
 
 impl ReverseDeps {
     const MANY: usize = 1;
@@ -44,23 +69,42 @@ impl ReverseDeps {
         ReverseDeps(unsafe { std::mem::transmute::<SkyKey, *mut ()>(key) })
     }
 
-    fn many(v: Vec<SkyKey>) -> ReverseDeps {
-        ReverseDeps(
-            Box::into_raw(Box::new(v))
-                .cast::<()>()
-                .map_addr(|a| a | Self::MANY),
-        )
+    /// A list of `keys` with room for `capacity` of them (`keys.len()` at least).
+    fn many(keys: Vec<SkyKey>, capacity: usize) -> ReverseDeps {
+        assert!(keys.len() <= capacity && u32::try_from(capacity).is_ok());
+        let layout = ReverseDepList::layout(capacity);
+        // SAFETY: the layout holds the head and the keys.
+        unsafe {
+            let list = alloc(layout).cast::<ReverseDepList>();
+            if list.is_null() {
+                handle_alloc_error(layout);
+            }
+            list.write(ReverseDepList {
+                len: keys.len() as u32,
+                capacity: capacity as u32,
+            });
+            for (i, key) in keys.into_iter().enumerate() {
+                ReverseDepList::keys(list).add(i).write(key);
+            }
+            ReverseDeps(ReverseDeps::tagged(list))
+        }
     }
 
-    /// The boxed list, if that is the form.
-    fn list(&self) -> Option<*mut Vec<SkyKey>> {
+    fn tagged(list: *mut ReverseDepList) -> *mut () {
+        list.cast::<()>().map_addr(|a| a | Self::MANY)
+    }
+
+    /// The list, if that is the form.
+    fn list(&self) -> Option<*mut ReverseDepList> {
         (self.0.addr() & Self::MANY != 0).then(|| self.0.map_addr(|a| a & !Self::MANY).cast())
     }
 
     pub(crate) fn as_slice(&self) -> &[SkyKey] {
         if let Some(list) = self.list() {
-            // SAFETY: `many` made the pointer, and this value owns the box.
-            return unsafe { (*list).as_slice() };
+            // SAFETY: this value owns the list, whose first `len` keys are written.
+            return unsafe {
+                std::slice::from_raw_parts(ReverseDepList::keys(list), (*list).len as usize)
+            };
         }
         if self.0.is_null() {
             return &[];
@@ -69,30 +113,42 @@ impl ReverseDeps {
         std::slice::from_ref(unsafe { &*std::ptr::from_ref(&self.0).cast::<SkyKey>() })
     }
 
-    /// The keys, out of the storage.
-    fn take(&mut self) -> Vec<SkyKey> {
-        let this = std::mem::ManuallyDrop::new(std::mem::replace(self, ReverseDeps::EMPTY));
-        if let Some(list) = this.list() {
-            // SAFETY: `many` made the pointer with `Box::into_raw`; `this` does not drop it.
-            return *unsafe { Box::from_raw(list) };
-        }
-        if this.0.is_null() {
-            return Vec::new();
-        }
-        // SAFETY: the inverse of `single`; `this` does not drop it.
-        vec![unsafe { std::mem::transmute::<*mut (), SkyKey>(this.0) }]
-    }
-
     pub(crate) fn push(&mut self, key: SkyKey) {
-        if let Some(list) = self.list() {
-            // SAFETY: as in `as_slice`, and `self` is borrowed mutably.
-            unsafe { (*list).push(key) };
-        } else if self.0.is_null() {
-            *self = ReverseDeps::single(key);
-        } else {
-            let mut keys = self.take();
-            keys.push(key);
-            *self = ReverseDeps::many(keys);
+        let Some(mut list) = self.list() else {
+            if self.0.is_null() {
+                *self = ReverseDeps::single(key);
+            } else {
+                let this = std::mem::ManuallyDrop::new(std::mem::replace(self, Self::EMPTY));
+                // SAFETY: the inverse of `single`; `this` does not drop it.
+                let first = unsafe { std::mem::transmute::<*mut (), SkyKey>(this.0) };
+                *self = ReverseDeps::many(vec![first, key], 3);
+            }
+            return;
+        };
+        // SAFETY: this value owns the list and is borrowed mutably; `len < capacity` after the
+        // reallocation, so the key is written inside the allocation.
+        unsafe {
+            let (len, capacity) = ((*list).len, (*list).capacity);
+            if len == capacity {
+                // By a half: most lists stay short, and a graph has a million of them. An odd
+                // capacity fills the 16-byte steps of the small size classes with the head.
+                let grown = capacity.checked_add(capacity / 2 + 1);
+                let grown = grown.expect("fewer than 2^32 reverse deps") | 1;
+                let layout = ReverseDepList::layout(grown as usize);
+                list = realloc(
+                    list.cast(),
+                    ReverseDepList::layout(capacity as usize),
+                    layout.size(),
+                )
+                .cast();
+                if list.is_null() {
+                    handle_alloc_error(layout);
+                }
+                (*list).capacity = grown;
+                self.0 = ReverseDeps::tagged(list);
+            }
+            ReverseDepList::keys(list).add(len as usize).write(key);
+            (*list).len = len + 1;
         }
     }
 
@@ -100,18 +156,23 @@ impl ReverseDeps {
         match v.len() {
             0 => ReverseDeps::EMPTY,
             1 => ReverseDeps::single(v.pop().expect("len == 1")),
-            _ => {
-                v.shrink_to_fit();
-                ReverseDeps::many(v)
-            }
+            n => ReverseDeps::many(v, n),
         }
     }
 }
 
 impl Drop for ReverseDeps {
     fn drop(&mut self) {
-        if !self.0.is_null() {
-            drop(self.take());
+        if let Some(list) = self.list() {
+            // SAFETY: this value owns the list and its first `len` keys.
+            unsafe {
+                let (len, capacity) = ((*list).len as usize, (*list).capacity as usize);
+                std::ptr::slice_from_raw_parts_mut(ReverseDepList::keys(list), len).drop_in_place();
+                dealloc(list.cast(), ReverseDepList::layout(capacity));
+            }
+        } else if !self.0.is_null() {
+            // SAFETY: the inverse of `single`; dropped once.
+            drop(unsafe { std::mem::transmute::<*mut (), SkyKey>(self.0) });
         }
     }
 }

@@ -113,23 +113,41 @@ pub(crate) struct ErrorInfoValueData {
     pub(crate) transitive_events: NestedSet<StoredReportable>,
 }
 
+/// PORT: one `SkyValue`, as in Java: the value itself, or the data of one of the two classes
+/// below, told apart by their type (Java's `instanceof`; [`ValueWithMetadata::view`]).
 #[derive(Clone)]
-pub(crate) enum ValueWithMetadata {
+pub(crate) struct ValueWithMetadata(SkyValue);
+
+/// What a [`ValueWithMetadata`] holds.
+pub(crate) enum MetadataView<'a> {
     /// A value with no error and no events, stored bare.
-    Bare(SkyValue),
-    /// Implementation of `ValueWithMetadata` for the value case. Boxed so bare nodes pay 24B
-    /// instead of 40B.
+    Bare(&'a SkyValue),
+    /// Implementation of `ValueWithMetadata` for the value case.
     // Java: com/google/devtools/build/skyframe/ValueWithMetadata.java:76 ValueWithMetadata.ValueWithEvents
-    ValueWithEvents(Box<ValueWithEventsData>),
-    /// Implementation of `ValueWithMetadata` for the error case. Boxed so bare nodes pay 24B
-    /// instead of 40B.
+    ValueWithEvents(&'a ValueWithEventsData),
+    /// Implementation of `ValueWithMetadata` for the error case.
     ///
     /// Mark NotComparableSkyValue because it's unlikely that re-evaluation gives the same error.
     // Java: com/google/devtools/build/skyframe/ValueWithMetadata.java:152 ValueWithMetadata.ErrorInfoValue
-    ErrorInfoValue(Box<ErrorInfoValueData>),
+    ErrorInfoValue(&'a ErrorInfoValueData),
 }
 
 impl ValueWithMetadata {
+    /// The value itself, with no error and no events.
+    pub(crate) fn bare(value: SkyValue) -> ValueWithMetadata {
+        ValueWithMetadata(value)
+    }
+
+    pub(crate) fn view(&self) -> MetadataView<'_> {
+        if let Some(d) = self.0.downcast_ref::<ValueWithEventsData>() {
+            MetadataView::ValueWithEvents(d)
+        } else if let Some(d) = self.0.downcast_ref::<ErrorInfoValueData>() {
+            MetadataView::ErrorInfoValue(d)
+        } else {
+            MetadataView::Bare(&self.0)
+        }
+    }
+
     /// Builds a value entry that has an error (and no value).
     // Java: com/google/devtools/build/skyframe/ValueWithMetadata.java:37 ValueWithMetadata.error
     pub(crate) fn error(
@@ -154,12 +172,12 @@ impl ValueWithMetadata {
         let Some(error_info) = error_info else {
             let value = value.expect("checked above");
             return if transitive_events.is_empty() {
-                ValueWithMetadata::Bare(value)
+                ValueWithMetadata::bare(value)
             } else {
                 ValueWithMetadata::create_value_with_events(value, transitive_events)
             };
         };
-        ValueWithMetadata::ErrorInfoValue(Box::new(ErrorInfoValueData {
+        ValueWithMetadata(Arc::new(ErrorInfoValueData {
             error_info: Arc::new(error_info),
             value,
             transitive_events,
@@ -173,7 +191,7 @@ impl ValueWithMetadata {
         value: SkyValue,
         transitive_events: NestedSet<StoredReportable>,
     ) -> ValueWithMetadata {
-        ValueWithMetadata::ValueWithEvents(Box::new(ValueWithEventsData {
+        ValueWithMetadata(Arc::new(ValueWithEventsData {
             value,
             transitive_events,
         }))
@@ -182,33 +200,33 @@ impl ValueWithMetadata {
     // Java: com/google/devtools/build/skyframe/ValueWithMetadata.java:60 ValueWithMetadata.hasError
     #[allow(dead_code)] // ported API, used by tests
     pub(crate) fn has_error(&self) -> bool {
-        matches!(self, ValueWithMetadata::ErrorInfoValue(_))
+        matches!(self.view(), MetadataView::ErrorInfoValue(_))
     }
 
     // Java: com/google/devtools/build/skyframe/ValueWithMetadata.java:65 ValueWithMetadata.getValue
     pub(crate) fn get_value(&self) -> Option<&SkyValue> {
-        match self {
-            ValueWithMetadata::Bare(value) => Some(value),
-            ValueWithMetadata::ValueWithEvents(d) => Some(&d.value),
-            ValueWithMetadata::ErrorInfoValue(d) => d.value.as_ref(),
+        match self.view() {
+            MetadataView::Bare(value) => Some(value),
+            MetadataView::ValueWithEvents(d) => Some(&d.value),
+            MetadataView::ErrorInfoValue(d) => d.value.as_ref(),
         }
     }
 
     // Java: com/google/devtools/build/skyframe/ValueWithMetadata.java:70 ValueWithMetadata.getErrorInfo
     pub(crate) fn get_error_info(&self) -> Option<&ErrorInfo> {
-        match self {
-            ValueWithMetadata::ErrorInfoValue(d) => Some(&d.error_info),
+        match self.view() {
+            MetadataView::ErrorInfoValue(d) => Some(&d.error_info),
             _ => None,
         }
     }
 
     // Java: com/google/devtools/build/skyframe/ValueWithMetadata.java:72 ValueWithMetadata.getTransitiveEvents
     pub(crate) fn get_transitive_events(&self) -> NestedSet<StoredReportable> {
-        match self {
+        match self.view() {
             // Java: wrapWithMetadata(bare) has NO_EVENTS.
-            ValueWithMetadata::Bare(_) => no_events(),
-            ValueWithMetadata::ValueWithEvents(d) => d.transitive_events.clone(),
-            ValueWithMetadata::ErrorInfoValue(d) => d.transitive_events.clone(),
+            MetadataView::Bare(_) => no_events(),
+            MetadataView::ValueWithEvents(d) => d.transitive_events.clone(),
+            MetadataView::ErrorInfoValue(d) => d.transitive_events.clone(),
         }
     }
 
@@ -225,11 +243,9 @@ impl ValueWithMetadata {
     // Java: com/google/devtools/build/skyframe/ValueWithMetadata.java:109 ValueWithEvents.equals
     // Java: com/google/devtools/build/skyframe/ValueWithMetadata.java:182 ErrorInfoValue.equals
     pub(crate) fn equals(&self, key: &SkyKey, o: &ValueWithMetadata) -> bool {
-        match (self, o) {
-            (ValueWithMetadata::Bare(a), ValueWithMetadata::Bare(b)) => {
-                key.argument().dyn_values_equal(a, b)
-            }
-            (ValueWithMetadata::ValueWithEvents(a), ValueWithMetadata::ValueWithEvents(b)) => {
+        match (self.view(), o.view()) {
+            (MetadataView::Bare(a), MetadataView::Bare(b)) => key.argument().dyn_values_equal(a, b),
+            (MetadataView::ValueWithEvents(a), MetadataView::ValueWithEvents(b)) => {
                 // Shallow equals is a middle ground between using default equals, which might
                 // miss nested sets with the same elements, and deep equality checking, which
                 // would be expensive. All three choices are sound, since shallow equals and
@@ -240,7 +256,7 @@ impl ValueWithMetadata {
                     && a.transitive_events
                         .shallow_equals(Some(&b.transitive_events))
             }
-            (ValueWithMetadata::ErrorInfoValue(a), ValueWithMetadata::ErrorInfoValue(b)) => {
+            (MetadataView::ErrorInfoValue(a), MetadataView::ErrorInfoValue(b)) => {
                 // Shallow equals is a middle ground between using default equals, which might
                 // miss nested sets with the same elements, and deep equality checking, which
                 // would be expensive. All three choices are sound, since shallow equals and
@@ -266,7 +282,7 @@ impl ValueWithMetadata {
     /// tells: `ErrorInfoValue` does. A bare or `ValueWithEvents` value's comparability is its
     /// key's (see the type's doc).
     pub(crate) fn is_error_info_value(&self) -> bool {
-        matches!(self, ValueWithMetadata::ErrorInfoValue(_))
+        matches!(self.view(), MetadataView::ErrorInfoValue(_))
     }
 
     // Java: com/google/devtools/build/skyframe/ValueWithMetadata.java:225 ValueWithMetadata.justValue
@@ -277,11 +293,11 @@ impl ValueWithMetadata {
     // Java: com/google/devtools/build/skyframe/ValueWithMetadata.java:232 ValueWithMetadata.wrapWithMetadata
     #[allow(dead_code)] // ported API, used by tests
     pub(crate) fn wrap_with_metadata(value: &ValueWithMetadata) -> ValueWithMetadata {
-        match value {
-            ValueWithMetadata::Bare(v) => {
+        match value.view() {
+            MetadataView::Bare(v) => {
                 ValueWithMetadata::create_value_with_events(v.clone(), no_events())
             }
-            other => other.clone(),
+            _ => value.clone(),
         }
     }
 
@@ -300,16 +316,16 @@ impl fmt::Debug for ValueWithMetadata {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // PORT: a Rust SkyValue (`dyn Any`) cannot be printed; `<SkyValue>` stands for Java's
         // `value.toString()`.
-        match self {
-            ValueWithMetadata::Bare(_) => f.write_str("<SkyValue>"),
+        match self.view() {
+            MetadataView::Bare(_) => f.write_str("<SkyValue>"),
             // Java: com/google/devtools/build/skyframe/ValueWithMetadata.java:132 ValueWithEvents.toString
-            ValueWithMetadata::ValueWithEvents(d) => write!(
+            MetadataView::ValueWithEvents(d) => write!(
                 f,
                 "ValueWithEvents{{value=<SkyValue>, transitiveEvents size={}}}",
                 d.transitive_events.memoized_flatten_and_get_size()
             ),
             // Java: com/google/devtools/build/skyframe/ValueWithMetadata.java:209 ErrorInfoValue.toString
-            ValueWithMetadata::ErrorInfoValue(d) => {
+            MetadataView::ErrorInfoValue(d) => {
                 let mut result = String::new();
                 if d.value.is_some() {
                     result.push_str("Value: <SkyValue>");
