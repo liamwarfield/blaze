@@ -5,9 +5,10 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, LazyLock};
 
+use blaze_util::compact::CompactArc;
 use blaze_vfs::PathFragment;
 
-use crate::interner::{WeakInterner, stable_hash};
+use crate::interner::{Interned, WeakInterner, stable_hash};
 use crate::label_constants::{EXPERIMENTAL_EXTERNAL_PATH_PREFIX, EXTERNAL_PATH_PREFIX};
 use crate::label_parser::syntax_error;
 use crate::label_syntax_exception::{EvalException, LabelSyntaxException};
@@ -23,7 +24,7 @@ use crate::string_utilities::sanitize_control_chars;
 // PORT: skipped (serialization): serialization for remote analysis caching (not ported, ruling 2026-11-19 (1)): RepositoryName.repositoryNameCodec, RepositoryName.Codec.getEncodedClass, RepositoryName.Codec.serialize, RepositoryName.Codec.deserialize
 // Java: com/google/devtools/build/lib/cmdline/RepositoryName.java:45 RepositoryName
 #[derive(Clone)]
-pub struct RepositoryName(Arc<RepositoryNameInner>);
+pub struct RepositoryName(CompactArc<RepositoryNameInner>);
 
 struct RepositoryNameInner {
     name: Arc<str>,
@@ -31,7 +32,7 @@ struct RepositoryNameInner {
     context_repo_if_not_visible: Option<RepositoryName>,
     /// If `context_repo_if_not_visible` is set, the suffix appended to the error.
     did_you_mean_suffix: Option<String>,
-    hash: u64,
+    hash: u32,
 }
 
 impl PartialEq for RepositoryNameInner {
@@ -44,6 +45,12 @@ impl PartialEq for RepositoryNameInner {
 }
 
 impl Eq for RepositoryNameInner {}
+
+impl Interned for RepositoryNameInner {
+    fn interned_hash(&self) -> u32 {
+        self.hash
+    }
+}
 
 // PORT: Java uses a Caffeine cache with weak values; this is a weak-value interner.
 // Java: com/google/devtools/build/lib/cmdline/RepositoryName.java:66 RepositoryName.repositoryNameCache
@@ -122,7 +129,7 @@ impl RepositoryName {
 
     fn new_interned(name: &str) -> RepositoryName {
         let inner = Self::new_inner(Arc::from(name), None, None);
-        RepositoryName(INTERNER.intern(inner.hash, inner))
+        RepositoryName(INTERNER.intern(inner))
     }
 
     /// Makes sure that name is a valid repository name and creates a new `RepositoryName`.
@@ -260,7 +267,7 @@ impl RepositoryName {
         did_you_mean_suffix: &str,
     ) -> RepositoryName {
         assert!(context_repo.is_visible(), "IllegalArgumentException");
-        RepositoryName(Arc::new(Self::new_inner(
+        RepositoryName(CompactArc::new(Self::new_inner(
             self.0.name.clone(),
             Some(context_repo.clone()),
             Some(did_you_mean_suffix.to_owned()),
@@ -400,10 +407,10 @@ impl RepositoryName {
 
     /// Java reference equality.
     pub fn ptr_eq(a: &RepositoryName, b: &RepositoryName) -> bool {
-        Arc::ptr_eq(&a.0, &b.0)
+        CompactArc::ptr_eq(&a.0, &b.0)
     }
 
-    pub(crate) fn cached_hash(&self) -> u64 {
+    pub(crate) fn cached_hash(&self) -> u32 {
         self.0.hash
     }
 }
@@ -425,7 +432,7 @@ impl fmt::Debug for RepositoryName {
 // Java: com/google/devtools/build/lib/cmdline/RepositoryName.java:359 RepositoryName.equals
 impl PartialEq for RepositoryName {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
+        CompactArc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
     }
 }
 
@@ -434,7 +441,7 @@ impl Eq for RepositoryName {}
 // Java: com/google/devtools/build/lib/cmdline/RepositoryName.java:372 RepositoryName.hashCode
 impl Hash for RepositoryName {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        state.write_u64(self.0.hash);
+        state.write_u32(self.0.hash);
     }
 }
 
@@ -443,7 +450,7 @@ impl Hash for RepositoryName {
 // the same and then breaks ties on the not-visible fields so that it stays consistent with Eq.
 impl Ord for RepositoryName {
     fn cmp(&self, other: &Self) -> Ordering {
-        if Arc::ptr_eq(&self.0, &other.0) {
+        if CompactArc::ptr_eq(&self.0, &other.0) {
             return Ordering::Equal;
         }
         self.0

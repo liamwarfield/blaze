@@ -3,6 +3,7 @@
 pub mod bounded_cache;
 pub mod bug_report;
 pub mod build_arena;
+pub mod compact;
 pub mod concurrent;
 pub mod exit_code;
 pub mod fingerprint;

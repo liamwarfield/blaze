@@ -5,6 +5,7 @@ use crate::evaluator::{
     Node, Requester, Run,
 };
 use crate::graph_inconsistency_receiver::Inconsistency;
+use crate::in_memory_graph::NodeRef;
 use crate::node_entry::NodeEntry;
 use crate::value_with_metadata::{StoredReportable, no_events};
 use crate::{ErrorInfo, GroupedDeps, Interrupted, Key, SkyError, SkyFunction, SkyKey, SkyValue};
@@ -43,7 +44,7 @@ pub(crate) type RequestedDeps = Arc<Mutex<HashMap<SkyKey, Arc<DoneEntry>>>>;
 /// yet (Java: an entry of `newlyRequestedDepsValues` with a value).
 pub(crate) struct PendingDep {
     pub(crate) key: SkyKey,
-    pub(crate) node: Arc<Node>,
+    pub(crate) node: NodeRef,
 }
 
 /// What the environment learned about the node's dependencies.
@@ -90,7 +91,7 @@ pub(crate) struct NewlyRequestedDep {
     pub(crate) key: SkyKey,
     /// The dep's node when the request read it; `None` if the graph had none (Java's
     /// `graph.get` returned null). The registration creates it.
-    pub(crate) node: Option<Arc<Node>>,
+    pub(crate) node: Option<NodeRef>,
     /// The request read it as not done (Java's `NULL_MARKER`).
     pub(crate) null_marker: bool,
 }
@@ -136,7 +137,7 @@ impl EnvState {
 /// ends when it returns.
 pub(crate) struct DeferredDep {
     pub(crate) key: SkyKey,
-    pub(crate) node: Arc<Node>,
+    pub(crate) node: NodeRef,
     /// The dep was done when the node registered with it, and signalled the node then. Any
     /// other deferred dep signals the node when it is done, after its outcome is visible.
     pub(crate) registered_done: bool,
@@ -171,7 +172,7 @@ pub type Informee<'a> = Box<dyn FnMut() -> Result<(), Interrupted> + Send + 'a>;
 pub struct Environment<'a> {
     run: &'a Run<'a>,
     key: &'a SkyKey,
-    node: &'a Arc<Node>,
+    node: &'a NodeRef,
     st: EnvState,
     values_missing: Arc<AtomicBool>,
     listener: EnvListener<'a>,
@@ -203,7 +204,7 @@ impl<'a> Environment<'a> {
     fn new(
         run: &'a Run<'a>,
         key: &'a SkyKey,
-        node: &'a Arc<Node>,
+        node: &'a NodeRef,
         function: &'a dyn SkyFunction,
         previously_requested_deps: GroupedDeps,
         old_deps: IndexSet<SkyKey>,
@@ -253,7 +254,7 @@ impl<'a> Environment<'a> {
     pub(crate) fn create(
         run: &'a Run<'a>,
         key: &'a SkyKey,
-        node: &'a Arc<Node>,
+        node: &'a NodeRef,
         function: &'a dyn SkyFunction,
         previously_requested_deps: GroupedDeps,
         old_deps: IndexSet<SkyKey>,
@@ -281,7 +282,7 @@ impl<'a> Environment<'a> {
     pub(crate) fn create_for_error(
         run: &'a Run<'a>,
         key: &'a SkyKey,
-        node: &'a Arc<Node>,
+        node: &'a NodeRef,
         function: &'a dyn SkyFunction,
         previously_requested_deps: GroupedDeps,
         bubble_error_info: &'a BubbleErrorInfo,
@@ -460,7 +461,7 @@ impl<'a> Environment<'a> {
     }
 
     /// The deps deferred and not completed (for the evaluator's end-of-function rules).
-    pub(crate) fn deferred_deps(&self) -> Vec<(SkyKey, Arc<Node>)> {
+    pub(crate) fn deferred_deps(&self) -> Vec<(SkyKey, NodeRef)> {
         self.st
             .deferred
             .iter()
@@ -1085,7 +1086,7 @@ impl<'a> Environment<'a> {
             return Ok(self.lookup_restartable(keys));
         }
         let mut entries: Vec<Option<Arc<DoneEntry>>> = Vec::with_capacity(keys.len());
-        let mut nodes: Vec<Arc<Node>> = Vec::with_capacity(keys.len());
+        let mut nodes: Vec<NodeRef> = Vec::with_capacity(keys.len());
         let mut canonical_keys: Vec<SkyKey> = Vec::with_capacity(keys.len());
         let mut undone: Vec<usize> = vec![];
         for (i, k) in keys.iter().enumerate() {

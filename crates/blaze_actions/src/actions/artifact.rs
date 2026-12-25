@@ -7,11 +7,11 @@
 use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
 
 use blaze_cmdline::Label;
 use blaze_cmdline::label_constants::{EXTERNAL_PATH_PREFIX, EXTERNAL_RUNFILES_PATH_PREFIX};
+use blaze_util::compact::{CompactArc, CompactBox};
 use blaze_util::{check_argument, check_state};
 use blaze_vfs::{Path, PathFragment};
 
@@ -45,7 +45,7 @@ pub enum SpecialArtifactType {
 /// have a generating action. Artifacts whose root is a source root are source artifacts.
 // Java: com/google/devtools/build/lib/actions/Artifact.java:119 Artifact
 #[derive(Clone)]
-pub struct Artifact(Arc<ArtifactInner>);
+pub struct Artifact(CompactArc<ArtifactInner>);
 
 struct ArtifactInner {
     root: ArtifactRoot,
@@ -54,7 +54,7 @@ struct ArtifactInner {
 }
 
 // Kept by the million.
-const _: () = assert!(std::mem::size_of::<ArtifactInner>() <= 48);
+const _: () = assert!(std::mem::size_of::<ArtifactInner>() <= 28);
 
 enum ArtifactKind {
     // Java: com/google/devtools/build/lib/actions/Artifact.java:754 Artifact.SourceArtifact
@@ -64,27 +64,29 @@ enum ArtifactKind {
 }
 
 // PORT: no Java counterpart (performance, baab60e9). Bits of `DerivedData.generating_action`.
-const GEN_ACTION_SET_BIT: u64 = 1u64 << 33;
-const GEN_ACTION_SHAREABLE_BIT: u64 = 1u64 << 32;
+const GEN_ACTION_SET_BIT: u32 = 1 << 31;
+const GEN_ACTION_SHAREABLE_BIT: u32 = 1 << 30;
 
 // PORT: no Java counterpart (performance, baab60e9). Packs the `ActionLookupData` that Java
 // stores in `DerivedArtifact.owner` (its key is always `owner_key`).
-fn encode_generating_action(key: &ActionLookupData) -> u64 {
+fn encode_generating_action(key: &ActionLookupData) -> u32 {
+    let index = key.get_action_index() as u32;
+    assert!(index < GEN_ACTION_SHAREABLE_BIT, "action index {index}");
     GEN_ACTION_SET_BIT
         | if key.value_is_shareable() {
             GEN_ACTION_SHAREABLE_BIT
         } else {
             0
         }
-        | (key.get_action_index() as u32 as u64)
+        | index
 }
 
 // PORT: no Java counterpart (performance, baab60e9). Inverse of `encode_generating_action`.
-fn decode_generating_action(owner_key: &ActionLookupKeyRef, raw: u64) -> Option<ActionLookupData> {
+fn decode_generating_action(owner_key: &ActionLookupKeyRef, raw: u32) -> Option<ActionLookupData> {
     if (raw & GEN_ACTION_SET_BIT) == 0 {
         return None;
     }
-    let action_index = (raw as u32) as i32;
+    let action_index = (raw & (GEN_ACTION_SHAREABLE_BIT - 1)) as i32;
     let shareable = (raw & GEN_ACTION_SHAREABLE_BIT) != 0;
     Some(ActionLookupData::from_parts(
         owner_key.clone(),
@@ -97,12 +99,12 @@ fn decode_generating_action(owner_key: &ActionLookupKeyRef, raw: u64) -> Option<
 /// then (after `setGeneratingActionKey`) an `ActionLookupData`.
 ///
 /// The `ActionLookupKey` is always `owner_key`; storing only the `(is_set, shareable, action_index)`
-/// bits in an `AtomicU64` avoids duplicating `owner_key` and saves 24 bytes per derived artifact.
+/// bits avoids duplicating `owner_key` and saves 24 bytes per derived artifact.
 struct DerivedData {
     owner_key: ActionLookupKeyRef,
-    generating_action: AtomicU64,
+    generating_action: AtomicU32,
     /// `None` for [`DerivedClass::Derived`], which nearly all derived artifacts are.
-    class: Option<Box<DerivedClass>>,
+    class: Option<CompactBox<DerivedClass>>,
 }
 
 impl DerivedData {
@@ -154,7 +156,7 @@ impl Artifact {
         exec_path: PathFragment,
         owner: ArtifactOwner,
     ) -> Artifact {
-        Artifact(Arc::new(ArtifactInner {
+        Artifact(CompactArc::new(ArtifactInner {
             root,
             exec_path,
             kind: ArtifactKind::Source { owner },
@@ -199,15 +201,15 @@ impl Artifact {
         let raw = generating_action_key
             .as_ref()
             .map_or(0, encode_generating_action);
-        Artifact(Arc::new(ArtifactInner {
+        Artifact(CompactArc::new(ArtifactInner {
             root,
             exec_path,
             kind: ArtifactKind::Derived(DerivedData {
                 owner_key,
-                generating_action: AtomicU64::new(raw),
+                generating_action: AtomicU32::new(raw),
                 class: match class {
                     DerivedClass::Derived => None,
-                    other => Some(Box::new(other)),
+                    other => Some(CompactBox::new(other)),
                 },
             }),
         }))
@@ -409,7 +411,7 @@ impl Artifact {
 
     /// Reference identity (Java `==`).
     pub fn ptr_eq(a: &Artifact, b: &Artifact) -> bool {
-        Arc::ptr_eq(&a.0, &b.0)
+        CompactArc::ptr_eq(&a.0, &b.0)
     }
 
     /// `System.identityHashCode(artifact)`: the identity hash of this artifact's shared
@@ -421,7 +423,7 @@ impl Artifact {
     // Java: com/google/devtools/build/lib/actions/ActionConflictException.java:303 ActionConflictException.debugSuffix (System.identityHashCode, java/lang/System.java)
     pub fn identity_hash_code(&self) -> i32 {
         blaze_util::java_class::identity_hash_code_of_address(
-            Arc::as_ptr(&self.0) as *const () as usize
+            CompactArc::as_ptr(&self.0) as *const () as usize
         )
     }
 
@@ -836,7 +838,7 @@ impl Artifact {
     /// `Artifact.EXEC_PATH_COMPARATOR` / `compareTo`: by exec path only.
     // Java: com/google/devtools/build/lib/actions/Artifact.java:134 Artifact.EXEC_PATH_COMPARATOR
     pub fn exec_path_comparator(a: &Artifact, b: &Artifact) -> Ordering {
-        if Arc::ptr_eq(&a.0, &b.0) {
+        if CompactArc::ptr_eq(&a.0, &b.0) {
             Ordering::Equal
         } else {
             a.0.exec_path.cmp(&b.0.exec_path)
@@ -1000,7 +1002,7 @@ fn get_exec_root(artifact_root: &ArtifactRoot) -> Path {
 // Java: com/google/devtools/build/lib/actions/Artifact.java:677 Artifact.equals
 impl PartialEq for Artifact {
     fn eq(&self, other: &Self) -> bool {
-        if Arc::ptr_eq(&self.0, &other.0) {
+        if CompactArc::ptr_eq(&self.0, &other.0) {
             return true;
         }
         if self.artifact_class() != other.artifact_class() {

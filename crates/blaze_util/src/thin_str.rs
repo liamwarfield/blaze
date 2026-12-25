@@ -1,4 +1,4 @@
-//! An immutable, shared string behind one 8-byte pointer.
+//! An immutable, shared string behind one 4-byte pointer.
 //!
 //! PORT: no Java counterpart (performance). A Java `String` field is one (compressed) reference;
 //! `Arc<str>` is two words and its allocation begins with two more. Paths, label names and
@@ -12,6 +12,8 @@ use std::hash::{Hash, Hasher};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, Ordering, fence};
 
+use crate::compact::Compact;
+
 /// The start of the allocation; the string's bytes follow.
 #[repr(C)]
 struct Header {
@@ -23,7 +25,7 @@ struct Header {
 const TAG_BITS: u32 = 2;
 
 /// A shared `str` (as `Arc<str>`) of one word, with a 2-bit tag of its creator's.
-pub struct ThinStr(NonNull<Header>);
+pub struct ThinStr(Compact<Header>);
 
 // SAFETY: as `Arc<str>`: the string is immutable and the count atomic.
 unsafe impl Send for ThinStr {}
@@ -54,7 +56,7 @@ impl ThinStr {
                 len_and_tag: (s.len() as u32) << TAG_BITS | u32::from(tag),
             });
             std::ptr::copy_nonoverlapping(s.as_ptr(), p.add(1).cast::<u8>().as_ptr(), s.len());
-            ThinStr(p)
+            ThinStr(Compact::new(p))
         }
     }
 
@@ -65,14 +67,14 @@ impl ThinStr {
 
     fn header(&self) -> &Header {
         // SAFETY: the allocation lives as long as a holder does.
-        unsafe { self.0.as_ref() }
+        unsafe { self.0.get().as_ref() }
     }
 
     pub fn as_str(&self) -> &str {
         let len = (self.header().len_and_tag >> TAG_BITS) as usize;
         // SAFETY: `with_tag` wrote `len` bytes of a `str` after the header.
         unsafe {
-            let bytes = std::slice::from_raw_parts(self.0.add(1).cast::<u8>().as_ptr(), len);
+            let bytes = std::slice::from_raw_parts(self.0.get().add(1).cast::<u8>().as_ptr(), len);
             std::str::from_utf8_unchecked(bytes)
         }
     }
@@ -107,7 +109,11 @@ impl Drop for ThinStr {
         fence(Ordering::Acquire);
         let layout = Self::layout(self.as_str().len());
         // SAFETY: this was the last holder; the layout is that of the allocation.
-        unsafe { dealloc(self.0.as_ptr().cast(), layout) }
+        unsafe {
+            let ptr = self.0.get();
+            self.0.release();
+            dealloc(ptr.as_ptr().cast(), layout);
+        }
     }
 }
 
@@ -187,7 +193,7 @@ mod tests {
             }
         }
         assert_ne!(ThinStr::new("a"), ThinStr::new("b"));
-        assert_eq!(std::mem::size_of::<Option<ThinStr>>(), 8);
+        assert_eq!(std::mem::size_of::<Option<ThinStr>>(), 4);
     }
 
     #[test]

@@ -11,6 +11,7 @@ use crate::non_incremental_in_memory_node_entry::NonIncrementalInMemoryNodeEntry
 use crate::value_with_metadata::ValueWithMetadata;
 use crate::version::Version;
 use crate::{ErrorInfo, SkyKey, SkyValue};
+use blaze_util::compact::CompactBox;
 use indexmap::IndexSet;
 use std::collections::HashSet;
 use std::fmt;
@@ -27,7 +28,7 @@ use std::fmt;
 // Java: com/google/devtools/build/skyframe/InMemoryNodeEntry.java:24 InMemoryNodeEntry
 pub(crate) enum InMemoryNodeEntry {
     Incremental(IncrementalInMemoryNodeEntry),
-    NonIncremental(Box<NonIncrementalInMemoryNodeEntry>),
+    NonIncremental(CompactBox<NonIncrementalInMemoryNodeEntry>),
 }
 
 macro_rules! dispatch {
@@ -62,7 +63,9 @@ impl InMemoryNodeEntry {
         if keep_edges {
             InMemoryNodeEntry::Incremental(IncrementalInMemoryNodeEntry::new(key))
         } else {
-            InMemoryNodeEntry::NonIncremental(Box::new(NonIncrementalInMemoryNodeEntry::new(key)))
+            InMemoryNodeEntry::NonIncremental(CompactBox::new(
+                NonIncrementalInMemoryNodeEntry::new(key),
+            ))
         }
     }
 

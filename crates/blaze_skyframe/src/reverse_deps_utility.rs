@@ -4,6 +4,7 @@ use crate::SkyKey;
 use crate::abstract_in_memory_node_entry::AbstractInMemoryNodeEntry;
 use crate::incremental_in_memory_node_entry::IncrementalInMemoryNodeEntry;
 use blaze_util::check_state;
+use blaze_util::compact::CompactBox;
 use indexmap::IndexSet;
 use std::collections::HashSet;
 use std::fmt;
@@ -420,7 +421,7 @@ impl ReverseDepsUtility {
         let Some(data_to_consolidate) = entry.reverse_deps_data_to_consolidate.take() else {
             return;
         };
-        let data_to_consolidate = *data_to_consolidate;
+        let data_to_consolidate = CompactBox::into_inner(data_to_consolidate);
         if entry.get_reverse_deps_raw_for_reverse_deps_util().len() == 1 {
             let raw = entry.get_reverse_deps_raw_for_reverse_deps_util()[0].clone();
             check_state!(

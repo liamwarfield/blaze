@@ -8,8 +8,9 @@ use std::marker::PhantomData;
 use std::mem::{ManuallyDrop, MaybeUninit};
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering, fence};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, LazyLock, Weak};
 
+use blaze_util::compact::Compact;
 use blaze_util::{check_argument, check_state};
 use indexmap::IndexSet;
 use parking_lot::Mutex;
@@ -19,7 +20,37 @@ use super::{NestedSetBuilder, Order};
 #[repr(C)]
 struct ThinChildrenHeader {
     refcount: AtomicU32,
-    len: u32,
+    /// The number of entries. Up to [`MAX_INLINE`], it is the low [`LEN_BITS`] bits and the bits
+    /// of the entries are above them; else [`BITS_FOLLOW`] is set.
+    len_and_bits: u32,
+}
+
+const LEN_BITS: u32 = 5;
+/// The most entries whose bits fit beside the length.
+const MAX_INLINE: usize = 26;
+/// The bits are words after the header.
+const BITS_FOLLOW: u32 = 1 << 31;
+
+const _: () = assert!(MAX_INLINE < 1 << LEN_BITS && MAX_INLINE as u32 + LEN_BITS == 31);
+
+impl ThinChildrenHeader {
+    fn len(&self) -> usize {
+        let len = if self.len_and_bits & BITS_FOLLOW == 0 {
+            self.len_and_bits & ((1 << LEN_BITS) - 1)
+        } else {
+            self.len_and_bits & !BITS_FOLLOW
+        };
+        len as usize
+    }
+
+    /// The number of words of bits after the header of an array of `len` entries.
+    fn words(len: usize) -> usize {
+        if len <= MAX_INLINE {
+            0
+        } else {
+            len.div_ceil(32)
+        }
+    }
 }
 
 /// The entry of a [`ThinChildren`] or the single child of a set: an element or an array; which
@@ -30,12 +61,12 @@ union Slot<E> {
 }
 
 /// Thin-pointer reference-counted slice of children: a header, one bit per entry that says
-/// whether it is an array, and the entries without a tag (8 bytes for an element that is a
-/// pointer, where a [`Children`] has 16).
+/// whether it is an array (in the header, if they are few), and the entries without a tag (4 bytes for an element that is a
+/// compact pointer, where a [`Children`] has 8).
 ///
 /// PORT: Java's `Object[]` tells the entries apart by their class.
 pub(crate) struct ThinChildren<E> {
-    ptr: NonNull<ThinChildrenHeader>,
+    ptr: Compact<ThinChildrenHeader>,
     _marker: PhantomData<(E, *const [Children<E>])>,
 }
 
@@ -47,7 +78,8 @@ impl<E> ThinChildren<E> {
     /// The layout of an array of `len` entries, the offset of its bits and that of its entries.
     fn layout_for(len: usize) -> (Layout, usize, usize) {
         let header = Layout::new::<ThinChildrenHeader>();
-        let bits = Layout::array::<u64>(len.div_ceil(64)).expect("NestedSet array layout overflow");
+        let bits = Layout::array::<u32>(ThinChildrenHeader::words(len))
+            .expect("NestedSet array layout overflow");
         let slots = Layout::array::<Slot<E>>(len).expect("NestedSet array layout overflow");
         let (layout, bits_offset) = header
             .extend(bits)
@@ -68,16 +100,22 @@ impl<E> ThinChildren<E> {
         }
         // SAFETY: the header, the bits and the entries are inside the allocation (`layout_for`).
         unsafe {
-            let bits = raw.add(bits_offset) as *mut u64;
+            let words = ThinChildrenHeader::words(len);
+            let mut inline = 0u32;
+            let bits = if words == 0 {
+                &raw mut inline
+            } else {
+                raw.add(bits_offset) as *mut u32
+            };
             let slots = raw.add(slots_offset) as *mut Slot<E>;
-            ptr::write_bytes(bits, 0, len.div_ceil(64));
+            ptr::write_bytes(bits, 0, words.max(1));
             for (i, child) in vec.into_iter().enumerate() {
                 let slot = match child {
                     Children::Leaf(e) => Slot {
                         leaf: ManuallyDrop::new(e),
                     },
                     Children::Array(a) => {
-                        *bits.add(i / 64) |= 1 << (i % 64);
+                        *bits.add(i / 32) |= 1 << (i % 32);
                         Slot {
                             array: ManuallyDrop::new(a),
                         }
@@ -91,19 +129,42 @@ impl<E> ThinChildren<E> {
                 raw as *mut ThinChildrenHeader,
                 ThinChildrenHeader {
                     refcount: AtomicU32::new(1),
-                    len: u32::try_from(len).expect("NestedSet array length overflow"),
+                    len_and_bits: if words == 0 {
+                        len as u32 | inline << LEN_BITS
+                    } else {
+                        assert!(len < 1 << 31, "NestedSet array length overflow");
+                        len as u32 | BITS_FOLLOW
+                    },
                 },
             );
             ThinChildren {
-                ptr: NonNull::new_unchecked(raw as *mut ThinChildrenHeader),
+                ptr: Compact::new(NonNull::new_unchecked(raw as *mut ThinChildrenHeader)),
                 _marker: PhantomData,
             }
         }
     }
 
-    pub(crate) fn len(&self) -> usize {
+    fn header(&self) -> &ThinChildrenHeader {
         // SAFETY: `ptr` points to a live header.
-        unsafe { self.ptr.as_ref() }.len as usize
+        unsafe { self.ptr.get().as_ref() }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.header().len()
+    }
+
+    /// Whether entry `i` is an array.
+    ///
+    /// # Safety
+    /// `i` is below the length and `bits` is the place of the words after this header.
+    unsafe fn is_array(&self, bits: *const u32, i: usize) -> bool {
+        let len_and_bits = self.header().len_and_bits;
+        if len_and_bits & BITS_FOLLOW == 0 {
+            len_and_bits >> LEN_BITS >> i & 1 == 1
+        } else {
+            // SAFETY: the caller's; `from_vec` wrote the words.
+            unsafe { *bits.add(i / 32) >> (i % 32) & 1 == 1 }
+        }
     }
 
     /// The entry at `i`, which must be below [`ThinChildren::len`].
@@ -113,10 +174,9 @@ impl<E> ThinChildren<E> {
         let (_, bits_offset, slots_offset) = Self::layout_for(len);
         // SAFETY: `i` is in range; the bit tells which field the entry holds.
         unsafe {
-            let raw = self.ptr.as_ptr() as *const u8;
-            let bits = raw.add(bits_offset) as *const u64;
+            let raw = self.ptr.get().as_ptr() as *const u8;
             let slot = &*(raw.add(slots_offset) as *const Slot<E>).add(i);
-            if *bits.add(i / 64) >> (i % 64) & 1 == 1 {
+            if self.is_array(raw.add(bits_offset).cast(), i) {
                 ChildrenRef::Array(&slot.array)
             } else {
                 ChildrenRef::Leaf(&slot.leaf)
@@ -133,15 +193,13 @@ impl<E> ThinChildren<E> {
     }
 
     fn identity(&self) -> usize {
-        self.ptr.as_ptr() as usize
+        self.ptr.get().as_ptr() as usize
     }
 }
 
 impl<E> Clone for ThinChildren<E> {
     fn clone(&self) -> Self {
-        let prev = unsafe { self.ptr.as_ref() }
-            .refcount
-            .fetch_add(1, Ordering::Relaxed);
+        let prev = self.header().refcount.fetch_add(1, Ordering::Relaxed);
         if prev > i32::MAX as u32 {
             std::process::abort();
         }
@@ -154,24 +212,21 @@ impl<E> Clone for ThinChildren<E> {
 
 impl<E> Drop for ThinChildren<E> {
     fn drop(&mut self) {
-        if unsafe { self.ptr.as_ref() }
-            .refcount
-            .fetch_sub(1, Ordering::Release)
-            != 1
-        {
+        if self.header().refcount.fetch_sub(1, Ordering::Release) != 1 {
             return;
         }
         fence(Ordering::Acquire);
         unsafe {
-            let raw = self.ptr.as_ptr() as *mut u8;
+            let raw = self.ptr.get().as_ptr() as *mut u8;
             let len = self.len();
             let (layout, bits_offset, slots_offset) = Self::layout_for(len);
-            let bits = raw.add(bits_offset) as *const u64;
+            let bits = raw.add(bits_offset) as *const u32;
             let slots = raw.add(slots_offset) as *mut Slot<E>;
             for i in 0..len {
-                let is_array = *bits.add(i / 64) >> (i % 64) & 1 == 1;
+                let is_array = self.is_array(bits, i);
                 drop((*slots.add(i)).take(is_array));
             }
+            self.ptr.release();
             dealloc(raw, layout);
         }
     }
@@ -312,48 +367,51 @@ enum ChildrenKind {
 const KIND_SHIFT: u32 = 2;
 
 /// The kind of a node in [`EMPTY_NODES`]: it is not counted and never freed.
-const SHARED_EMPTY: u32 = 3 << KIND_SHIFT;
+const SHARED_EMPTY: u64 = 3 << KIND_SHIFT;
 
 /// One empty node per order, for every element type: a node without children is the same bytes
-/// for all of them (`repr(C)`), zeros after its order. An empty node's list is not cached and its
-/// identity is its order's, so nothing is ever written here.
+/// for all of them (`repr(C)`), its [`NestedSetInner::state`] and zeros. An empty node's list is
+/// not cached and its identity is its order's, so nothing is ever written here.
 // Java: com/google/devtools/build/lib/collect/nestedset/Order.java:151 Order.emptySet
-static EMPTY_NODES: [EmptyNode; 4] = {
-    const fn node(order: u64) -> EmptyNode {
+static EMPTY_NODES: LazyLock<[Compact<EmptyNode>; 4]> = LazyLock::new(|| {
+    [0, 1, 2, 3].map(|order| {
         let mut words = [const { AtomicU64::new(0) }; 32];
-        // The second `u32` of the node (`depth_and_order`), little-endian.
-        words[0] = AtomicU64::new((SHARED_EMPTY as u64 | order) << 32);
-        EmptyNode(words)
-    }
-    [node(0), node(1), node(2), node(3)]
-};
+        words[0] = AtomicU64::new(SHARED_EMPTY | order);
+        Compact::new(NonNull::from(Box::leak(Box::new(EmptyNode(words)))))
+    })
+});
 
 #[repr(C, align(16))]
 struct EmptyNode([AtomicU64; 32]);
 
 /// Set iff the set has transitive members (a non-leaf array child), i.e. caching `toList` is
 /// worthwhile and `memoized_flatten_and_get_size` must flatten.
-const HAS_TRANSITIVE: u32 = 1 << 4;
+const HAS_TRANSITIVE: u64 = 1 << 4;
 
 const DEPTH_SHIFT: u32 = 5;
+const DEPTH_BITS: u32 = 20;
+
+/// The identity takes the bits above; 2^39 sets are more than a server ever makes.
+const IDENTITY_SHIFT: u32 = DEPTH_SHIFT + DEPTH_BITS;
 
 #[repr(C)]
 struct NestedSetInner<E> {
-    /// The number of [`NodeRef`]s to this node.
-    refcount: AtomicU32,
-
-    /// The set's order and approximate depth, packed to save space.
+    /// The set's order, approximate depth and identity, packed to save space.
     ///
     /// The low 2 bits contain the Order.ordinal value.
     ///
-    /// The high 27 bits, of which only about 12 are really necessary, contain the depth of the
+    /// The depth bits, of which only about 12 are really necessary, contain the depth of the
     /// set; see getApproxDepth. Because the union constructor discards the depths of all but the
     /// deepest nonleaf child, the sets returned by getNonLeaves have inaccurate depths that may
     /// overapproximate the true depth.
     ///
-    /// PORT: Java's depth has 30 bits; the three between are the [`ChildrenKind`] and
-    /// [`HAS_TRANSITIVE`].
-    depth_and_order: u32,
+    /// PORT: Java's depth has 30 bits, here [`DEPTH_BITS`]; the three before it are the
+    /// [`ChildrenKind`] and [`HAS_TRANSITIVE`]. Above it is the identity of this set object
+    /// ([`NestedSet::identity`]), 0 until assigned: the only part that changes.
+    state: AtomicU64,
+
+    /// The number of [`NodeRef`]s to this node.
+    refcount: AtomicU32,
 
     /// Contains the "direct" elements and "transitive" nested sets.
     ///
@@ -367,17 +425,32 @@ struct NestedSetInner<E> {
     ///
     /// PORT: a [`Children`] taken apart, so that its tag shares a word with the fields above.
     children: MaybeUninit<Slot<E>>,
+}
 
-    /// Lazily allocated cache for `toList` when `has_transitive` is true; null until first
-    /// flattened, saving 8 bytes inline and avoiding a mutex slot on unflattened sets.
+/// A node with [`HAS_TRANSITIVE`]: the others have no `cached` field.
+#[repr(C)]
+struct CachingNode<E> {
+    node: NestedSetInner<E>,
+
+    /// Lazily allocated cache for `toList`; null until first flattened, avoiding a mutex slot on
+    /// unflattened sets.
     // PORT: Java caches the un-reversed expansion in a WeakReference and reverses LINK_ORDER
     // lists on each call; this port caches the final (already reversed) list, which is not
     // observable. A Rust `Weak` drops the list as soon as the last caller drops it (Java keeps it
     // until the next GC), so cache hits are rarer; contents are identical.
     cached: AtomicPtr<Mutex<Weak<Vec<E>>>>,
+}
 
-    /// The identity of this set object ([`NestedSet::identity`]); 0 until assigned.
-    identity: AtomicU64,
+impl<E> Drop for CachingNode<E> {
+    fn drop(&mut self) {
+        let ptr = *self.cached.get_mut();
+        if !ptr.is_null() {
+            // SAFETY: `ptr` was created with `Box::into_raw` in `get_or_init_cache`.
+            unsafe {
+                drop(Box::from_raw(ptr));
+            }
+        }
+    }
 }
 
 impl<E> Drop for NestedSetInner<E> {
@@ -387,13 +460,6 @@ impl<E> Drop for NestedSetInner<E> {
             unsafe {
                 let is_array = self.kind() == ChildrenKind::Array;
                 drop(self.children.assume_init_mut().take(is_array));
-            }
-        }
-        let ptr = *self.cached.get_mut();
-        if !ptr.is_null() {
-            // SAFETY: `ptr` was created with `Box::into_raw` in `get_or_init_cache`.
-            unsafe {
-                drop(Box::from_raw(ptr));
             }
         }
     }
@@ -416,21 +482,54 @@ impl<E> NestedSetInner<E> {
                 }),
             ),
         };
-        let depth = (depth as u32).min(u32::MAX >> DEPTH_SHIFT);
+        let depth = u64::from(depth as u32).min((1 << DEPTH_BITS) - 1);
         NestedSetInner {
+            state: AtomicU64::new(
+                depth << DEPTH_SHIFT
+                    | if has_transitive { HAS_TRANSITIVE } else { 0 }
+                    | (kind as u64) << KIND_SHIFT
+                    | order.ordinal() as u64,
+            ),
             refcount: AtomicU32::new(1),
-            depth_and_order: depth << DEPTH_SHIFT
-                | if has_transitive { HAS_TRANSITIVE } else { 0 }
-                | (kind as u32) << KIND_SHIFT
-                | order.ordinal() as u32,
             children,
-            cached: AtomicPtr::new(ptr::null_mut()),
-            identity: AtomicU64::new(0),
         }
     }
 
+    /// The state for its parts that never change.
+    fn fixed(&self) -> u64 {
+        self.state.load(Ordering::Relaxed)
+    }
+
+    /// The identity, or 0 if none is assigned.
+    fn identity(&self) -> u64 {
+        self.state.load(Ordering::Acquire) >> IDENTITY_SHIFT
+    }
+
+    /// Assigns the identity `token` unless there is one; returns that.
+    fn assign_identity(&self, token: u64) -> Result<(), u64> {
+        assert!(
+            token != 0 && token >> (64 - IDENTITY_SHIFT) == 0,
+            "a set identity"
+        );
+        let old = self.fixed();
+        let assigned = old >> IDENTITY_SHIFT;
+        if assigned != 0 {
+            return Err(assigned);
+        }
+        // Only the identity changes: a failure is another thread's assignment.
+        self.state
+            .compare_exchange(
+                old,
+                old | token << IDENTITY_SHIFT,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .map(drop)
+            .map_err(|now| now >> IDENTITY_SHIFT)
+    }
+
     fn kind(&self) -> ChildrenKind {
-        match self.depth_and_order >> KIND_SHIFT & 3 {
+        match self.fixed() >> KIND_SHIFT & 3 {
             1 => ChildrenKind::Leaf,
             2 => ChildrenKind::Array,
             _ => ChildrenKind::Empty,
@@ -438,7 +537,7 @@ impl<E> NestedSetInner<E> {
     }
 
     fn has_transitive(&self) -> bool {
-        self.depth_and_order & HAS_TRANSITIVE != 0
+        self.fixed() & HAS_TRANSITIVE != 0
     }
 
     fn children(&self) -> ChildrenRef<'_, E> {
@@ -451,7 +550,9 @@ impl<E> NestedSetInner<E> {
             }
         }
     }
+}
 
+impl<E> CachingNode<E> {
     fn get_or_init_cache(&self) -> &Mutex<Weak<Vec<E>>> {
         let ptr = self.cached.load(Ordering::Acquire);
         if !ptr.is_null() {
@@ -482,7 +583,7 @@ impl<E> NestedSetInner<E> {
 ///
 /// PORT: no Java counterpart (memory).
 struct NodeRef<E> {
-    ptr: NonNull<NestedSetInner<E>>,
+    ptr: Compact<NestedSetInner<E>>,
     _marker: PhantomData<NestedSetInner<E>>,
 }
 
@@ -493,10 +594,27 @@ unsafe impl<E: Send + Sync> Sync for NodeRef<E> {}
 
 impl<E> NodeRef<E> {
     fn new(inner: NestedSetInner<E>) -> Self {
+        let ptr = if inner.has_transitive() {
+            let node = Box::new(CachingNode {
+                node: inner,
+                cached: AtomicPtr::new(ptr::null_mut()),
+            });
+            NonNull::from(Box::leak(node)).cast()
+        } else {
+            NonNull::from(Box::leak(Box::new(inner)))
+        };
         NodeRef {
-            ptr: NonNull::from(Box::leak(Box::new(inner))),
+            ptr: Compact::new(ptr),
             _marker: PhantomData,
         }
+    }
+
+    /// The node with its cache; `None` for a node without transitive members.
+    fn caching(&self) -> Option<&CachingNode<E>> {
+        // SAFETY: `new` made a `CachingNode` of a node with this bit; it begins with the node
+        // (`repr(C)`).
+        self.has_transitive()
+            .then(|| unsafe { self.ptr.get().cast().as_ref() })
     }
 
     /// The empty node of `order`.
@@ -506,16 +624,15 @@ impl<E> NodeRef<E> {
         {
             return NodeRef::new(NestedSetInner::new(order, 0, false, Children::Empty));
         }
-        let node = &EMPTY_NODES[order.ordinal() as usize];
         NodeRef {
             // The memory is a valid `NestedSetInner<E>` without children (`EMPTY_NODES`).
-            ptr: NonNull::from(node).cast(),
+            ptr: EMPTY_NODES[order.ordinal() as usize].cast(),
             _marker: PhantomData,
         }
     }
 
     fn is_shared_empty(&self) -> bool {
-        self.depth_and_order & SHARED_EMPTY == SHARED_EMPTY
+        self.fixed() & SHARED_EMPTY == SHARED_EMPTY
     }
 
     fn ptr_eq(&self, other: &Self) -> bool {
@@ -528,7 +645,7 @@ impl<E> std::ops::Deref for NodeRef<E> {
 
     fn deref(&self) -> &NestedSetInner<E> {
         // SAFETY: the node lives while a reference to it does.
-        unsafe { self.ptr.as_ref() }
+        unsafe { self.ptr.get().as_ref() }
     }
 }
 
@@ -552,8 +669,17 @@ impl<E> Drop for NodeRef<E> {
             return;
         }
         fence(Ordering::Acquire);
-        // SAFETY: made by `Box::leak` in `new`; this was the last reference.
-        drop(unsafe { Box::from_raw(self.ptr.as_ptr()) });
+        let caching = self.has_transitive();
+        let ptr = self.ptr.get().as_ptr();
+        // SAFETY: made by `Box::leak` in `new`, of this type; this was the last reference.
+        unsafe {
+            self.ptr.release();
+            if caching {
+                drop(Box::from_raw(ptr.cast::<CachingNode<E>>()));
+            } else {
+                drop(Box::from_raw(ptr));
+            }
+        }
     }
 }
 
@@ -697,7 +823,7 @@ impl<E> NestedSet<E> {
     pub fn node_id(&self) -> usize {
         match self.inner.children() {
             ChildrenRef::Array(array) => array.identity(),
-            _ => self.inner.ptr.as_ptr() as usize,
+            _ => self.inner.ptr.get().as_ptr() as usize,
         }
     }
 
@@ -719,26 +845,22 @@ impl<E> NestedSet<E> {
         if self.is_empty() {
             return empty_set_identity(self.get_order());
         }
-        let current = self.inner.identity.load(Ordering::Acquire);
+        let current = self.inner.identity();
         if current != 0 {
             return current;
         }
         let token = new_set_identity();
-        match self
-            .inner
-            .identity
-            .compare_exchange(0, token, Ordering::AcqRel, Ordering::Acquire)
-        {
-            Ok(_) => token,
+        match self.inner.assign_identity(token) {
+            Ok(()) => token,
             Err(existing) => existing,
         }
     }
 
-    /// This reference as an address, for a table that holds sets of any element type; it is still
-    /// counted. The address is a multiple of eight.
+    /// This reference as a word, for a table that holds sets of any element type; it is still
+    /// counted.
     ///
     /// PORT: no Java counterpart (memory).
-    pub fn into_erased(self) -> NonNull<()> {
+    pub fn into_erased(self) -> Compact<()> {
         ManuallyDrop::new(self).inner.ptr.cast()
     }
 
@@ -746,7 +868,7 @@ impl<E> NestedSet<E> {
     ///
     /// # Safety
     /// `ptr` came from `into_erased` of a `NestedSet<E>` of the same `E`, and is used here once.
-    pub unsafe fn from_erased(ptr: NonNull<()>) -> NestedSet<E> {
+    pub unsafe fn from_erased(ptr: Compact<()>) -> NestedSet<E> {
         NestedSet {
             inner: NodeRef {
                 ptr: ptr.cast(),
@@ -761,12 +883,7 @@ impl<E> NestedSet<E> {
     /// PORT: no Java counterpart (see [`NestedSet::identity`]).
     pub fn with_identity(self, identity: u64) -> NestedSet<E> {
         if !self.is_empty() {
-            let assigned = self.inner.identity.compare_exchange(
-                0,
-                identity,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            );
+            let assigned = self.inner.assign_identity(identity);
             check_state!(
                 assigned.is_ok(),
                 "a set object made from a depset already has an identity"
@@ -877,9 +994,12 @@ impl<E> NestedSet<E> {
     /// NestedSet is expected.
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:288 NestedSet.clearCachedListRepresentation
     pub fn clear_cached_list_representation(&self) {
-        let ptr = self.inner.cached.load(Ordering::Acquire);
+        let Some(node) = self.inner.caching() else {
+            return;
+        };
+        let ptr = node.cached.load(Ordering::Acquire);
         if !ptr.is_null() {
-            // SAFETY: non-null pointers stored in `self.inner.cached` live until `self.inner` drops.
+            // SAFETY: non-null pointers stored in `cached` live until the node drops.
             *unsafe { &*ptr }.lock() = Weak::new();
         }
     }
@@ -887,7 +1007,7 @@ impl<E> NestedSet<E> {
     /// Returns the ordering of this nested set.
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:295 NestedSet.getOrder
     pub fn get_order(&self) -> Order {
-        Order::get_order((self.inner.depth_and_order & 3) as i32)
+        Order::get_order((self.inner.fixed() & 3) as i32)
     }
 
     /// Returns the internal item or array. For use only by NestedSetVisitor and the fingerprint
@@ -924,7 +1044,7 @@ impl<E> NestedSet<E> {
     /// derived from the result of calling `get_non_leaves` or `split_if_exceeds_maximum_size`.
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:388 NestedSet.getApproxDepth
     pub fn get_approx_depth(&self) -> i32 {
-        (self.inner.depth_and_order >> DEPTH_SHIFT) as i32
+        (self.inner.fixed() >> DEPTH_SHIFT & ((1 << DEPTH_BITS) - 1)) as i32
     }
 
     /// Returns true if this set depends on data from storage.
@@ -1191,7 +1311,8 @@ impl<E: Clone + Eq + Hash> NestedSet<E> {
         }
 
         // Java: synchronized (this), with the field read again under the lock.
-        let cached = self.inner.get_or_init_cache();
+        let node = self.inner.caching().expect("a set with transitive members");
+        let cached = node.get_or_init_cache();
         let mut guard = cached.lock();
         if let Some(result) = guard.upgrade() {
             return result;
@@ -1486,6 +1607,36 @@ mod identity_tests {
         assert_eq!(set.identity(), 1_000_000_007);
         let named = std::panic::catch_unwind(|| set.clone().with_identity(5));
         assert!(named.is_err());
+    }
+}
+
+#[cfg(test)]
+mod children_tests {
+    use super::*;
+
+    // PORT: no Java counterpart (the bits of the entries, inline and in words).
+    #[test]
+    fn entries_keep_their_kind_at_every_length() {
+        for len in [1, 2, 25, 26, 27, 32, 33, 64, 65, 200] {
+            let nested = ThinChildren::from_vec(vec![Children::Leaf(-1), Children::Leaf(-2)]);
+            let is_array = |i: usize| i % 3 == 1 || i + 1 == len;
+            let array = ThinChildren::from_vec(
+                (0..len)
+                    .map(|i| match is_array(i) {
+                        true => Children::Array(nested.clone()),
+                        false => Children::Leaf(i as i32),
+                    })
+                    .collect(),
+            );
+            assert_eq!(array.len(), len);
+            for (i, entry) in array.iter().enumerate() {
+                match entry {
+                    ChildrenRef::Array(a) => assert!(is_array(i) && a.ptr_eq(&nested)),
+                    ChildrenRef::Leaf(e) => assert!(!is_array(i) && *e == i as i32),
+                    ChildrenRef::Empty => unreachable!(),
+                }
+            }
+        }
     }
 }
 

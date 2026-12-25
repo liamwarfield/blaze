@@ -8,11 +8,12 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
+use blaze_util::compact::CompactArc;
 use blaze_vfs::PathFragment;
 
-use crate::interner::{WeakInterner, stable_hash};
+use crate::interner::{Interned, WeakInterner, stable_hash};
 use crate::label_parser::{LabelParserParts, validate_and_process_target_name};
 use crate::label_syntax_exception::{EvalException, LabelSyntaxException};
 use crate::package_identifier::PackageIdentifier;
@@ -36,14 +37,14 @@ const ABSOLUTE_PACKAGE_NAMES: [&str; 2] = [
 /// `Display` is Java's `toString()`, the canonical form.
 // Java: com/google/devtools/build/lib/cmdline/Label.java:89 Label
 #[derive(Clone)]
-pub struct Label(Arc<LabelInner>);
+pub struct Label(CompactArc<LabelInner>);
 
 struct LabelInner {
     /// The name and repository of the package.
     package_identifier: PackageIdentifier,
     /// The name of the target within the package. Canonical.
     name: blaze_util::thin_str::ThinStr,
-    hash: u64,
+    hash: u32,
 }
 
 // Java: com/google/devtools/build/lib/cmdline/Label.java:657 Label.equals
@@ -57,6 +58,12 @@ impl PartialEq for LabelInner {
 }
 
 impl Eq for LabelInner {}
+
+impl Interned for LabelInner {
+    fn interned_hash(&self) -> u32 {
+        self.hash
+    }
+}
 
 // PORT: Java's LabelInterner (pooled interner with Skyframe package pools) is replaced by a weak
 // interner; the pool transfer is incremental-state plumbing.
@@ -374,7 +381,7 @@ impl Label {
             name: blaze_util::thin_str::ThinStr::new(name),
             hash,
         };
-        Label(INTERNER.intern(hash, inner))
+        Label(INTERNER.intern(inner))
     }
 
     // Java: com/google/devtools/build/lib/cmdline/Label.java:347 Label.getPackageIdentifier
@@ -597,7 +604,7 @@ impl Label {
 
     /// Java reference equality.
     pub fn ptr_eq(a: &Label, b: &Label) -> bool {
-        Arc::ptr_eq(&a.0, &b.0)
+        CompactArc::ptr_eq(&a.0, &b.0)
     }
 }
 
@@ -619,7 +626,7 @@ impl fmt::Debug for Label {
 // Java: com/google/devtools/build/lib/cmdline/Label.java:657 Label.equals
 impl PartialEq for Label {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
+        CompactArc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
     }
 }
 
@@ -628,7 +635,7 @@ impl Eq for Label {}
 // Java: com/google/devtools/build/lib/cmdline/Label.java:642 Label.hashCode
 impl Hash for Label {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        state.write_u64(self.0.hash);
+        state.write_u32(self.0.hash);
     }
 }
 
@@ -636,7 +643,7 @@ impl Hash for Label {
 // Java: com/google/devtools/build/lib/cmdline/Label.java:677 Label.compareTo
 impl Ord for Label {
     fn cmp(&self, other: &Self) -> Ordering {
-        if Arc::ptr_eq(&self.0, &other.0) {
+        if CompactArc::ptr_eq(&self.0, &other.0) {
             return Ordering::Equal;
         }
         self.0

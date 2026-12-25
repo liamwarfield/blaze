@@ -11,42 +11,48 @@ use crate::reverse_deps_utility::{KeyToConsolidate, Op, ReverseDepsUtility};
 use crate::value_with_metadata::ValueWithMetadata;
 use crate::version::{NodeVersion, Version};
 use blaze_util::check_state;
+use blaze_util::compact::{Compact, CompactBox};
 use indexmap::IndexSet;
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error, realloc};
 use std::collections::HashSet;
 use std::fmt;
+use std::ptr::NonNull;
 
 /// Compact inline-0/1 reverse dependency storage.
 ///
 /// PORT: no Java counterpart as a type (performance, 43a077f9). Java's `reverseDeps` field is an
-/// `Object` that `ReverseDepsUtility` reads as nothing, a bare `SkyKey` or a list; this word is
-/// that encoding: null, a [`SkyKey`] as it is, or a [`ReverseDepList`] with its lowest bit set.
-/// The keys and their order are Java's.
-pub(crate) struct ReverseDeps(*mut ());
+/// `Object` that `ReverseDepsUtility` reads as nothing, a bare `SkyKey` or a list; these are the
+/// three cases. The keys and their order are Java's.
+pub(crate) enum ReverseDeps {
+    Empty,
+    Single(SkyKey),
+    Many(ReverseDepListRef),
+}
+
+/// Owns a [`ReverseDepList`].
+pub(crate) struct ReverseDepListRef(Compact<ReverseDepList>);
 
 /// The head of a list of reverse deps, in one allocation with room for `capacity` keys after it,
 /// the first `len` of them written.
 #[repr(C)]
-struct ReverseDepList {
+pub(crate) struct ReverseDepList {
     len: u32,
     capacity: u32,
 }
 
-const _: () = assert!(
-    size_of::<ReverseDeps>() == size_of::<SkyKey>()
-        && align_of::<ReverseDeps>() == align_of::<SkyKey>()
-        && size_of::<ReverseDepList>() == size_of::<SkyKey>()
-        && align_of::<SkyKey>() > ReverseDeps::MANY
-        && SkyKey::ALLOCATION_ALIGN > ReverseDeps::MANY
-);
+const _: () =
+    assert!(size_of::<ReverseDeps>() == 8 && align_of::<ReverseDepList>() == align_of::<SkyKey>());
 
-// SAFETY: it owns a `SkyKey` or a list of them, which are `Send` and `Sync`.
-unsafe impl Send for ReverseDeps {}
-unsafe impl Sync for ReverseDeps {}
+// SAFETY: it owns a list of `SkyKey`s, which are `Send` and `Sync`.
+unsafe impl Send for ReverseDepListRef {}
+unsafe impl Sync for ReverseDepListRef {}
 
 impl ReverseDepList {
     fn layout(capacity: usize) -> Layout {
-        Layout::array::<SkyKey>(capacity + 1).expect("reverse deps layout overflow")
+        let keys = Layout::array::<SkyKey>(capacity).expect("reverse deps layout overflow");
+        let head = Layout::new::<ReverseDepList>();
+        // The head's alignment is a key's: no space between them.
+        head.extend(keys).expect("reverse deps layout overflow").0
     }
 
     /// The first key.
@@ -54,125 +60,116 @@ impl ReverseDepList {
     /// # Safety
     /// `list` is an allocation of `layout`.
     unsafe fn keys(list: *mut ReverseDepList) -> *mut SkyKey {
-        // SAFETY: the head has the size of a key (asserted above).
+        // SAFETY: the keys follow the head (see `layout`).
         unsafe { list.add(1).cast() }
     }
 }
 
-impl ReverseDeps {
-    const MANY: usize = 1;
-    pub(crate) const EMPTY: ReverseDeps = ReverseDeps(std::ptr::null_mut());
-
-    fn single(key: SkyKey) -> ReverseDeps {
-        // SAFETY: both are one word (asserted above); a key's word is its aligned, non-null
-        // pointer, so it is neither `EMPTY` nor tagged.
-        ReverseDeps(unsafe { std::mem::transmute::<SkyKey, *mut ()>(key) })
-    }
-
+impl ReverseDepListRef {
     /// A list of `keys` with room for `capacity` of them (`keys.len()` at least).
-    fn many(keys: Vec<SkyKey>, capacity: usize) -> ReverseDeps {
+    fn new(keys: Vec<SkyKey>, capacity: usize) -> ReverseDepListRef {
         assert!(keys.len() <= capacity && u32::try_from(capacity).is_ok());
         let layout = ReverseDepList::layout(capacity);
         // SAFETY: the layout holds the head and the keys.
         unsafe {
-            let list = alloc(layout).cast::<ReverseDepList>();
-            if list.is_null() {
+            let Some(list) = NonNull::new(alloc(layout).cast::<ReverseDepList>()) else {
                 handle_alloc_error(layout);
-            }
+            };
             list.write(ReverseDepList {
                 len: keys.len() as u32,
                 capacity: capacity as u32,
             });
             for (i, key) in keys.into_iter().enumerate() {
-                ReverseDepList::keys(list).add(i).write(key);
+                ReverseDepList::keys(list.as_ptr()).add(i).write(key);
             }
-            ReverseDeps(ReverseDeps::tagged(list))
+            ReverseDepListRef(Compact::new(list))
         }
     }
 
-    fn tagged(list: *mut ReverseDepList) -> *mut () {
-        list.cast::<()>().map_addr(|a| a | Self::MANY)
+    fn as_slice(&self) -> &[SkyKey] {
+        let list = self.0.get().as_ptr();
+        // SAFETY: this value owns the list, whose first `len` keys are written.
+        unsafe { std::slice::from_raw_parts(ReverseDepList::keys(list), (*list).len as usize) }
     }
 
-    /// The list, if that is the form.
-    fn list(&self) -> Option<*mut ReverseDepList> {
-        (self.0.addr() & Self::MANY != 0).then(|| self.0.map_addr(|a| a & !Self::MANY).cast())
-    }
-
-    pub(crate) fn as_slice(&self) -> &[SkyKey] {
-        if let Some(list) = self.list() {
-            // SAFETY: this value owns the list, whose first `len` keys are written.
-            return unsafe {
-                std::slice::from_raw_parts(ReverseDepList::keys(list), (*list).len as usize)
-            };
-        }
-        if self.0.is_null() {
-            return &[];
-        }
-        // SAFETY: neither empty nor tagged: the word is the `SkyKey` given to `single`.
-        std::slice::from_ref(unsafe { &*std::ptr::from_ref(&self.0).cast::<SkyKey>() })
-    }
-
-    pub(crate) fn push(&mut self, key: SkyKey) {
-        let Some(mut list) = self.list() else {
-            if self.0.is_null() {
-                *self = ReverseDeps::single(key);
-            } else {
-                let this = std::mem::ManuallyDrop::new(std::mem::replace(self, Self::EMPTY));
-                // SAFETY: the inverse of `single`; `this` does not drop it.
-                let first = unsafe { std::mem::transmute::<*mut (), SkyKey>(this.0) };
-                *self = ReverseDeps::many(vec![first, key], 3);
-            }
-            return;
-        };
+    fn push(&mut self, key: SkyKey) {
+        let mut list = self.0.get().as_ptr();
         // SAFETY: this value owns the list and is borrowed mutably; `len < capacity` after the
         // reallocation, so the key is written inside the allocation.
         unsafe {
             let (len, capacity) = ((*list).len, (*list).capacity);
             if len == capacity {
-                // By a half: most lists stay short, and a graph has a million of them. An odd
-                // capacity fills the 16-byte steps of the small size classes with the head.
+                // By a half: most lists stay short, and a graph has a million of them. A size
+                // of 16-byte steps, with the head's two words, fills the small size classes.
                 let grown = capacity.checked_add(capacity / 2 + 1);
-                let grown = grown.expect("fewer than 2^32 reverse deps") | 1;
+                let grown = grown
+                    .and_then(|n| (n + 2).checked_next_multiple_of(4))
+                    .expect("fewer than 2^32 reverse deps")
+                    - 2;
                 let layout = ReverseDepList::layout(grown as usize);
-                list = realloc(
-                    list.cast(),
-                    ReverseDepList::layout(capacity as usize),
-                    layout.size(),
-                )
-                .cast();
-                if list.is_null() {
+                self.0.release();
+                let Some(moved) = NonNull::new(
+                    realloc(
+                        list.cast(),
+                        ReverseDepList::layout(capacity as usize),
+                        layout.size(),
+                    )
+                    .cast::<ReverseDepList>(),
+                ) else {
                     handle_alloc_error(layout);
-                }
+                };
+                self.0 = Compact::new(moved);
+                list = moved.as_ptr();
                 (*list).capacity = grown;
-                self.0 = ReverseDeps::tagged(list);
             }
             ReverseDepList::keys(list).add(len as usize).write(key);
             (*list).len = len + 1;
         }
     }
+}
 
-    pub(crate) fn from_vec(mut v: Vec<SkyKey>) -> ReverseDeps {
-        match v.len() {
-            0 => ReverseDeps::EMPTY,
-            1 => ReverseDeps::single(v.pop().expect("len == 1")),
-            n => ReverseDeps::many(v, n),
+impl Drop for ReverseDepListRef {
+    fn drop(&mut self) {
+        let list = self.0.get().as_ptr();
+        // SAFETY: this value owns the list and its first `len` keys.
+        unsafe {
+            self.0.release();
+            let (len, capacity) = ((*list).len as usize, (*list).capacity as usize);
+            std::ptr::slice_from_raw_parts_mut(ReverseDepList::keys(list), len).drop_in_place();
+            dealloc(list.cast(), ReverseDepList::layout(capacity));
         }
     }
 }
 
-impl Drop for ReverseDeps {
-    fn drop(&mut self) {
-        if let Some(list) = self.list() {
-            // SAFETY: this value owns the list and its first `len` keys.
-            unsafe {
-                let (len, capacity) = ((*list).len as usize, (*list).capacity as usize);
-                std::ptr::slice_from_raw_parts_mut(ReverseDepList::keys(list), len).drop_in_place();
-                dealloc(list.cast(), ReverseDepList::layout(capacity));
+impl ReverseDeps {
+    pub(crate) const EMPTY: ReverseDeps = ReverseDeps::Empty;
+
+    pub(crate) fn as_slice(&self) -> &[SkyKey] {
+        match self {
+            ReverseDeps::Empty => &[],
+            ReverseDeps::Single(key) => std::slice::from_ref(key),
+            ReverseDeps::Many(list) => list.as_slice(),
+        }
+    }
+
+    pub(crate) fn push(&mut self, key: SkyKey) {
+        if let ReverseDeps::Many(list) = self {
+            list.push(key);
+            return;
+        }
+        *self = match std::mem::replace(self, Self::EMPTY) {
+            ReverseDeps::Single(first) => {
+                ReverseDeps::Many(ReverseDepListRef::new(vec![first, key], 2))
             }
-        } else if !self.0.is_null() {
-            // SAFETY: the inverse of `single`; dropped once.
-            drop(unsafe { std::mem::transmute::<*mut (), SkyKey>(self.0) });
+            _ => ReverseDeps::Single(key),
+        };
+    }
+
+    pub(crate) fn from_vec(mut v: Vec<SkyKey>) -> ReverseDeps {
+        match v.len() {
+            0 => ReverseDeps::Empty,
+            1 => ReverseDeps::Single(v.pop().expect("len == 1")),
+            n => ReverseDeps::Many(ReverseDepListRef::new(v, n)),
         }
     }
 }
@@ -220,7 +217,7 @@ pub(crate) struct IncrementalInMemoryNodeEntry {
     /// evaluating. That is done by `ReverseDepsUtility.consolidateDataAndReturnNewElements`.
     ///
     /// PORT: boxed to save memory (performance, 43a077f9).
-    pub(crate) reverse_deps_data_to_consolidate: Option<Box<Vec<KeyToConsolidate>>>,
+    pub(crate) reverse_deps_data_to_consolidate: Option<CompactBox<Vec<KeyToConsolidate>>>,
 }
 
 impl AbstractInMemoryNodeEntry for IncrementalInMemoryNodeEntry {
@@ -381,8 +378,9 @@ impl IncrementalInMemoryNodeEntry {
 
         let done = self.is_done();
         if !done && self.base.dirty_building_state.is_none() {
-            self.base.dirty_building_state =
-                Some(Box::new(DirtyBuildingState::new_initial_building_state()));
+            self.base.dirty_building_state = Some(CompactBox::new(
+                DirtyBuildingState::new_initial_building_state(),
+            ));
         }
         if let Some(reverse_dep) = reverse_dep {
             if done {
@@ -414,7 +412,7 @@ impl IncrementalInMemoryNodeEntry {
         &mut self,
         data_to_consolidate: Option<Vec<KeyToConsolidate>>,
     ) {
-        self.reverse_deps_data_to_consolidate = data_to_consolidate.map(Box::new);
+        self.reverse_deps_data_to_consolidate = data_to_consolidate.map(CompactBox::new);
     }
 
     // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:206 IncrementalInMemoryNodeEntry.getReverseDepsRawForReverseDepsUtil
@@ -439,7 +437,7 @@ impl IncrementalInMemoryNodeEntry {
             op
         );
         if self.reverse_deps_data_to_consolidate.is_none() {
-            self.reverse_deps_data_to_consolidate = Some(Box::new(Vec::new()));
+            self.reverse_deps_data_to_consolidate = Some(CompactBox::new(Vec::new()));
         }
         check_state!(
             self.is_dirty() || op != Op::Check,
@@ -606,7 +604,7 @@ impl IncrementalInMemoryNodeEntry {
                 self.get_key()
             );
             let value = self.base.value.take().expect("done");
-            self.base.dirty_building_state = Some(Box::new(
+            self.base.dirty_building_state = Some(CompactBox::new(
                 self.create_dirty_building_state_for_done_node(dirty_type, direct_deps, value),
             ));
             // Java: value = null (taken above).
@@ -759,8 +757,8 @@ impl IncrementalInMemoryNodeEntry {
             .dirty_building_state
             .take()
             .expect("checked by getResetDirectDeps");
-        self.base.dirty_building_state = Some(Box::new(
-            match dirty_building_state.take_incremental_parts() {
+        self.base.dirty_building_state = Some(CompactBox::new(
+            match CompactBox::into_inner(dirty_building_state).take_incremental_parts() {
                 Some((last_build_direct_deps, last_build_value, dirty_direct_dep_index)) => {
                     DirtyBuildingState::new_reset_incremental_building_state(
                         last_build_direct_deps,

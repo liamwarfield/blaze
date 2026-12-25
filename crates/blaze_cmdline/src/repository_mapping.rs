@@ -7,7 +7,6 @@ use std::sync::{Arc, LazyLock};
 
 use indexmap::IndexMap;
 
-use crate::interner::stable_hash;
 use crate::repository_name::{MAIN, RepositoryName};
 use crate::string_utilities::did_you_mean;
 
@@ -36,7 +35,7 @@ pub static EMPTY: LazyLock<RepositoryMapping> =
 // Java ImmutableMap.hashCode: sum of entry hash codes, so independent of order.
 fn entries_hash(entries: &IndexMap<String, RepositoryName>) -> u64 {
     entries.iter().fold(0u64, |acc, (k, v)| {
-        acc.wrapping_add(stable_hash(k.as_str()) ^ v.cached_hash())
+        acc.wrapping_add(blaze_util::fast_hash_one(k.as_str()) ^ u64::from(v.cached_hash()))
     })
 }
 
@@ -50,7 +49,7 @@ impl RepositoryMapping {
     ) -> Self {
         let hash = entries_hash_code
             .wrapping_mul(31)
-            .wrapping_add(context_repo.cached_hash());
+            .wrapping_add(u64::from(context_repo.cached_hash()));
         RepositoryMapping(Arc::new(RepositoryMappingInner {
             entries,
             context_repo,

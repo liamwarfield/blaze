@@ -6,6 +6,7 @@ use crate::node_entry::LifecycleState;
 use crate::value_with_metadata::ValueWithMetadata;
 use crate::{ErrorInfo, SkyKey, SkyValue};
 use blaze_util::check_state;
+use blaze_util::compact::CompactBox;
 use indexmap::IndexSet;
 use std::collections::HashSet;
 use std::fmt;
@@ -38,7 +39,7 @@ pub(crate) struct AbstractInMemoryNodeEntryFields<D> {
     pub(crate) value: Option<ValueWithMetadata>,
     /// Tracks state of this entry while it is evaluating (either on its initial build or after
     /// being marked dirty). Boxed so done entries do not pay for `D` inline.
-    pub(crate) dirty_building_state: Option<Box<D>>,
+    pub(crate) dirty_building_state: Option<CompactBox<D>>,
 }
 
 impl<D> AbstractInMemoryNodeEntryFields<D> {

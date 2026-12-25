@@ -2,6 +2,7 @@
 
 use crate::SkyKey;
 use blaze_util::check_argument;
+use blaze_util::compact::{Compact, CompactBox};
 use indexmap::IndexSet;
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use std::collections::HashSet;
@@ -33,38 +34,71 @@ use std::ptr::NonNull;
 // Java: com/google/devtools/build/skyframe/GroupedDeps.java:327 GroupedDeps.isEmpty
 // Java: com/google/devtools/build/skyframe/GroupedDeps.java:400 GroupedDeps.hashCode
 // Java: com/google/devtools/build/skyframe/GroupedDeps.java:498 GroupedDeps.toString
-pub struct GroupedDeps(NonNull<()>);
+pub struct GroupedDeps(Deps);
 
-// `GroupedDeps` is one word (a graph holds millions). The low bits say what it is; the rest is a
-// pointer, or nothing for `EMPTY`.
-/// One dep: the word is its [`SkyKey`] as it is, so there is no room for [`WITH_HASH_SET`] (a
-/// `WithHashSet` of one dep is `MULTI`).
-const SINGLE: usize = 0b000;
-/// No deps.
-const EMPTY: usize = 0b010;
-/// The deps after [`GroupedDeps::compress`]: a [`PackedHeader`] and what follows it.
-const PACKED: usize = 0b100;
-/// Deps that can still grow: a `Box<GroupedDepsMulti>`.
-const MULTI: usize = 0b110;
-const KIND: usize = 0b110;
-/// Java's class is `GroupedDeps.WithHashSet`.
-const WITH_HASH_SET: usize = 0b001;
-const TAGS: usize = KIND | WITH_HASH_SET;
+/// The forms of [`GroupedDeps`]: eight bytes (a graph holds millions).
+enum Deps {
+    Empty {
+        with_hash_set: bool,
+    },
+    /// One dep. A `WithHashSet` of one dep is `Growing`.
+    Single(SkyKey),
+    /// The deps after [`GroupedDeps::compress`].
+    Packed(PackedDeps),
+    /// Deps that can still grow.
+    Growing {
+        with_hash_set: bool,
+        deps: CompactBox<GrowingDeps>,
+    },
+}
 
-const _: () = assert!(
-    size_of::<SkyKey>() == size_of::<NonNull<()>>()
-        && SkyKey::ALLOCATION_ALIGN > TAGS
-        && align_of::<GroupedDepsMulti>() > TAGS
-        && align_of::<PackedHeader>() > TAGS
-);
+const _: () = assert!(size_of::<GroupedDeps>() == 8);
+
+/// Owns one allocation of a [`PackedHeader`] and what follows it.
+struct PackedDeps(Compact<PackedHeader>);
 
 // SAFETY: owns `SkyKey`s and offsets, which are `Send` and `Sync`.
-unsafe impl Send for GroupedDeps {}
-unsafe impl Sync for GroupedDeps {}
+unsafe impl Send for PackedDeps {}
+unsafe impl Sync for PackedDeps {}
+
+impl PackedDeps {
+    fn new(keys: Vec<SkyKey>, group_ends: &[u32]) -> PackedDeps {
+        PackedDeps(Compact::new(PackedHeader::allocate(keys, group_ends)))
+    }
+
+    fn parts(&self) -> (&[SkyKey], &[u32]) {
+        // SAFETY: this value owns the list.
+        unsafe { PackedHeader::parts(self.0.get().as_ptr()) }
+    }
+
+    fn take(self) -> (Vec<SkyKey>, Vec<u32>) {
+        let this = std::mem::ManuallyDrop::new(self);
+        // SAFETY: `this` is not used again, nor dropped.
+        unsafe { this.free() }
+    }
+
+    /// # Safety
+    /// This value is not used, nor dropped, after the call.
+    unsafe fn free(&self) -> (Vec<SkyKey>, Vec<u32>) {
+        let list = self.0.get().as_ptr();
+        // SAFETY: the caller's.
+        unsafe {
+            self.0.release();
+            PackedHeader::take(list)
+        }
+    }
+}
+
+impl Drop for PackedDeps {
+    fn drop(&mut self) {
+        // SAFETY: dropped once.
+        drop(unsafe { self.free() });
+    }
+}
 
 /// The head of a compressed list, followed by `len` keys and then the end offset of each of
 /// `group_ends` groups (`u32`); no offsets means every key is its own singleton group.
-#[repr(C, align(8))]
+#[repr(C)]
 struct PackedHeader {
     len: u32,
     group_ends: u32,
@@ -145,54 +179,41 @@ impl PackedHeader {
     }
 }
 
-#[derive(Clone)]
-struct GroupedDepsMulti {
+#[derive(Clone, Default)]
+struct GrowingDeps {
     elements: Vec<SkyKey>,
     /// End offset of each group in `elements`. `None` means every element is its own singleton
     /// group (the common case for single-key `get_value` calls), avoiding any extra allocation.
     group_ends: Option<Vec<u32>>,
 }
 
-/// [`GroupedDeps`], taken apart.
-enum Owned {
-    Empty,
-    Single(SkyKey),
-    Multi(Box<GroupedDepsMulti>),
-}
-
 impl Default for GroupedDeps {
     fn default() -> Self {
-        GroupedDeps::from_owned(false, Owned::Empty)
+        GroupedDeps(Deps::Empty {
+            with_hash_set: false,
+        })
     }
 }
 
 impl Clone for GroupedDeps {
     fn clone(&self) -> Self {
-        let with_hash_set = self.is_with_hash_set();
-        match self.kind() {
-            EMPTY => GroupedDeps::from_owned(with_hash_set, Owned::Empty),
-            SINGLE => {
-                GroupedDeps::from_owned(with_hash_set, Owned::Single(self.as_slice()[0].clone()))
+        GroupedDeps(match &self.0 {
+            Deps::Empty { with_hash_set } => Deps::Empty {
+                with_hash_set: *with_hash_set,
+            },
+            Deps::Single(key) => Deps::Single(key.clone()),
+            Deps::Packed(packed) => {
+                let (keys, group_ends) = packed.parts();
+                Deps::Packed(PackedDeps::new(keys.to_vec(), group_ends))
             }
-            PACKED => {
-                let ptr = PackedHeader::allocate(
-                    self.as_slice().to_vec(),
-                    self.group_ends().unwrap_or_default(),
-                );
-                GroupedDeps::tagged(ptr.as_ptr().cast(), PACKED, with_hash_set)
-            }
-            _ => {
-                // SAFETY: the kind is `MULTI`, whose pointer is this box's.
-                let multi = unsafe { &*self.untagged().cast::<GroupedDepsMulti>() };
-                GroupedDeps::from_owned(with_hash_set, Owned::Multi(Box::new(multi.clone())))
-            }
-        }
-    }
-}
-
-impl Drop for GroupedDeps {
-    fn drop(&mut self) {
-        drop(self.take());
+            Deps::Growing {
+                with_hash_set,
+                deps,
+            } => Deps::Growing {
+                with_hash_set: *with_hash_set,
+                deps: deps.clone(),
+            },
+        })
     }
 }
 
@@ -241,110 +262,67 @@ impl GroupedDeps {
     /// `new GroupedDeps.WithHashSet()`.
     // Java: com/google/devtools/build/skyframe/GroupedDeps.java:531 GroupedDeps.WithHashSet
     pub fn with_hash_set() -> Self {
-        GroupedDeps::from_owned(true, Owned::Empty)
+        GroupedDeps(Deps::Empty {
+            with_hash_set: true,
+        })
     }
 
     /// `this instanceof GroupedDeps.WithHashSet`.
     pub fn is_with_hash_set(&self) -> bool {
-        self.0.addr().get() & WITH_HASH_SET != 0
-    }
-
-    fn tagged(ptr: *mut (), kind: usize, with_hash_set: bool) -> GroupedDeps {
-        let tags = kind | if with_hash_set { WITH_HASH_SET } else { 0 };
-        GroupedDeps(NonNull::new(ptr.map_addr(|a| a | tags)).expect("only `EMPTY` has no pointer"))
-    }
-
-    fn from_owned(with_hash_set: bool, deps: Owned) -> GroupedDeps {
-        let (ptr, kind) = match deps {
-            Owned::Empty => (std::ptr::null_mut(), EMPTY),
-            // SAFETY: a key is one word, the pointer to its allocation (asserted above).
-            Owned::Single(key) if !with_hash_set => (
-                unsafe { std::mem::transmute::<SkyKey, *mut ()>(key) },
-                SINGLE,
-            ),
-            Owned::Single(key) => {
-                let m = Box::new(GroupedDepsMulti {
-                    elements: vec![key],
-                    group_ends: None,
-                });
-                (Box::into_raw(m).cast(), MULTI)
-            }
-            Owned::Multi(m) => (Box::into_raw(m).cast(), MULTI),
-        };
-        GroupedDeps::tagged(ptr, kind, with_hash_set)
-    }
-
-    fn kind(&self) -> usize {
-        self.0.addr().get() & KIND
-    }
-
-    fn untagged(&self) -> *mut () {
-        self.0.as_ptr().map_addr(|a| a & !TAGS)
-    }
-
-    /// The deps, leaving none (and the class `GroupedDeps`).
-    fn take(&mut self) -> Owned {
-        let (kind, ptr) = (self.kind(), self.untagged());
-        self.0 = NonNull::new(std::ptr::without_provenance_mut(EMPTY)).expect("not zero");
-        // SAFETY: the kind tells what `from_owned` or `compress` took the pointer from; `self`
-        // does not own it any more.
-        unsafe {
-            match kind {
-                EMPTY => Owned::Empty,
-                SINGLE => Owned::Single(std::mem::transmute::<*mut (), SkyKey>(ptr)),
-                PACKED => {
-                    let (elements, ends) = PackedHeader::take(ptr.cast());
-                    Owned::Multi(Box::new(GroupedDepsMulti {
-                        elements,
-                        group_ends: (!ends.is_empty()).then_some(ends),
-                    }))
-                }
-                _ => Owned::Multi(Box::from_raw(ptr.cast())),
-            }
+        match self.0 {
+            Deps::Empty { with_hash_set } | Deps::Growing { with_hash_set, .. } => with_hash_set,
+            Deps::Single(_) | Deps::Packed(_) => false,
         }
     }
 
     fn as_slice(&self) -> &[SkyKey] {
-        let ptr = self.untagged();
-        match self.kind() {
-            EMPTY => &[],
-            // SAFETY: without a tag the word is the `SkyKey` that `from_owned` was given.
-            SINGLE => std::slice::from_ref(unsafe { &*std::ptr::from_ref(&self.0).cast() }),
-            // SAFETY: the kind tells what the pointer is; `self` owns it.
-            PACKED => unsafe { PackedHeader::parts(ptr.cast()).0 },
-            _ => unsafe { &(*ptr.cast::<GroupedDepsMulti>()).elements },
+        match &self.0 {
+            Deps::Empty { .. } => &[],
+            Deps::Single(key) => std::slice::from_ref(key),
+            Deps::Packed(packed) => packed.parts().0,
+            Deps::Growing { deps, .. } => &deps.elements,
         }
     }
 
     /// The end offset of each group in the keys, unless every key is its own group.
     fn group_ends(&self) -> Option<&[u32]> {
-        let ptr = self.untagged();
-        match self.kind() {
-            EMPTY | SINGLE => None,
-            // SAFETY: the kind tells what the pointer is; `self` owns it.
-            PACKED => Some(unsafe { PackedHeader::parts(ptr.cast()).1 }).filter(|e| !e.is_empty()),
-            _ => unsafe { (*ptr.cast::<GroupedDepsMulti>()).group_ends.as_deref() },
+        match &self.0 {
+            Deps::Empty { .. } | Deps::Single(_) => None,
+            Deps::Packed(packed) => Some(packed.parts().1).filter(|ends| !ends.is_empty()),
+            Deps::Growing { deps, .. } => deps.group_ends.as_deref(),
         }
     }
 
-    fn ensure_multi(&mut self) -> &mut GroupedDepsMulti {
-        if self.kind() != MULTI {
-            let with_hash_set = self.is_with_hash_set();
-            let multi = match self.take() {
-                Owned::Multi(m) => m,
-                Owned::Empty => Box::new(GroupedDepsMulti {
-                    elements: Vec::new(),
-                    group_ends: None,
-                }),
-                Owned::Single(key) => Box::new(GroupedDepsMulti {
-                    elements: vec![key],
-                    group_ends: None,
-                }),
-            };
-            *self = GroupedDeps::from_owned(with_hash_set, Owned::Multi(multi));
+    /// The deps, leaving none, as a list that can grow.
+    fn take(&mut self) -> GrowingDeps {
+        match std::mem::take(self).0 {
+            Deps::Empty { .. } => GrowingDeps::default(),
+            Deps::Single(key) => GrowingDeps {
+                elements: vec![key],
+                group_ends: None,
+            },
+            Deps::Packed(packed) => {
+                let (elements, ends) = packed.take();
+                GrowingDeps {
+                    elements,
+                    group_ends: (!ends.is_empty()).then_some(ends),
+                }
+            }
+            Deps::Growing { deps, .. } => CompactBox::into_inner(deps),
         }
-        // SAFETY: the kind is `MULTI`, whose pointer is this box's; `self` is borrowed mutably.
-        unsafe { &mut *self.untagged().cast() }
+    }
+
+    fn growing(&mut self) -> &mut GrowingDeps {
+        if !matches!(self.0, Deps::Growing { .. }) {
+            self.0 = Deps::Growing {
+                with_hash_set: self.is_with_hash_set(),
+                deps: CompactBox::new(self.take()),
+            };
+        }
+        match &mut self.0 {
+            Deps::Growing { deps, .. } => deps,
+            _ => unreachable!("set above"),
+        }
     }
 
     /// Shrinks the storage to its exact size when the node becomes done.
@@ -354,24 +332,20 @@ impl GroupedDeps {
     /// have none), with the same groups (performance, d52c52e1).
     // Java: com/google/devtools/build/skyframe/GroupedDeps.java:348 GroupedDeps.compress
     pub fn compress(&mut self) {
-        if self.kind() == PACKED {
+        if matches!(self.0, Deps::Packed(_) | Deps::Single(_)) {
             return;
         }
         // Java's compressed form is not a `GroupedDeps`, nor a `WithHashSet`.
-        *self = match self.take() {
-            Owned::Multi(mut m) => match m.elements.len() {
-                0 => GroupedDeps::from_owned(false, Owned::Empty),
-                1 => {
-                    let only = m.elements.pop().expect("len == 1");
-                    GroupedDeps::from_owned(false, Owned::Single(only))
-                }
-                _ => {
-                    let ends = m.group_ends.unwrap_or_default();
-                    let ptr = PackedHeader::allocate(m.elements, &ends);
-                    GroupedDeps::tagged(ptr.as_ptr().cast(), PACKED, false)
-                }
+        let mut deps = self.take();
+        self.0 = match deps.elements.len() {
+            0 => Deps::Empty {
+                with_hash_set: false,
             },
-            deps => GroupedDeps::from_owned(false, deps),
+            1 => Deps::Single(deps.elements.pop().expect("len == 1")),
+            _ => Deps::Packed(PackedDeps::new(
+                deps.elements,
+                &deps.group_ends.unwrap_or_default(),
+            )),
         };
     }
 
@@ -385,7 +359,7 @@ impl GroupedDeps {
             self.append_singleton(group.into_iter().next().expect("len == 1"));
             return;
         }
-        let m = self.ensure_multi();
+        let m = self.growing();
         if m.group_ends.is_none() {
             let mut ends: Vec<u32> = Vec::with_capacity(m.elements.len() + 1);
             ends.extend(1..=(m.elements.len() as u32));
@@ -440,11 +414,14 @@ impl GroupedDeps {
 
     // Java: com/google/devtools/build/skyframe/GroupedDeps.java:121 GroupedDeps.appendSingleton
     pub fn append_singleton(&mut self, key: SkyKey) {
-        if self.kind() == EMPTY {
-            *self = GroupedDeps::from_owned(self.is_with_hash_set(), Owned::Single(key));
+        if let Deps::Empty {
+            with_hash_set: false,
+        } = self.0
+        {
+            self.0 = Deps::Single(key);
             return;
         }
-        let m = self.ensure_multi();
+        let m = self.growing();
         m.elements.push(key);
         if let Some(ends) = &mut m.group_ends {
             ends.push(m.elements.len() as u32);

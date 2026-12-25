@@ -1,4 +1,4 @@
-//! An immutable, shared slice with a header value, behind one 8-byte pointer.
+//! An immutable, shared slice with a header value, behind one 4-byte pointer.
 //!
 //! PORT: no Java counterpart (performance). `Arc<[T]>` is two words at every holder,
 //! `Arc<Vec<T>>` two allocations; the small lists of variables, structures and command lines
@@ -11,6 +11,8 @@ use std::marker::PhantomData;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, Ordering, fence};
 
+use crate::compact::Compact;
+
 /// The start of the allocation; the items follow, at [`ThinSlice::items_offset`].
 #[repr(C)]
 struct Inner<H> {
@@ -21,7 +23,7 @@ struct Inner<H> {
 
 /// A shared `[T]` (as `Arc<[T]>`) of one word, with a value `H` before the items.
 pub struct ThinSlice<T, H = ()> {
-    ptr: NonNull<Inner<H>>,
+    ptr: Compact<Inner<H>>,
     owns: PhantomData<(Inner<H>, T)>,
 }
 
@@ -55,7 +57,7 @@ impl<T, H> ThinSlice<T, H> {
             items.set_len(0);
             std::ptr::copy_nonoverlapping(items.as_ptr(), Self::items(ptr), len);
             ThinSlice {
-                ptr,
+                ptr: Compact::new(ptr),
                 owns: PhantomData,
             }
         }
@@ -84,7 +86,7 @@ impl<T, H> ThinSlice<T, H> {
 
     fn inner(&self) -> &Inner<H> {
         // SAFETY: the allocation lives as long as a holder does.
-        unsafe { self.ptr.as_ref() }
+        unsafe { self.ptr.get().as_ref() }
     }
 
     pub fn header(&self) -> &H {
@@ -93,7 +95,9 @@ impl<T, H> ThinSlice<T, H> {
 
     pub fn as_slice(&self) -> &[T] {
         // SAFETY: `with_header` wrote `len` items there; they are not changed while shared.
-        unsafe { std::slice::from_raw_parts(Self::items(self.ptr), self.inner().len as usize) }
+        unsafe {
+            std::slice::from_raw_parts(Self::items(self.ptr.get()), self.inner().len as usize)
+        }
     }
 
     /// Whether both are the same object.
@@ -103,7 +107,7 @@ impl<T, H> ThinSlice<T, H> {
 
     /// The address of the object, its identity while it lives.
     pub fn address(&self) -> usize {
-        self.ptr.as_ptr() as usize
+        self.ptr.get().as_ptr() as usize
     }
 }
 
@@ -128,16 +132,14 @@ impl<T, H> Drop for ThinSlice<T, H> {
             return;
         }
         fence(Ordering::Acquire);
-        let len = self.inner().len as usize;
+        let (len, ptr) = (self.inner().len as usize, self.ptr.get());
         // SAFETY: this was the last holder; the contents are dropped once, and the layout is
         // that of the allocation.
         unsafe {
-            std::ptr::drop_in_place(std::ptr::slice_from_raw_parts_mut(
-                Self::items(self.ptr),
-                len,
-            ));
-            std::ptr::drop_in_place(&raw mut (*self.ptr.as_ptr()).header);
-            dealloc(self.ptr.as_ptr().cast(), Self::layout(len));
+            std::ptr::drop_in_place(std::ptr::slice_from_raw_parts_mut(Self::items(ptr), len));
+            std::ptr::drop_in_place(&raw mut (*ptr.as_ptr()).header);
+            self.ptr.release();
+            dealloc(ptr.as_ptr().cast(), Self::layout(len));
         }
     }
 }
@@ -186,7 +188,7 @@ mod tests {
 
     #[test]
     fn a_thin_slice_is_its_items_and_header() {
-        assert_eq!(std::mem::size_of::<Option<ThinSlice<String, u64>>>(), 8);
+        assert_eq!(std::mem::size_of::<Option<ThinSlice<String, u64>>>(), 4);
         let a = ThinSlice::with_header(7u64, vec!["a".to_owned(), "b".to_owned()]);
         let b = a.clone();
         assert!(ThinSlice::ptr_eq(&a, &b));

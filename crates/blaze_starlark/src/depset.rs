@@ -64,6 +64,7 @@ use allocative::Allocative;
 use blaze_collect::NestedSet;
 use blaze_collect::NestedSetBuilder;
 use blaze_collect::Order;
+use blaze_util::compact::Compact;
 use starlark::any::ProvidesStaticType;
 use starlark::coerce::Coerce;
 use starlark::environment::GlobalsBuilder;
@@ -95,6 +96,7 @@ use starlark::values::none::NoneOr;
 use starlark::values::starlark_value;
 use starlark::values::tuple::TupleRef;
 use starlark_map::small_set::SmallSet;
+use std::num::NonZeroU32;
 
 use crate::structs::DeeplyImmutable;
 use crate::structs::is_immutable;
@@ -598,8 +600,8 @@ impl ElemType {
 /// An element type that sets were kept for ([`NestedSetCache`]).
 struct SetType {
     elem: TypeId,
-    /// Drops the counted reference at an address.
-    drop: unsafe fn(NonNull<()>),
+    /// Drops a counted reference.
+    drop: unsafe fn(Compact<()>),
 }
 
 static SET_TYPES: [OnceLock<SetType>; 256] = [const { OnceLock::new() }; 256];
@@ -608,7 +610,7 @@ static SET_TYPES: [OnceLock<SetType>; 256] = [const { OnceLock::new() }; 256];
 fn set_type<E: Send + Sync + 'static>() -> usize {
     /// # Safety
     /// See [`NestedSet::from_erased`].
-    unsafe fn drop_set<E>(ptr: NonNull<()>) {
+    unsafe fn drop_set<E>(ptr: Compact<()>) {
         // SAFETY: the caller's.
         drop(unsafe { NestedSet::<E>::from_erased(ptr) });
     }
@@ -625,9 +627,9 @@ fn set_type<E: Send + Sync + 'static>() -> usize {
         .expect("fewer than 256 element types")
 }
 
-/// One word of a [`NestedSetCache`]: null, or an address with a tag in its top 16 bits (zero in
-/// every x86-64 user address): `SET_TAG` plus the element type of the set at the address, or
-/// `MORE_TAG` for a [`MoreSets`].
+/// One word of a [`NestedSetCache`]: null, or a tag in its top 16 bits (zero in every x86-64 user
+/// address) and below it, for `SET_TAG` plus the element type of a set, the set's reference
+/// ([`NestedSet::into_erased`]), or for `MORE_TAG` the address of a [`MoreSets`].
 type SetWord = *mut ();
 
 const TAG_SHIFT: u32 = 48;
@@ -637,6 +639,19 @@ const MORE_TAG: usize = 0xffff;
 fn tagged(ptr: *mut (), tag: usize) -> SetWord {
     assert!(ptr.addr() >> TAG_SHIFT == 0, "a user-space address");
     ptr.map_addr(|a| a | tag << TAG_SHIFT)
+}
+
+fn tagged_set(set: Compact<()>, tag: usize) -> SetWord {
+    tagged(
+        std::ptr::without_provenance_mut(set.to_bits().get() as usize),
+        tag,
+    )
+}
+
+/// The reference in a word of [`tagged_set`].
+fn untagged_set(word: SetWord) -> Compact<()> {
+    let bits = NonZeroU32::new(untagged(word).addr() as u32);
+    Compact::from_bits(bits.expect("a reference to a set"))
 }
 
 fn tag_of(word: SetWord) -> usize {
@@ -687,7 +702,7 @@ impl Drop for NestedSetCache {
                 .get()
                 .expect("a tag names a type of the table");
             // SAFETY: the word holds a counted reference to a set of that element type.
-            unsafe { (of_type.drop)(NonNull::new_unchecked(untagged(set))) };
+            unsafe { (of_type.drop)(untagged_set(set)) };
         }
     }
 }
@@ -719,9 +734,8 @@ impl NestedSetCache {
             }
             if tag_of(set) == tag {
                 // SAFETY: the tag names the element type; the cache keeps its own reference.
-                let held = ManuallyDrop::new(unsafe {
-                    NestedSet::<E>::from_erased(NonNull::new_unchecked(untagged(set)))
-                });
+                let held =
+                    ManuallyDrop::new(unsafe { NestedSet::<E>::from_erased(untagged_set(set)) });
                 return Some(NestedSet::clone(&held));
             }
             if word.is_null() {
@@ -749,10 +763,7 @@ impl NestedSetCache {
             if let Some(existing) = unsafe { Self::find(old) } {
                 return existing;
             }
-            let held = tagged(
-                set.clone().into_erased().as_ptr(),
-                set_type::<E>() + SET_TAG,
-            );
+            let held = tagged_set(set.clone().into_erased(), set_type::<E>() + SET_TAG);
             let new = if old.is_null() {
                 held
             } else {
@@ -773,9 +784,7 @@ impl NestedSetCache {
                         if !old.is_null() {
                             drop(Box::from_raw(untagged(new).cast::<MoreSets>()));
                         }
-                        drop(NestedSet::<E>::from_erased(NonNull::new_unchecked(
-                            untagged(held),
-                        )));
+                        drop(NestedSet::<E>::from_erased(untagged_set(held)));
                     }
                     old = current;
                 }

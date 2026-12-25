@@ -1,9 +1,9 @@
 //! Ports of `lib/actions/ArtifactOwner.java`, `ActionLookupKey.java` and `ActionLookupData.java`.
 
+use blaze_util::compact::CompactDyn;
 use std::any::Any;
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
 
 use blaze_cmdline::Label;
 
@@ -56,11 +56,11 @@ pub trait ActionLookupKey: Send + Sync + fmt::Debug + fmt::Display + Any {
 
 /// Shared handle to an [`ActionLookupKey`] with Java's `equals`/`hashCode`.
 #[derive(Clone)]
-pub struct ActionLookupKeyRef(pub Arc<dyn ActionLookupKey>);
+pub struct ActionLookupKeyRef(pub CompactDyn<dyn ActionLookupKey>);
 
 impl ActionLookupKeyRef {
     pub fn new<K: ActionLookupKey>(key: K) -> ActionLookupKeyRef {
-        ActionLookupKeyRef(Arc::new(key))
+        ActionLookupKeyRef(CompactDyn::new(key, |k| k))
     }
 }
 
@@ -73,7 +73,7 @@ impl std::ops::Deref for ActionLookupKeyRef {
 
 impl PartialEq for ActionLookupKeyRef {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || self.0.key_equals(&*other.0)
+        CompactDyn::ptr_eq(&self.0, &other.0) || self.0.key_equals(&*other.0)
     }
 }
 

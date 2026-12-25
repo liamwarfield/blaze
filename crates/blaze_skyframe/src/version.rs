@@ -1,5 +1,6 @@
 //! Port of `Version`, `IntVersion` and `NodeVersion`.
 
+use blaze_util::compact::Compact;
 use std::fmt;
 
 /// A Version defines a value in a version tree used in persistent data structures. See
@@ -159,45 +160,56 @@ impl fmt::Debug for IntVersion {
 // Java: com/google/devtools/build/skyframe/NodeVersion.java:22 NodeVersion
 // Java: com/google/devtools/build/skyframe/NodeVersion.java:53 NodeVersion.ChangePruned
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct NodeVersion(&'static (Version, Version));
+pub struct NodeVersion(Compact<(Version, Version)>);
 
 /// The interned pair of the two versions.
 // PORT: no Java counterpart (performance).
-fn intern(last_changed: Version, last_evaluated: Version) -> &'static (Version, Version) {
+fn intern(last_changed: Version, last_evaluated: Version) -> Compact<(Version, Version)> {
     type Pair = &'static (Version, Version);
     thread_local! {
         /// Nearly every node of an evaluation has the same pair.
-        static LAST: std::cell::Cell<Option<Pair>> = const { std::cell::Cell::new(None) };
+        static LAST: std::cell::Cell<Option<(Pair, Compact<(Version, Version)>)>> = const { std::cell::Cell::new(None) };
     }
-    static PAIRS: std::sync::LazyLock<parking_lot::Mutex<blaze_util::FastHashSet<Pair>>> =
-        std::sync::LazyLock::new(Default::default);
+    static PAIRS: std::sync::LazyLock<
+        parking_lot::Mutex<blaze_util::FastHashMap<Pair, Compact<(Version, Version)>>>,
+    > = std::sync::LazyLock::new(Default::default);
     let pair = (last_changed, last_evaluated);
-    if let Some(last) = LAST.get()
+    if let Some((last, word)) = LAST.get()
         && *last == pair
     {
-        return last;
+        return word;
     }
     let mut pairs = PAIRS.lock();
-    let interned = match pairs.get(&pair) {
-        Some(known) => *known,
+    let interned = match pairs.get_key_value(&pair) {
+        Some((known, word)) => (*known, *word),
         None => {
             let new: Pair = Box::leak(Box::new(pair));
-            pairs.insert(new);
-            new
+            let word = Compact::new(std::ptr::NonNull::from(new));
+            pairs.insert(new, word);
+            (new, word)
         }
     };
     LAST.set(Some(interned));
-    interned
+    interned.1
 }
 
 impl NodeVersion {
+    fn new(last_changed: Version, last_evaluated: Version) -> NodeVersion {
+        NodeVersion(intern(last_changed, last_evaluated))
+    }
+
+    fn pair(&self) -> &'static (Version, Version) {
+        // SAFETY: `intern` leaked the pair.
+        unsafe { self.0.get().as_ref() }
+    }
+
     /// Returns the last version at which a node's value changed.
     ///
     /// In `NodeEntry.setValue` it may be determined that the value being set is the same as the
     /// already-stored value. In that case, the last changed version will remain the same.
     // Java: com/google/devtools/build/skyframe/NodeVersion.java:30 NodeVersion.lastChanged
     pub fn last_changed(&self) -> &Version {
-        &self.0.0
+        &self.pair().0
     }
 
     /// Returns the last version a `NodeEntry` was evaluated at, even if it re-evaluated to the
@@ -208,24 +220,24 @@ impl NodeVersion {
     /// [`Version::at_most`] this version, even if `lastChanged` is lower.
     // Java: com/google/devtools/build/skyframe/NodeVersion.java:40 NodeVersion.lastEvaluated
     pub fn last_evaluated(&self) -> &Version {
-        &self.0.1
+        &self.pair().1
     }
 
     // Java: com/google/devtools/build/skyframe/NodeVersion.java:42 NodeVersion.of
     pub fn of(last_changed: Version, last_evaluated: Version) -> NodeVersion {
-        NodeVersion(intern(last_changed, last_evaluated))
+        NodeVersion::new(last_changed, last_evaluated)
     }
 }
 
 impl From<Version> for NodeVersion {
     fn from(v: Version) -> Self {
-        NodeVersion(intern(v.clone(), v))
+        NodeVersion::new(v.clone(), v)
     }
 }
 
 impl fmt::Debug for NodeVersion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (last_changed, last_evaluated) = self.0;
+        let (last_changed, last_evaluated) = self.pair();
         if last_changed == last_evaluated {
             return fmt::Debug::fmt(last_changed, f);
         }

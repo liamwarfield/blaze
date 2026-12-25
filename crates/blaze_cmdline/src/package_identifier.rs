@@ -3,11 +3,12 @@
 use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
+use blaze_util::compact::CompactArc;
 use blaze_vfs::PathFragment;
 
-use crate::interner::{WeakInterner, stable_hash};
+use crate::interner::{Interned, WeakInterner, stable_hash};
 use crate::label_constants::{EXPERIMENTAL_EXTERNAL_PATH_PREFIX, EXTERNAL_PATH_PREFIX};
 use crate::label_parser::{LabelParserParts, syntax_error};
 use crate::label_syntax_exception::LabelSyntaxException;
@@ -20,13 +21,13 @@ use crate::repository_name::{MAIN, RepositoryName};
 /// Interned (weakly, like Java's `SkyKeyInterner`), immutable, cheap to clone, `Send + Sync`.
 // Java: com/google/devtools/build/lib/cmdline/PackageIdentifier.java:49 PackageIdentifier
 #[derive(Clone)]
-pub struct PackageIdentifier(Arc<PackageIdentifierInner>);
+pub struct PackageIdentifier(CompactArc<PackageIdentifierInner>);
 
 struct PackageIdentifierInner {
     repository: RepositoryName,
     pkg_name: PathFragment,
     /// Precomputed hash code over repository and pkgName.
-    hash: u64,
+    hash: u32,
 }
 
 // Java: com/google/devtools/build/lib/cmdline/PackageIdentifier.java:275 PackageIdentifier.equals
@@ -39,6 +40,12 @@ impl PartialEq for PackageIdentifierInner {
 }
 
 impl Eq for PackageIdentifierInner {}
+
+impl Interned for PackageIdentifierInner {
+    fn interned_hash(&self) -> u32 {
+        self.hash
+    }
+}
 
 // Java: com/google/devtools/build/lib/cmdline/PackageIdentifier.java:50 PackageIdentifier.interner
 static INTERNER: LazyLock<WeakInterner<PackageIdentifierInner>> = LazyLock::new(WeakInterner::new);
@@ -69,7 +76,7 @@ impl PackageIdentifier {
             pkg_name,
             hash,
         };
-        PackageIdentifier(INTERNER.intern(hash, inner))
+        PackageIdentifier(INTERNER.intern(inner))
     }
 
     /// Creates a package identifier from known-valid strings.
@@ -241,10 +248,10 @@ impl PackageIdentifier {
 
     /// Java reference equality.
     pub fn ptr_eq(a: &PackageIdentifier, b: &PackageIdentifier) -> bool {
-        Arc::ptr_eq(&a.0, &b.0)
+        CompactArc::ptr_eq(&a.0, &b.0)
     }
 
-    pub(crate) fn cached_hash(&self) -> u64 {
+    pub(crate) fn cached_hash(&self) -> u32 {
         self.0.hash
     }
 }
@@ -273,7 +280,7 @@ impl fmt::Debug for PackageIdentifier {
 // Java: com/google/devtools/build/lib/cmdline/PackageIdentifier.java:275 PackageIdentifier.equals
 impl PartialEq for PackageIdentifier {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
+        CompactArc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
     }
 }
 
@@ -282,7 +289,7 @@ impl Eq for PackageIdentifier {}
 // Java: com/google/devtools/build/lib/cmdline/PackageIdentifier.java:289 PackageIdentifier.hashCode
 impl Hash for PackageIdentifier {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        state.write_u64(self.0.hash);
+        state.write_u32(self.0.hash);
     }
 }
 
@@ -290,7 +297,7 @@ impl Hash for PackageIdentifier {
 impl Ord for PackageIdentifier {
     fn cmp(&self, that: &Self) -> Ordering {
         // Fast-paths for the common case of the same package or a package in the same repository.
-        if Arc::ptr_eq(&self.0, &that.0) {
+        if CompactArc::ptr_eq(&self.0, &that.0) {
             return Ordering::Equal;
         }
         if RepositoryName::ptr_eq(&self.0.repository, &that.0.repository) {

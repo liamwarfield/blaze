@@ -1,9 +1,9 @@
 //! Port of `lib/actions/ArtifactRoot.java`.
 
+use blaze_util::compact::CompactArc;
 use std::cell::RefCell;
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
 
 use blaze_cmdline::label_constants::EXTERNAL_REPOSITORY_LOCATION;
 use blaze_util::check_argument;
@@ -39,7 +39,7 @@ pub enum RootType {
 // PORT: Java interns roots (weak interner); `Arc` sharing plus structural equality gives the same
 // observable behaviour.
 #[derive(Clone)]
-pub struct ArtifactRoot(Arc<ArtifactRootInner>);
+pub struct ArtifactRoot(CompactArc<ArtifactRootInner>);
 
 struct ArtifactRootInner {
     root: Root,
@@ -138,7 +138,7 @@ impl ArtifactRoot {
     }
 
     fn new(root: Root, exec_path: PathFragment, root_type: RootType) -> ArtifactRoot {
-        ArtifactRoot(Arc::new(ArtifactRootInner {
+        ArtifactRoot(CompactArc::new(ArtifactRootInner {
             root,
             exec_path,
             root_type,
@@ -217,7 +217,7 @@ fn is_output_root_type(root_type: RootType) -> bool {
 // Java: com/google/devtools/build/lib/actions/ArtifactRoot.java:286 ArtifactRoot.equals
 impl PartialEq for ArtifactRoot {
     fn eq(&self, r: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &r.0)
+        CompactArc::ptr_eq(&self.0, &r.0)
             || (self.0.root == r.0.root
                 && self.0.exec_path == r.0.exec_path
                 && self.0.root_type == r.0.root_type)

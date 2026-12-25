@@ -10,6 +10,7 @@ use crate::node_entry::{DependencyState, DirtyType, MarkedDirtyResult, NodeValue
 use crate::reverse_deps_utility::ReverseDepsUtility;
 use crate::value_with_metadata::ValueWithMetadata;
 use crate::version::{NodeVersion, Version};
+use blaze_util::compact::CompactBox;
 use blaze_util::{check_argument, check_state};
 use indexmap::IndexSet;
 use std::collections::HashSet;
@@ -127,7 +128,7 @@ impl NonIncrementalInMemoryNodeEntry {
         let dirty_building_state = self
             .base
             .dirty_building_state
-            .get_or_insert_with(|| Box::new(NonIncrementalBuildingState::new()));
+            .get_or_insert_with(|| CompactBox::new(NonIncrementalBuildingState::new()));
         if let Some(reverse_dep) = reverse_dep {
             dirty_building_state.add_reverse_dep(reverse_dep);
         }
@@ -159,6 +160,7 @@ impl NonIncrementalInMemoryNodeEntry {
             .base
             .dirty_building_state
             .take()
+            .map(CompactBox::into_inner)
             .expect("NullPointerException: dirtyBuildingState");
         let rewound_value = old.base.get_last_build_value().cloned();
         let mut new_building_state = match rewound_value {
@@ -168,7 +170,7 @@ impl NonIncrementalInMemoryNodeEntry {
         new_building_state.reverse_deps = old.reverse_deps;
         new_building_state.base.mark_rebuilding();
         new_building_state.base.start_evaluating();
-        self.base.dirty_building_state = Some(Box::new(new_building_state));
+        self.base.dirty_building_state = Some(CompactBox::new(new_building_state));
     }
 
     // Java: com/google/devtools/build/skyframe/NonIncrementalInMemoryNodeEntry.java:130 NonIncrementalInMemoryNodeEntry.getResetDirectDeps
@@ -190,8 +192,9 @@ impl NonIncrementalInMemoryNodeEntry {
             return None; // Rewinding errors is no-op.
         }
         let value = self.base.value.take().expect("done");
-        self.base.dirty_building_state =
-            Some(Box::new(NonIncrementalBuildingState::new_rewound(value)));
+        self.base.dirty_building_state = Some(CompactBox::new(
+            NonIncrementalBuildingState::new_rewound(value),
+        ));
         Some(MarkedDirtyResult::for_rewinding())
     }
 

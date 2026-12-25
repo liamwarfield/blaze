@@ -3,7 +3,7 @@
 //! `<name>_edgeless`).
 
 use super::*;
-use crate::in_memory_graph::{InMemoryGraphImpl, Node};
+use crate::in_memory_graph::{InMemoryGraphImpl, Node, NodeRef};
 use crate::node_entry::{DependencyState, DirtyType, NodeEntry};
 use crate::value_with_metadata::ValueWithMetadata;
 use crate::version::{IntVersion, Version};
@@ -73,8 +73,8 @@ fn create_if_absent_batch_impl(kind: GraphKind) {
     let batch = graph.create_if_absent_batch([&cat, &dog]);
     let cat_node = graph.get_if_present(&cat).expect("cat");
     let dog_node = graph.get_if_present(&dog).expect("dog");
-    assert!(Arc::ptr_eq(&batch[0], &cat_node));
-    assert!(Arc::ptr_eq(&batch[1], &dog_node));
+    assert!(NodeRef::ptr_eq(&batch[0], &cat_node));
+    assert!(NodeRef::ptr_eq(&batch[1], &dog_node));
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/GraphTest.java:134 GraphTest.createIfAbsentBatch_interveningCallToRemove
@@ -99,8 +99,8 @@ fn get_batch_and_get_batch_map_consistency_impl(kind: GraphKind) {
     let dog_entry = graph.get_if_present(&dog).expect("dog");
     let batch_map = graph.get_batch_map(&keys);
     assert_eq!(batch_map.len(), 2);
-    assert!(Arc::ptr_eq(&batch_map[0].1, &cat_entry));
-    assert!(Arc::ptr_eq(&batch_map[1].1, &dog_entry));
+    assert!(NodeRef::ptr_eq(&batch_map[0].1, &cat_entry));
+    assert!(NodeRef::ptr_eq(&batch_map[1].1, &dog_entry));
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/GraphTest.java:161 GraphTest.createIfAbsentBatchConcurrentWithGet
@@ -435,7 +435,7 @@ fn test_done_to_dirty_impl(kind: GraphKind, batch_method: BatchMethod) {
         let (graph3, make3, get_batch3) = (graph.clone(), make_batch.clone(), get_batch.clone());
         threads.push(std::thread::spawn(move || {
             make3.wait("make batch");
-            let result: Vec<Arc<Node>> = match batch_method {
+            let result: Vec<NodeRef> = match batch_method {
                 BatchMethod::GetBatch => batch
                     .iter()
                     .map(|k| graph3.get_if_present(k).expect("present"))

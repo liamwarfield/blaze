@@ -577,12 +577,12 @@ fn get_tree_file_artifact(
     let blaze_actions::ArtifactOwner::ActionLookupKey(owner) = tree.get_artifact_owner() else {
         panic!("the tree's owner is an ActionLookupKey");
     };
-    let key = blaze_actions::ActionLookupKeyRef(std::sync::Arc::new(
+    let key = blaze_actions::ActionLookupKeyRef::new(
         blaze_sky_exec::action_template_expansion_value::ActionTemplateExpansionValue::key(
             owner,
             tree.get_generating_action_key().get_action_index(),
         ),
-    ));
+    );
     let tree_file_artifact = blaze_actions::Artifact::create_template_expansion_output(
         tree,
         blaze_vfs::PathFragment::create(relative_file_path),

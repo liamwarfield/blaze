@@ -9,8 +9,9 @@ use crate::value_with_metadata::{MetadataView, StoredReportable, ValueWithMetada
 use crate::version::Version;
 use crate::{SkyKey, SkyValue};
 use blaze_collect::NestedSet;
-use blaze_util::{FastBuildHasher, FastHashMap, check_state};
-use parking_lot::{Condvar, Mutex, MutexGuard};
+use blaze_util::compact::{CompactArc, CompactBox};
+use blaze_util::{FastBuildHasher, check_state};
+use parking_lot::{Mutex, MutexGuard};
 use std::fmt;
 use std::hash::BuildHasher;
 use std::sync::Arc;
@@ -114,7 +115,7 @@ impl DoneEntry {
         };
         DoneEntry {
             kind: DoneKind::Committed,
-            value: value.get_value().cloned(),
+            value: value.get_value(),
             error,
             events,
             version,
@@ -161,11 +162,17 @@ impl fmt::Debug for DoneEntry {
 
 /// The node of the graph: Java's `InMemoryNodeEntry` (whose `synchronized` is this lock) plus the
 /// blocking engine's per-evaluation state.
+///
+/// Threads wait for its outcome with [`Node::wait`].
 pub(crate) struct Node {
+    /// The key of the entry too; here it is read without the lock.
+    key: SkyKey,
     state: Mutex<NodeState>,
-    /// Notified when [`NodeState::outcome`] is set.
-    done: Condvar,
 }
+
+/// PORT: a node is counted as Java's garbage collector would track it, in four bytes at each
+/// holder (performance).
+pub(crate) type NodeRef = CompactArc<Node>;
 
 /// Boxed in-flight / non-committed evaluation state of a [`NodeState`].
 ///
@@ -240,7 +247,7 @@ pub(crate) struct NodeState {
     /// reconstructed on demand from `entry`).
     pub(crate) committed_outcome: bool,
     /// PORT: blocking engine. Boxed in-flight / non-committed state; `None` for committed nodes.
-    pub(crate) inflight: Option<Box<InFlightState>>,
+    pub(crate) inflight: Option<CompactBox<InFlightState>>,
     /// PORT: blocking engine (reviews O-2 and R-1 of 2026-12-12). Counts the claims of the node:
     /// each [`NodeState::claim`] that starts a new one adds one. A claim's thread reads it when
     /// it starts computing ([`NodeState::claim_generation`]) and passes it to
@@ -251,12 +258,13 @@ pub(crate) struct NodeState {
     /// or a registration under the first claim would read the second as the same one (review
     /// R-1 of 2026-12-12). It fits in the padding after `committed_outcome`.
     claims: u32,
+    /// The threads in [`Node::wait`].
+    waiters: u16,
 }
 
 impl NodeState {
     fn inflight_mut(&mut self) -> &mut InFlightState {
-        self.inflight
-            .get_or_insert_with(|| Box::new(InFlightState::default()))
+        self.inflight.get_or_insert_with(CompactBox::default)
     }
 
     fn gc_inflight(&mut self) {
@@ -489,21 +497,74 @@ fn run_publication_decided_hook_for_testing() {
 }
 
 impl Node {
-    fn new(entry: InMemoryNodeEntry) -> Arc<Node> {
-        Arc::new(Node {
+    fn new(key: SkyKey, entry: InMemoryNodeEntry) -> NodeRef {
+        NodeRef::new(Node {
+            key,
             state: Mutex::new(NodeState {
                 entry,
                 committed_outcome: false,
                 inflight: None,
                 claims: 0,
+                waiters: 0,
             }),
-            done: Condvar::new(),
         })
     }
 
     /// Java: entering a `synchronized` method of the entry.
     pub(crate) fn lock(&self) -> MutexGuard<'_, NodeState> {
         self.state.lock()
+    }
+
+    /// Waits for a [`Self::wake`], or until `deadline`; true if that came first. The lock is
+    /// released while the thread waits.
+    ///
+    /// PORT: no Java counterpart (performance): a condition variable without a field in each
+    /// node. As `parking_lot::Condvar`, a thread waits in the process's one table of waiting
+    /// threads under an address, here the node's; the number of them is under the lock.
+    fn wait(
+        &self,
+        state: &mut MutexGuard<'_, NodeState>,
+        deadline: Option<std::time::Instant>,
+    ) -> bool {
+        state.waiters = state.waiters.checked_add(1).expect("fewer threads");
+        // SAFETY: the key is an address inside this node, which nothing else parks on (the
+        // mutex parks on its own, first, byte: see `parking_key`). The callbacks take no lock
+        // of the table: `validate` and `timed_out` do nothing, and `before_sleep` releases the
+        // mutex that this thread holds, as the interface of `park` allows. The thread is in the
+        // table before the mutex is released, so a `wake` after that finds it.
+        let result = unsafe {
+            parking_lot_core::park(
+                self.parking_key(),
+                || true,
+                || self.state.force_unlock(),
+                |_, _| (),
+                parking_lot_core::DEFAULT_PARK_TOKEN,
+                deadline,
+            )
+        };
+        // `state` stands for the lock again.
+        std::mem::forget(self.state.lock());
+        state.waiters -= 1;
+        result == parking_lot_core::ParkResult::TimedOut
+    }
+
+    /// Releases the lock and wakes the threads that wait for this node.
+    fn wake(&self, state: MutexGuard<'_, NodeState>) {
+        let waiters = state.waiters;
+        drop(state);
+        if waiters > 0 {
+            // SAFETY: as in `wait`.
+            unsafe {
+                parking_lot_core::unpark_all(
+                    self.parking_key(),
+                    parking_lot_core::DEFAULT_UNPARK_TOKEN,
+                );
+            }
+        }
+    }
+
+    fn parking_key(&self) -> usize {
+        std::ptr::from_ref(&self.key).addr()
     }
 
     /// Whether the node is done without allocating a snapshot.
@@ -526,8 +587,7 @@ impl Node {
     pub(crate) fn publish_outcome(&self, outcome: Arc<DoneEntry>) {
         let mut state = self.state.lock();
         Self::publish_locked(&mut state, outcome);
-        drop(state);
-        self.done.notify_all();
+        self.wake(state);
     }
 
     /// [`Node::publish_outcome`] on the node's state, under a hold of its lock that the caller
@@ -611,8 +671,7 @@ impl Node {
             );
             state.inflight_mut().superseded_unpublished -= 1;
             state.gc_inflight();
-            drop(state);
-            self.done.notify_all();
+            self.wake(state);
             return;
         }
         if state.owner().is_some_and(|owner| owner != me) {
@@ -629,8 +688,7 @@ impl Node {
             run_publication_decided_hook_for_testing();
             Self::publish_locked(&mut state, outcome);
         }
-        drop(state);
-        self.done.notify_all();
+        self.wake(state);
     }
 
     /// Blocks until the claim of the generation `generation`, if it committed the node, and
@@ -640,7 +698,7 @@ impl Node {
     pub(crate) fn wait_for_signals_of_claim(&self, generation: u32) {
         let mut state = self.state.lock();
         while state.claim_signals_pending(generation) {
-            self.done.wait(&mut state);
+            self.wait(&mut state, None);
         }
     }
 
@@ -675,7 +733,7 @@ impl Node {
                 .as_deref()
                 .is_some_and(|i| i.superseded_unpublished > 0)
             {
-                self.done.wait(&mut state);
+                self.wait(&mut state, None);
                 continue;
             }
             if let Some(outcome) = state.outcome_entry() {
@@ -690,7 +748,7 @@ impl Node {
                 return OutcomeWait::Stopped;
             }
             if check_cycle.load(std::sync::atomic::Ordering::SeqCst)
-                || self.done.wait_until(&mut state, deadline).timed_out()
+                || self.wait(&mut state, Some(deadline))
             {
                 // The outcome may have come with the timeout: read it before the check is due.
                 if !state.has_outcome() && state.owner().is_some() {
@@ -707,8 +765,7 @@ impl Node {
     ///
     /// PORT: no Java counterpart (blocking engine, deleted in stage 7; erratum 13).
     pub(crate) fn wake_waiters(&self) {
-        drop(self.state.lock());
-        self.done.notify_all();
+        self.wake(self.state.lock());
     }
 
     /// Waits until this node has an outcome in this evaluation, or `stop` says the wait ends
@@ -741,7 +798,7 @@ impl Node {
             if stop() {
                 return OutcomeWait::Stopped;
             }
-            self.done.wait_for(&mut state, poll);
+            self.wait(&mut state, Some(std::time::Instant::now() + poll));
         }
     }
 }
@@ -765,6 +822,43 @@ pub(crate) enum OutcomeWait {
 /// PORT: no Java counterpart (performance, d52c52e1): the number of shards of the node map.
 const SHARDS: usize = 128;
 
+/// The nodes of a shard by their keys.
+///
+/// PORT: no Java counterpart (performance): a node has its key, so the table holds the nodes
+/// only, in four bytes each.
+#[derive(Default)]
+struct NodeMap(hashbrown::HashTable<NodeRef>);
+
+impl NodeMap {
+    fn hash(key: &SkyKey) -> u64 {
+        blaze_util::fast_hash_one(key)
+    }
+
+    fn get(&self, key: &SkyKey) -> Option<&NodeRef> {
+        self.0.find(Self::hash(key), |n| n.key == *key)
+    }
+
+    /// Adds the node of a key that has none.
+    fn insert_absent(&mut self, node: NodeRef) {
+        let hash = Self::hash(&node.key);
+        self.0.insert_unique(hash, node, |n| Self::hash(&n.key));
+    }
+
+    fn remove(&mut self, key: &SkyKey) {
+        if let Ok(node) = self.0.find_entry(Self::hash(key), |n| n.key == *key) {
+            node.remove();
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &NodeRef> {
+        self.0.iter()
+    }
+
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
 /// A weak reference to an evaluator's graph, for readers that sample it while other code
 /// evaluates (Java code that holds the `InMemoryGraph` itself, as the profiler's
 /// `SkyframeCountsCollector` does).
@@ -774,7 +868,7 @@ const SHARDS: usize = 128;
 /// reads as empty.
 #[derive(Clone)]
 pub struct InMemoryGraphHandle {
-    shards: std::sync::Weak<Vec<Mutex<FastHashMap<SkyKey, Arc<Node>>>>>,
+    shards: std::sync::Weak<Vec<Mutex<NodeMap>>>,
     /// The graph's hasher, which chooses a key's shard ([`InMemoryGraphImpl::shard`]).
     hasher: FastBuildHasher,
 }
@@ -787,10 +881,10 @@ impl InMemoryGraphHandle {
             return;
         };
         for shard in shards.iter() {
-            let nodes: Vec<(SkyKey, Arc<Node>)> = shard
+            let nodes: Vec<(SkyKey, NodeRef)> = shard
                 .lock()
                 .iter()
-                .map(|(k, n)| (k.clone(), n.clone()))
+                .map(|n| (n.key.clone(), n.clone()))
                 .collect();
             for (key, node) in nodes {
                 let done = node.lock().entry.is_done();
@@ -897,10 +991,10 @@ fn shard_index(hasher: &FastBuildHasher, key: &SkyKey) -> usize {
 /// by [`InMemoryGraphImpl::get_if_present`] and the reads of [`InMemoryGraphHandle`]. The shard
 /// lock is released before the node is returned.
 fn node_if_present(
-    shards: &[Mutex<FastHashMap<SkyKey, Arc<Node>>>],
+    shards: &[Mutex<NodeMap>],
     hasher: &FastBuildHasher,
     key: &SkyKey,
-) -> Option<Arc<Node>> {
+) -> Option<NodeRef> {
     shards[shard_index(hasher, key)].lock().get(key).cloned()
 }
 
@@ -917,7 +1011,7 @@ fn node_if_present(
 // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:55 InMemoryGraphImpl
 pub(crate) struct InMemoryGraphImpl {
     /// Shared with the [`InMemoryGraphHandle`]s of this graph (weakly).
-    shards: Arc<Vec<Mutex<FastHashMap<SkyKey, Arc<Node>>>>>,
+    shards: Arc<Vec<Mutex<NodeMap>>>,
     hasher: FastBuildHasher,
     keep_edges: bool,
     /// Test hook: Java's `NotifyingHelper` graph transformers (`graph_listener`); a new graph
@@ -930,11 +1024,7 @@ impl InMemoryGraphImpl {
     // Java: com/google/devtools/build/skyframe/InMemoryGraph.java:39 InMemoryGraph.createEdgeless
     pub(crate) fn new(keep_edges: bool) -> Self {
         InMemoryGraphImpl {
-            shards: Arc::new(
-                (0..SHARDS)
-                    .map(|_| Mutex::new(FastHashMap::default()))
-                    .collect(),
-            ),
+            shards: Arc::new((0..SHARDS).map(|_| Mutex::default()).collect()),
             hasher: FastBuildHasher::default(),
             keep_edges,
             listeners_for_testing: Default::default(),
@@ -951,7 +1041,7 @@ impl InMemoryGraphImpl {
     }
 
     #[inline]
-    fn shard(&self, key: &SkyKey) -> &Mutex<FastHashMap<SkyKey, Arc<Node>>> {
+    fn shard(&self, key: &SkyKey) -> &Mutex<NodeMap> {
         &self.shards[shard_index(&self.hasher, key)]
     }
 
@@ -962,17 +1052,17 @@ impl InMemoryGraphImpl {
 
     // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:150 InMemoryGraphImpl.get
     // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:299 InMemoryGraphImpl.getIfPresent
-    pub(crate) fn get_if_present(&self, key: &SkyKey) -> Option<Arc<Node>> {
+    pub(crate) fn get_if_present(&self, key: &SkyKey) -> Option<NodeRef> {
         node_if_present(&self.shards, &self.hasher, key)
     }
 
     /// Returns the graph's canonical `SkyKey` along with the node, so direct/reverse dep edges
     /// share a single `Arc` per unique key (mirrors Java's `SkyKeyInterner`).
-    pub(crate) fn get_if_present_canonical(&self, key: &SkyKey) -> Option<(SkyKey, Arc<Node>)> {
+    pub(crate) fn get_if_present_canonical(&self, key: &SkyKey) -> Option<(SkyKey, NodeRef)> {
         self.shard(key)
             .lock()
-            .get_key_value(key)
-            .map(|(k, n)| (k.clone(), n.clone()))
+            .get(key)
+            .map(|n| (n.key.clone(), n.clone()))
     }
 
     // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:195 InMemoryGraphImpl.newNodeEntry
@@ -985,12 +1075,12 @@ impl InMemoryGraphImpl {
     /// graph of tests, which tells the listener first ([`Self::create_if_absent_unnotified`] is
     /// the graph's own `createIfAbsent`).
     // Java: src/test/java/com/google/devtools/build/skyframe/NotifyingHelper.java:127 NotifyingHelper.NotifyingProcessableGraph.createIfAbsentBatch
-    pub(crate) fn create_if_absent(&self, sky_key: &SkyKey) -> Arc<Node> {
+    pub(crate) fn create_if_absent(&self, sky_key: &SkyKey) -> NodeRef {
         self.create_if_absent_canonical(sky_key).1
     }
 
     /// Like [`Self::create_if_absent`], also returning the canonical `SkyKey` stored in the graph.
-    pub(crate) fn create_if_absent_canonical(&self, sky_key: &SkyKey) -> (SkyKey, Arc<Node>) {
+    pub(crate) fn create_if_absent_canonical(&self, sky_key: &SkyKey) -> (SkyKey, NodeRef) {
         notify_graph_listener!(
             self,
             sky_key,
@@ -1005,20 +1095,20 @@ impl InMemoryGraphImpl {
     /// `Reason.REWINDING` calls its own `createIfAbsentBatch`): the graph listener of tests is not
     /// told (Java's notifying graph wraps only the evaluator's calls).
     // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:215 InMemoryGraphImpl.createIfAbsent
-    pub(crate) fn create_if_absent_unnotified(&self, sky_key: &SkyKey) -> Arc<Node> {
+    pub(crate) fn create_if_absent_unnotified(&self, sky_key: &SkyKey) -> NodeRef {
         self.create_if_absent_unnotified_canonical(sky_key).1
     }
 
     pub(crate) fn create_if_absent_unnotified_canonical(
         &self,
         sky_key: &SkyKey,
-    ) -> (SkyKey, Arc<Node>) {
+    ) -> (SkyKey, NodeRef) {
         let mut shard = self.shard(sky_key).lock();
-        if let Some((existing_key, node)) = shard.get_key_value(sky_key) {
-            return (existing_key.clone(), node.clone());
+        if let Some(node) = shard.get(sky_key) {
+            return (node.key.clone(), node.clone());
         }
-        let node = Node::new(self.new_node_entry(sky_key.clone()));
-        shard.insert(sky_key.clone(), node.clone());
+        let node = Node::new(sky_key.clone(), self.new_node_entry(sky_key.clone()));
+        shard.insert_absent(node.clone());
         (sky_key.clone(), node)
     }
 
@@ -1026,7 +1116,7 @@ impl InMemoryGraphImpl {
     pub(crate) fn create_if_absent_batch<'a>(
         &self,
         keys: impl IntoIterator<Item = &'a SkyKey>,
-    ) -> Vec<Arc<Node>> {
+    ) -> Vec<NodeRef> {
         keys.into_iter().map(|k| self.create_if_absent(k)).collect()
     }
 
@@ -1035,7 +1125,7 @@ impl InMemoryGraphImpl {
     pub(crate) fn get_batch_map<'a>(
         &self,
         keys: impl IntoIterator<Item = &'a SkyKey>,
-    ) -> Vec<(SkyKey, Arc<Node>)> {
+    ) -> Vec<(SkyKey, NodeRef)> {
         keys.into_iter()
             .filter_map(|k| self.get_if_present(k).map(|n| (k.clone(), n)))
             .collect()
@@ -1051,13 +1141,13 @@ impl InMemoryGraphImpl {
     ///
     /// PORT: a copy of the node map, so the caller may lock nodes and mutate the graph.
     // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:261 InMemoryGraphImpl.getAllNodeEntries
-    pub(crate) fn get_all_node_entries(&self) -> Vec<(SkyKey, Arc<Node>)> {
+    pub(crate) fn get_all_node_entries(&self) -> Vec<(SkyKey, NodeRef)> {
         self.shards
             .iter()
             .flat_map(|s| {
                 s.lock()
                     .iter()
-                    .map(|(k, n)| (k.clone(), n.clone()))
+                    .map(|n| (n.key.clone(), n.clone()))
                     .collect::<Vec<_>>()
             })
             .collect()
@@ -1073,12 +1163,12 @@ impl InMemoryGraphImpl {
         self.shards
             .par_iter()
             .flat_map_iter(|s| {
-                let matching: Vec<(SkyKey, Arc<Node>)> = {
+                let matching: Vec<(SkyKey, NodeRef)> = {
                     let guard = s.lock();
                     guard
                         .iter()
-                        .filter(|(k, _)| k.function_name() == function)
-                        .map(|(k, n)| (k.clone(), n.clone()))
+                        .filter(|n| n.key.function_name() == function)
+                        .map(|n| (n.key.clone(), n.clone()))
                         .collect()
                 };
                 matching.into_iter().filter_map(|(k, n)| {
@@ -1098,10 +1188,10 @@ impl InMemoryGraphImpl {
     /// nodes and use the graph (review S4-8 of 2026-12-12).
     pub(crate) fn for_each_done_value(&self, mut f: impl FnMut(&SkyKey, &SkyValue)) {
         for s in self.shards.iter() {
-            let nodes: Vec<(SkyKey, Arc<Node>)> = s
+            let nodes: Vec<(SkyKey, NodeRef)> = s
                 .lock()
                 .iter()
-                .map(|(k, n)| (k.clone(), n.clone()))
+                .map(|n| (n.key.clone(), n.clone()))
                 .collect();
             for (k, n) in &nodes {
                 let state = n.state.lock();
@@ -1111,7 +1201,7 @@ impl InMemoryGraphImpl {
                         .get_value_maybe_with_metadata()
                         .and_then(|m| m.get_value())
                 {
-                    f(k, v);
+                    f(k, &v);
                 }
             }
         }
@@ -1164,14 +1254,14 @@ impl InMemoryGraphImpl {
     ///
     /// PORT: sequential (Java's `forEachValue` with a parallelism threshold is a speed-up).
     // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:266 InMemoryGraphImpl.parallelForEach
-    pub(crate) fn parallel_for_each(&self, mut consumer: impl FnMut(&SkyKey, &Arc<Node>)) {
+    pub(crate) fn parallel_for_each(&self, mut consumer: impl FnMut(&SkyKey, &NodeRef)) {
         for (k, n) in self.get_all_node_entries() {
             consumer(&k, &n);
         }
     }
 }
 
-/// The allocation of a node (with the counts of its `Arc`) fits the allocator's 112-byte class: a
+/// The allocation of a node (with its count) fits the allocator's 64-byte class: a
 /// large graph has millions.
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(size_of::<Node>() <= 96);
+const _: () = assert!(size_of::<Node>() <= 60);

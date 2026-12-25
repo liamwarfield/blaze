@@ -791,7 +791,7 @@ mod tests {
             Fixture {
                 _dir: dir,
                 root,
-                action_lookup_key: ActionLookupKeyRef(Arc::new(Key("//foo:foo".to_string()))),
+                action_lookup_key: ActionLookupKeyRef::new(Key("//foo:foo".to_string())),
             }
         }
 
@@ -2257,7 +2257,7 @@ mod tests {
         let ghost = Artifact::create_derived_artifact(
             artifact_root,
             exec_path,
-            ActionLookupKeyRef(Arc::new(Key("//foo:foo".to_string()))),
+            ActionLookupKeyRef::new(Key("//foo:foo".to_string())),
         );
         let path = ghost.get_path().get_path_string().to_string();
 

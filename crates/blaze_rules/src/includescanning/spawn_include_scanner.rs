@@ -211,7 +211,7 @@ mod tests {
         let derived = Artifact::create_derived_artifact(
             ArtifactRoot::as_derived_root(&dir, RootType::OUTPUT, &["bazel-out"]),
             PathFragment::create("bazel-out/gen.h"),
-            ActionLookupKeyRef(std::sync::Arc::new(BuildInfoKey)),
+            ActionLookupKeyRef::new(BuildInfoKey),
         );
         let source = source_artifact(Root::from_path(dir.clone()), "src.h");
         let remote = SpawnIncludeScanner::new(10);

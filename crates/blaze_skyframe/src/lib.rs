@@ -298,6 +298,7 @@ pub use reset::{Reset, RewindGraph};
 pub use version::{IntVersion, NodeVersion, Version};
 pub use walkable_graph::WalkableGraph;
 
+use blaze_util::compact::Compact;
 use std::any::Any;
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -503,14 +504,14 @@ unsafe fn thin_key_as_dyn<K: Key>(ptr: std::ptr::NonNull<ThinKeyHeader>) -> *con
 // PORT: skipped, keys are not interned (thin refcounted keys compared by value; the graph keeps one canonical copy per key): SkyKey.getSkyKeyInterner, SkyKey.newInterner, SkyKey.SkyKeyInterner.setGlobalPool, SkyKey.SkyKeyInterner.getPool, SkyKey.SkyKeyInterner.weakInternUnchecked
 // PORT: skipped, each key type is a struct with derived equality and hashing (Key impls), not an argument wrapper: AbstractSkyKey.<init>, AbstractSkyKey.argument, AbstractSkyKey.hashCode, AbstractSkyKey.equals, AbstractSkyKey.WithCachedHashCode.<init>, AbstractSkyKey.WithCachedHashCode.hashCode
 // PORT: skipped, not a method of every value here: the values that can be cleared port it on their own types (crates/blaze_analysis configured_target_value.rs:109, aspect_value.rs:139), where its readers call it (crates/blaze_runtime commands/dump.rs:548, crates/blaze_sky_top incremental.rs:2562); every other value keeps Java's default, false: SkyValue.isCleared
-/// A type-erased, cheaply clonable key (8-byte thin pointer to a single refcounted allocation).
+/// A type-erased, cheaply clonable key (a 4-byte pointer to a single refcounted allocation).
 /// Java: `SkyKey`.
 ///
 /// PORT: no Java counterpart for the representation (performance, d52c52e1, baab60e9): a Java
 /// key is an object reference; here the refcount, a vtable of the key type's equality, hashing
 /// and formatting, and the key share one allocation behind a thin pointer. Keys compare by value
 /// (`Key` impls), as Java's `equals`.
-pub struct SkyKey(std::ptr::NonNull<ThinKeyHeader>);
+pub struct SkyKey(Compact<ThinKeyHeader>);
 
 // SAFETY: Every stored `K: Key` is `Send + Sync + 'static`, and the allocation is immutable.
 unsafe impl Send for SkyKey {}
@@ -518,7 +519,8 @@ unsafe impl Sync for SkyKey {}
 
 impl Clone for SkyKey {
     fn clone(&self) -> Self {
-        let prev = unsafe { self.0.as_ref() }
+        let prev = self
+            .header()
             .refcount
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if prev > i32::MAX as u32 {
@@ -530,7 +532,8 @@ impl Clone for SkyKey {
 
 impl Drop for SkyKey {
     fn drop(&mut self) {
-        if unsafe { self.0.as_ref() }
+        if self
+            .header()
             .refcount
             .fetch_sub(1, std::sync::atomic::Ordering::Release)
             != 1
@@ -538,20 +541,28 @@ impl Drop for SkyKey {
             return;
         }
         std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
-        let drop_fn = unsafe { self.0.as_ref().vtable.drop_fn };
-        unsafe { drop_fn(self.0) };
+        let drop_fn = self.header().vtable.drop_fn;
+        // SAFETY: this was the last holder of the allocation.
+        unsafe {
+            let allocation = self.0.get();
+            self.0.release();
+            drop_fn(allocation);
+        }
     }
 }
 
 impl SkyKey {
-    /// The least alignment of the allocation a key points to.
-    pub(crate) const ALLOCATION_ALIGN: usize = std::mem::align_of::<ThinKeyHeader>();
+    #[inline]
+    fn header(&self) -> &ThinKeyHeader {
+        // SAFETY: the allocation lives while a holder does.
+        unsafe { self.0.get().as_ref() }
+    }
 
     #[cfg(test)]
     pub(crate) fn holders(&self) -> u32 {
-        // SAFETY: the allocation lives while a holder does.
-        let count = unsafe { &self.0.as_ref().refcount };
-        count.load(std::sync::atomic::Ordering::Relaxed)
+        self.header()
+            .refcount
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn new<K: Key>(key: K) -> Self {
@@ -579,19 +590,20 @@ impl SkyKey {
         });
         let raw = Box::into_raw(boxed) as *mut ThinKeyHeader;
         // SAFETY: `Box::into_raw` is non-null.
-        SkyKey(unsafe { std::ptr::NonNull::new_unchecked(raw) })
+        SkyKey(Compact::new(unsafe {
+            std::ptr::NonNull::new_unchecked(raw)
+        }))
     }
 
     #[inline]
     fn cached_hash(&self) -> u32 {
-        // SAFETY: `self.0` points to a live `ThinKeyInner<K>` while `self` is borrowed.
-        unsafe { self.0.as_ref() }.hash
+        self.header().hash
     }
 
     #[inline]
     fn as_dyn(&self) -> &dyn DynKey {
         // SAFETY: `self.0` points to a live `ThinKeyInner<K>` while `self` is borrowed.
-        unsafe { &*(self.0.as_ref().vtable.as_dyn)(self.0) }
+        unsafe { &*(self.header().vtable.as_dyn)(self.0.get()) }
     }
 
     // Java: com/google/devtools/build/skyframe/SkyKey.java:42 SkyKey.functionName

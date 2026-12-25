@@ -9,7 +9,7 @@
 
 use crate::FunctionHermeticity;
 use crate::SkyKey;
-use crate::in_memory_graph::{InMemoryGraphImpl, Node};
+use crate::in_memory_graph::{InMemoryGraphImpl, NodeRef};
 use crate::node_entry::{DirtyType, NodeEntry};
 use crate::progress::{DirtyAndInflightTrackingProgressReceiver, EvaluationProgressReceiver};
 use crate::reverse_deps_utility::java_list;
@@ -619,7 +619,7 @@ struct DirtyingCore {
 }
 
 /// The entries of one `getBatchMap` call, shared by the tasks of the keys it read.
-type Entries = Arc<HashMap<SkyKey, Arc<Node>>>;
+type Entries = Arc<HashMap<SkyKey, NodeRef>>;
 
 // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:403 DirtyingNodeVisitor.SAFE_STACK_DEPTH
 const SAFE_STACK_DEPTH: usize = 1 << 9;

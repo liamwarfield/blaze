@@ -731,10 +731,7 @@ impl AnalysisSeam for TemplateSeam {
                 .get_value(template_key.clone())?
                 .map(|v| v as Arc<dyn ActionLookupValue>));
         }
-        assert!(
-            key.key_equals(all_owner().0.as_ref()),
-            "unexpected owner {key}"
-        );
+        assert!(key.key_equals(&*all_owner().0), "unexpected owner {key}");
         Ok(Some(self.0.clone() as Arc<dyn ActionLookupValue>))
     }
     fn get_configured_target(

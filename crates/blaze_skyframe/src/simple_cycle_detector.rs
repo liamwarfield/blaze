@@ -2,7 +2,7 @@
 
 use crate::environment::{DepValue, report_events_and_get_events_to_store};
 use crate::evaluation_result::EvaluationResultBuilder;
-use crate::evaluator::{DoneEntry, Node, Run, maybe_mark_rebuilding};
+use crate::evaluator::{DoneEntry, NodeRef, Run, maybe_mark_rebuilding};
 use crate::node_entry::{LifecycleState, NodeEntry};
 use crate::{CycleInfo, ErrorInfo, SkyKey};
 use blaze_util::check_state;
@@ -376,7 +376,7 @@ impl SimpleCycleDetector {
 fn commit_cycle_node(
     ctx: &Run<'_>,
     key: &SkyKey,
-    node: &Arc<Node>,
+    node: &NodeRef,
     error_info: ErrorInfo,
     old_deps: &IndexSet<SkyKey>,
     cycle_child: Option<&SkyKey>,
@@ -416,7 +416,7 @@ fn commit_cycle_node(
 // Java: com/google/devtools/build/skyframe/SimpleCycleDetector.java:330 SimpleCycleDetector.maybeHandleVerifiedCleanNode
 fn maybe_handle_verified_clean_node(
     key: &SkyKey,
-    node: &Arc<Node>,
+    node: &NodeRef,
     ctx: &Run<'_>,
     _graph_path_for_debugging: &[SkyKey],
 ) -> bool {
@@ -440,7 +440,7 @@ fn maybe_handle_verified_clean_node(
     true
 }
 
-fn get_node(ctx: &Run<'_>, key: &SkyKey) -> Arc<Node> {
+fn get_node(ctx: &Run<'_>, key: &SkyKey) -> NodeRef {
     ctx.ev
         .node(key)
         .unwrap_or_else(|| panic!("NullPointerException: {key:?}"))
@@ -462,7 +462,7 @@ fn select_cycle_child(key: &SkyKey, graph_path: &[SkyKey], cycle_start: usize) -
 fn get_children_errors_for_cycle(
     parent: &SkyKey,
     children: &[SkyKey],
-    entry_for_debugging: &Node,
+    entry_for_debugging: &NodeRef,
     ctx: &Run<'_>,
     removed_deps_for_debugging: &HashSet<SkyKey>,
 ) -> Vec<Arc<ErrorInfo>> {
@@ -514,7 +514,7 @@ fn get_error_maybe(ctx: &Run<'_>, key: &SkyKey, allow_unfinished: bool) -> Optio
 // Java: com/google/devtools/build/skyframe/SimpleCycleDetector.java:462 SimpleCycleDetector.removeDescendantsOfCycleValue
 fn remove_descendants_of_cycle_value(
     key: &SkyKey,
-    node: &Arc<Node>,
+    node: &NodeRef,
     cycle_child: &SkyKey,
     to_visit: &mut Vec<Visit>,
     mut cycle_length: usize,
@@ -594,7 +594,7 @@ fn remove_descendants_of_cycle_value(
 // Java: com/google/devtools/build/skyframe/SimpleCycleDetector.java:516 SimpleCycleDetector.removeIncompleteChildrenForCycle
 fn remove_incomplete_children_for_cycle(
     key: &SkyKey,
-    node: &Arc<Node>,
+    node: &NodeRef,
     children: &[SkyKey],
     ctx: &Run<'_>,
 ) -> HashSet<SkyKey> {
@@ -609,7 +609,7 @@ fn remove_incomplete_children_for_cycle(
 }
 
 // Java: com/google/devtools/build/skyframe/SimpleCycleDetector.java:531 SimpleCycleDetector.checkDone
-fn check_done(ctx: &Run<'_>, key: &SkyKey) -> Arc<Node> {
+fn check_done(ctx: &Run<'_>, key: &SkyKey) -> NodeRef {
     let node = get_node(ctx, key);
     {
         let state = node.lock();

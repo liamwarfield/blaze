@@ -14,7 +14,7 @@ use crate::graph_inconsistency_receiver::{GraphInconsistencyReceiver, Inconsiste
 use crate::graph_listener::Context;
 use crate::in_memory_graph::InMemoryGraphImpl;
 use crate::in_memory_graph::OutcomeWait;
-pub(crate) use crate::in_memory_graph::{DoneEntry, DoneKind, Node};
+pub(crate) use crate::in_memory_graph::{DoneEntry, DoneKind, Node, NodeRef};
 use crate::invalidation::{DeletingInvalidationState, EagerInvalidator, InvalidationState};
 use crate::node_entry::{DependencyState, DirtyType, LifecycleState, NodeEntry};
 use crate::node_entry_visitor::{NodeEntryVisitor, Route};
@@ -389,7 +389,7 @@ enum Parked {
     /// its `seen` flag is set (under the node's lock) once the waiter has the outcome, so that its
     /// condition stays met although a new claim or a dirtying resets the node's outcome before
     /// the waiter unparks.
-    Node(Arc<Node>, SkyKey, Arc<NodeWait>),
+    Node(NodeRef, SkyKey, Arc<NodeWait>),
     /// A thread joining work it handed on: the count of what is not finished (the fresh thread
     /// of a deep key; the keys of a batch that a task of the batch took).
     Join(Arc<std::sync::atomic::AtomicUsize>),
@@ -400,7 +400,7 @@ enum Parked {
     /// A blocking frame parked on deps of which one at least is restartable (restart plan r9
     /// section 6, state 1; [`Run::park_for_outcomes`]): met once every one has an outcome or
     /// is released ([`Run::released`]).
-    Outcomes(Vec<(SkyKey, Arc<Node>)>),
+    Outcomes(Vec<(SkyKey, NodeRef)>),
 }
 
 /// The exact quiescence of an evaluation (Java: the evaluation's `AbstractQueueVisitor` has no
@@ -2020,7 +2020,7 @@ impl Evaluator {
         self.graph.get_if_present(key).and_then(|n| n.snapshot())
     }
 
-    pub(crate) fn node(&self, key: &SkyKey) -> Option<Arc<Node>> {
+    pub(crate) fn node(&self, key: &SkyKey) -> Option<NodeRef> {
         self.graph.get_if_present(key)
     }
 
@@ -2516,7 +2516,7 @@ enum DirtyOutcome {
 /// `checkIfDoneForDirtyReverseDep`).
 pub(crate) struct Requester<'a> {
     pub(crate) key: &'a SkyKey,
-    pub(crate) node: &'a Arc<Node>,
+    pub(crate) node: &'a NodeRef,
     pub(crate) old_deps: &'a IndexSet<SkyKey>,
 }
 
@@ -2552,7 +2552,7 @@ pub(crate) type RunStageHookForTesting = Arc<dyn Fn(&'static str, usize) + Send 
 /// lock, so the handle holds the node and offers the entry's reads that ported callers make:
 /// `toValue` (ActionExecutionFunction.lookupInput, ActionExecutionFunction.java:1134-1141).
 pub struct ExistingEntry {
-    node: Arc<Node>,
+    node: NodeRef,
 }
 
 impl ExistingEntry {
@@ -2687,7 +2687,7 @@ enum DepStep {
     /// The request's answer, as [`Run::eval_dep`] gives it.
     Requested(Requested),
     /// A key of a batch over restartable keys, registered and enqueued, to be waited for.
-    Wait(SkyKey, Arc<Node>),
+    Wait(SkyKey, NodeRef),
 }
 
 /// Java's `checkState` for a Guava lenient format with more arguments than `%s` placeholders:
@@ -3719,7 +3719,7 @@ impl<'e> Run<'e> {
     /// (SimpleCycleDetector.java:155 calling :402-404), where Java's function would have requested it
     /// before returning and it would have been evaluated.
     fn release_cycle(&self, activity: &Activity) {
-        let mut waited: Vec<(SkyKey, Arc<Node>)> = vec![];
+        let mut waited: Vec<(SkyKey, NodeRef)> = vec![];
         for (_, parked) in activity.parked.values() {
             match parked {
                 Parked::Node(node, key, _) => waited.push((key.clone(), node.clone())),
@@ -3758,7 +3758,7 @@ impl<'e> Run<'e> {
     fn released_answer(
         &self,
         key: &SkyKey,
-        node: &Arc<Node>,
+        node: &NodeRef,
         requester: Option<&SkyKey>,
     ) -> Arc<DoneEntry> {
         let mut state = node.lock();
@@ -4248,7 +4248,7 @@ impl<'e> Run<'e> {
     /// (ParallelEvaluatorContext.java:120-127).
     fn park_for_outcomes(
         &self,
-        waits: &[(SkyKey, Arc<Node>)],
+        waits: &[(SkyKey, NodeRef)],
         requester: Option<&Requester<'_>>,
     ) -> Vec<Arc<DoneEntry>> {
         let token = self.park(Parked::Outcomes(waits.to_vec()));
@@ -4321,7 +4321,7 @@ impl<'e> Run<'e> {
     fn wait_for_state1_outcome(
         &self,
         key: &SkyKey,
-        node: &Arc<Node>,
+        node: &NodeRef,
         requester: Option<&SkyKey>,
     ) -> Arc<DoneEntry> {
         let stop = || {
@@ -4397,14 +4397,14 @@ impl<'e> Run<'e> {
             }
             return results.into_iter().map(|r| r.expect("filled")).collect();
         }
-        let mut waits: Vec<(usize, SkyKey, Arc<Node>)> = vec![];
+        let mut waits: Vec<(usize, SkyKey, NodeRef)> = vec![];
         for &i in &pending {
             match self.eval_dep_step(&keys[i], requester, true) {
                 DepStep::Requested(requested) => results[i] = Some(requested),
                 DepStep::Wait(key, node) => waits.push((i, key, node)),
             }
         }
-        let to_wait: Vec<(SkyKey, Arc<Node>)> = waits
+        let to_wait: Vec<(SkyKey, NodeRef)> = waits
             .iter()
             .map(|(_, key, node)| (key.clone(), node.clone()))
             .collect();
@@ -4539,7 +4539,7 @@ impl<'e> Run<'e> {
     /// [`Run::register_deps_after_restartable_run`]) and the node runs again when the last of
     /// them signals it ([`Run::signal_parents_and_enqueue_if_ready`]).
     // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:415 Evaluate.run
-    fn evaluate_restartable(&self, key: &SkyKey, node: &Arc<Node>) {
+    fn evaluate_restartable(&self, key: &SkyKey, node: &NodeRef) {
         // Java: graph.get(null, Reason.EVALUATION, skyKey), which the notifying graph of tests
         // reports as EVALUATE (NotifyingHelper.java:89-90).
         notify_graph_listener!(self.ev.graph, key, Evaluate, Before, Context::Entry);
@@ -4644,7 +4644,7 @@ impl<'e> Run<'e> {
     fn register_deps_after_restartable_run(
         &self,
         key: &SkyKey,
-        node: &Arc<Node>,
+        node: &NodeRef,
         mut st: EnvState,
         listener: crate::environment::EnvListener<'_>,
     ) -> Arc<DoneEntry> {
@@ -4719,7 +4719,7 @@ impl<'e> Run<'e> {
             .partition(|d| old_deps.contains(&d.key));
         // Java: graph.createIfAbsentBatchAsync(skyKey, Reason.RDEP_ADDITION,
         // newDepsThatWerentInTheLastEvaluation).
-        let new_nodes: Vec<(SkyKey, Arc<Node>)> = new_deps_that_werent_in_the_last_evaluation
+        let new_nodes: Vec<(SkyKey, NodeRef)> = new_deps_that_werent_in_the_last_evaluation
             .into_iter()
             .map(|d| match d.node {
                 // The node the request read, if it is still the graph's: a node that left the
@@ -4731,7 +4731,7 @@ impl<'e> Run<'e> {
                         .ev
                         .graph
                         .get_if_present(&d.key)
-                        .is_some_and(|in_graph| Arc::ptr_eq(&in_graph, &n)) =>
+                        .is_some_and(|in_graph| NodeRef::ptr_eq(&in_graph, &n)) =>
                 {
                     (d.key, n)
                 }
@@ -4779,9 +4779,9 @@ impl<'e> Run<'e> {
     fn enqueue_child(
         &self,
         key: &SkyKey,
-        node: &Arc<Node>,
+        node: &NodeRef,
         child: &SkyKey,
-        child_node: &Arc<Node>,
+        child_node: &NodeRef,
         dep_already_exists: bool,
         enqueue_parent_if_ready: bool,
     ) -> bool {
@@ -4866,13 +4866,13 @@ impl<'e> Run<'e> {
     fn handle_known_children_for_dirty_node(
         &self,
         key: &SkyKey,
-        node: &Arc<Node>,
+        node: &NodeRef,
         known_children: &[SkyKey],
         enqueue_parent_if_ready: bool,
     ) -> bool {
         // Java: graph.getBatch(skyKey, Reason.ENQUEUING_CHILD, knownChildren), read before the
         // loop.
-        let old_children: Vec<Option<Arc<Node>>> = known_children
+        let old_children: Vec<Option<NodeRef>> = known_children
             .iter()
             .map(|k| self.ev.graph.get_if_present(k))
             .collect();
@@ -4953,7 +4953,7 @@ impl<'e> Run<'e> {
     /// grow with the depth of the graph). Invariant: the slot has one running holder at a time
     /// ([`WorkerSlot::hold`]): the new thread continues this thread's stack, and gives the slot
     /// back when it blocks.
-    fn compute_on_fresh_thread(&self, key: &SkyKey, node: &Arc<Node>) -> Arc<DoneEntry> {
+    fn compute_on_fresh_thread(&self, key: &SkyKey, node: &NodeRef) -> Arc<DoneEntry> {
         let me = std::thread::current().id();
         {
             let mut w = self.ev.waits.lock();
@@ -5035,7 +5035,7 @@ impl<'e> Run<'e> {
     /// a task of another pool of the executor ([`Run::compute_in_pool`]); otherwise here, or on
     /// a fresh thread past the inline depth ([`Run::compute_on_fresh_thread`]).
     // Java: com/google/devtools/build/skyframe/NodeEntryVisitor.java:243 NodeEntryVisitor.innerEnqueueEvaluation
-    fn compute_claimed_dep(&self, key: &SkyKey, node: &Arc<Node>) -> Arc<DoneEntry> {
+    fn compute_claimed_dep(&self, key: &SkyKey, node: &NodeRef) -> Arc<DoneEntry> {
         if let Some(route) = self.foreign_pool(key) {
             return self.compute_in_pool(key, node, route);
         }
@@ -5114,7 +5114,7 @@ impl<'e> Run<'e> {
     /// Java: MultiExecutorQueueVisitor.java:100-111); dropped unrun at a quiescence without the
     /// go-ahead, it gives [`HandedOff::Dropped`] and the key ends aborted, as a stalled key the
     /// gate lets go does.
-    fn compute_in_pool(&self, key: &SkyKey, node: &Arc<Node>, route: Route) -> Arc<DoneEntry> {
+    fn compute_in_pool(&self, key: &SkyKey, node: &NodeRef, route: Route) -> Arc<DoneEntry> {
         let me = std::thread::current().id();
         {
             let mut w = self.ev.waits.lock();
@@ -5167,7 +5167,7 @@ impl<'e> Run<'e> {
         }
     }
 
-    fn compute_claimed(&self, key: &SkyKey, node: &Arc<Node>) -> Arc<DoneEntry> {
+    fn compute_claimed(&self, key: &SkyKey, node: &NodeRef) -> Arc<DoneEntry> {
         let me = std::thread::current().id();
         let generation;
         {
@@ -5295,7 +5295,7 @@ impl<'e> Run<'e> {
     fn compute_claimed_now(
         &self,
         key: &SkyKey,
-        node: &Arc<Node>,
+        node: &NodeRef,
         may_compute: bool,
     ) -> Arc<DoneEntry> {
         if self.ev.interrupted.load(Ordering::SeqCst) {
@@ -5366,7 +5366,7 @@ impl<'e> Run<'e> {
     /// after a `Reset`, an undone previously requested dep, or an undone dep found while
     /// registering the deps of a done function), the claiming thread runs it again here.
     // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:415 Evaluate.run
-    fn evaluate_node(&self, key: &SkyKey, node: &Arc<Node>) -> Arc<DoneEntry> {
+    fn evaluate_node(&self, key: &SkyKey, node: &NodeRef) -> Arc<DoneEntry> {
         loop {
             if let Some(outcome) = self.evaluate_node_once(key, node) {
                 return outcome;
@@ -5396,7 +5396,7 @@ impl<'e> Run<'e> {
 
     /// One run of [`Run::evaluate_node`]: `None` when the node must run again.
     // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:415 Evaluate.run
-    fn evaluate_node_once(&self, key: &SkyKey, node: &Arc<Node>) -> Option<Arc<DoneEntry>> {
+    fn evaluate_node_once(&self, key: &SkyKey, node: &NodeRef) -> Option<Arc<DoneEntry>> {
         // PORT: Java's `!nodeEntry.isReadyToEvaluate()` check is for partial reevaluation (not
         // ported): a node is claimed here once, ready. The test hook still sees the call.
         notify_graph_listener!(self.ev.graph, key, IsReady, Before, Context::Entry);
@@ -5646,7 +5646,7 @@ impl<'e> Run<'e> {
 
     /// If a previously requested dep is no longer done, restart this node from scratch.
     // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:795 Evaluate.handleUndonePreviouslyRequestedDep
-    fn handle_undone_previously_requested_dep(&self, key: &SkyKey, node: &Arc<Node>) {
+    fn handle_undone_previously_requested_dep(&self, key: &SkyKey, node: &NodeRef) {
         // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:797 Evaluate.handleUndonePreviouslyRequestedDep
         self.state_cache.invalidate(key);
         self.reset_entry(key, node);
@@ -5684,7 +5684,7 @@ impl<'e> Run<'e> {
     /// When FN next evaluates, it requests R1, and because R1 is done, R2 is not scheduled for
     /// evaluation, contrary to FN's expectations.
     // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:872 AbstractParallelEvaluator.dirtyRewindGraphAndResetEntry
-    fn dirty_rewind_graph_and_reset_entry(&self, key: &SkyKey, node: &Arc<Node>, restart: &Reset) {
+    fn dirty_rewind_graph_and_reset_entry(&self, key: &SkyKey, node: &NodeRef, restart: &Reset) {
         let rewind_graph = restart.rewind_graph();
         check_state!(
             rewind_graph.contains(key),
@@ -5723,7 +5723,7 @@ impl<'e> Run<'e> {
                 );
             }
             // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:155 InMemoryGraphImpl.getBatch
-            let children: Vec<Arc<Node>> = children_to_restart
+            let children: Vec<NodeRef> = children_to_restart
                 .iter()
                 .map(|k| self.ev.graph.create_if_absent_unnotified(k))
                 .collect();
@@ -5774,7 +5774,7 @@ impl<'e> Run<'e> {
     }
 
     // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:915 AbstractParallelEvaluator.resetEntry
-    fn reset_entry(&self, key: &SkyKey, node: &Arc<Node>) {
+    fn reset_entry(&self, key: &SkyKey, node: &NodeRef) {
         self.ev
             .graph_inconsistency_receiver()
             .note_inconsistency_and_maybe_throw(key, None, Inconsistency::ResetRequested);
@@ -5828,7 +5828,7 @@ impl<'e> Run<'e> {
     /// a function's requests; a dep that is not done afterwards never will be in this
     /// evaluation, and the node ends with that dep's kind (still dirty, in flight).
     // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:233 Evaluate.maybeHandleDirtyNode
-    fn maybe_handle_dirty_node(&self, sky_key: &SkyKey, node: &Arc<Node>) -> DirtyOutcome {
+    fn maybe_handle_dirty_node(&self, sky_key: &SkyKey, node: &NodeRef) -> DirtyOutcome {
         while self.get_lifecycle_state(sky_key, node) == LifecycleState::CheckDependencies {
             // Evaluating a dirty node for the first time, and checking its children to see if any
             // of them have changed. Note that there must be dirty children for this to happen.
@@ -5892,7 +5892,7 @@ impl<'e> Run<'e> {
                 // hand, if it is done, then it is the parent's responsibility to notice that,
                 // which we do here. We check the deps for errors so that we don't continue
                 // building this node if it has a child error.
-                let entries_to_check: Vec<Arc<Node>> = direct_deps_to_check
+                let entries_to_check: Vec<NodeRef> = direct_deps_to_check
                     .iter()
                     .map(|k| {
                         self.ev
@@ -6089,7 +6089,7 @@ impl<'e> Run<'e> {
                 // Tell the receiver that the value was not actually changed this run.
                 self.progress().evaluated(
                     sky_key,
-                    EvaluationState::get(value_maybe_with_metadata.get_value(), false),
+                    EvaluationState::get(value_maybe_with_metadata.get_value().as_ref(), false),
                     None,
                     None,
                     None,
@@ -6238,7 +6238,7 @@ impl<'e> Run<'e> {
         requester: &Requester<'_>,
         dep: &PendingDep,
         registration: DepRegistration,
-    ) -> Arc<Node> {
+    ) -> NodeRef {
         if let Some(node) = self.ev.graph.get_if_present(&dep.key) {
             return node;
         }
@@ -6446,7 +6446,7 @@ impl<'e> Run<'e> {
             // again (`NodeState::restart_requested`).
             requester.node.lock().set_restart_requested(true);
             let mut undone_kind: Option<DoneKind> = None;
-            let mut restartable_undone: Vec<(SkyKey, Arc<Node>)> = vec![];
+            let mut restartable_undone: Vec<(SkyKey, NodeRef)> = vec![];
             for (dep, dependency_state) in undone {
                 if self.ev.is_restartable(&dep.key) {
                     restartable_undone.push((dep.key.clone(), dep.node.clone()));
@@ -6506,7 +6506,7 @@ impl<'e> Run<'e> {
     fn eval_undone_dep(
         &self,
         key: &SkyKey,
-        node: &Arc<Node>,
+        node: &NodeRef,
         dependency_state: DependencyState,
         requester: &Requester<'_>,
     ) -> Option<DoneKind> {
@@ -6556,7 +6556,7 @@ impl<'e> Run<'e> {
     /// that nobody started: the node ends in flight with `kind` as its outcome, as a node Java
     /// enqueued and whose evaluation never ran because the evaluation stopped first (an error
     /// without keep_going, an interrupt). A claim another thread took is that thread's.
-    fn release_deferred_claims(&self, deferred: &[(SkyKey, Arc<Node>)], kind: DoneKind) {
+    fn release_deferred_claims(&self, deferred: &[(SkyKey, NodeRef)], kind: DoneKind) {
         for (_key, dep_node) in deferred {
             let mut state = dep_node.lock();
             if self.take_unstarted_claim(&mut state) {
@@ -6614,7 +6614,7 @@ impl<'e> Run<'e> {
     fn remove_undone_newly_requested_deps(
         &self,
         sky_key: &SkyKey,
-        node: &Arc<Node>,
+        node: &NodeRef,
         st: &mut EnvState,
         only_deferred: bool,
     ) -> HashSet<SkyKey> {
@@ -6778,7 +6778,7 @@ impl<'e> Run<'e> {
     fn maybe_handle_registering_newly_discovered_deps_for_done_entry(
         &self,
         sky_key: &SkyKey,
-        node: &Arc<Node>,
+        node: &NodeRef,
         st: &mut EnvState,
     ) -> bool {
         if st.pending.is_empty() {
@@ -6839,7 +6839,7 @@ impl<'e> Run<'e> {
     fn resolve(
         &self,
         key: &SkyKey,
-        node: &Arc<Node>,
+        node: &NodeRef,
         env: Environment<'_>,
         r: ComputeResult,
     ) -> Arc<DoneEntry> {
@@ -7271,7 +7271,7 @@ impl<'e> Run<'e> {
     pub(crate) fn set_error(
         &self,
         sky_key: &SkyKey,
-        node: &Arc<Node>,
+        node: &NodeRef,
         error_info: &ErrorInfo,
         old_deps: &IndexSet<SkyKey>,
     ) {
@@ -7358,7 +7358,7 @@ impl<'e> Run<'e> {
     pub(crate) fn commit_and_get_parents(
         &self,
         sky_key: &SkyKey,
-        node: &Arc<Node>,
+        node: &NodeRef,
         value: Option<SkyValue>,
         error_info: Option<ErrorInfo>,
         child_error_infos: &[Arc<ErrorInfo>],
@@ -7694,9 +7694,9 @@ impl<'e> Run<'e> {
     fn wait_for(
         &self,
         key: &SkyKey,
-        node: &Arc<Node>,
+        node: &NodeRef,
         requester: Option<&SkyKey>,
-        resumed_with: Option<&Arc<Node>>,
+        resumed_with: Option<&NodeRef>,
     ) -> Arc<DoneEntry> {
         let me = std::thread::current().id();
         if let Some(answer) =
@@ -7840,7 +7840,7 @@ impl<'e> Run<'e> {
         &self,
         me: ThreadId,
         key: &SkyKey,
-        node: &Arc<Node>,
+        node: &NodeRef,
         requester: Option<&SkyKey>,
         keys: usize,
     ) -> Option<Arc<DoneEntry>> {
@@ -7871,7 +7871,7 @@ impl<'e> Run<'e> {
     /// through the node, or `None` for a node that is done and has no outcome yet.
     fn in_cycle_answer(
         &self,
-        node: &Arc<Node>,
+        node: &NodeRef,
         requester: Option<&SkyKey>,
     ) -> Option<Arc<DoneEntry>> {
         let mut state = node.lock();
@@ -8003,7 +8003,7 @@ impl<'e> Run<'e> {
         requester: &Requester<'_>,
         deps: &[PendingDep],
     ) -> Vec<DeferredDep> {
-        let nodes: Vec<Arc<Node>> = deps
+        let nodes: Vec<NodeRef> = deps
             .iter()
             .map(|dep| {
                 self.graph_node_for_registration(requester, dep, DepRegistration::ReturnedNull)

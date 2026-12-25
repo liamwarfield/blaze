@@ -576,6 +576,7 @@ dependencies = [
  "blaze_protos",
  "blaze_util",
  "blaze_vfs",
+ "hashbrown 0.17.1",
  "indexmap",
  "parking_lot",
  "thiserror",
@@ -1274,8 +1275,10 @@ dependencies = [
  "blaze_events",
  "blaze_shell",
  "blaze_util",
+ "hashbrown 0.17.1",
  "indexmap",
  "parking_lot",
+ "parking_lot_core",
  "rayon",
 ]
 
