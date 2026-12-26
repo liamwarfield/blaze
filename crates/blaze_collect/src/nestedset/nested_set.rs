@@ -1104,18 +1104,21 @@ pub enum NestedSetKind<'a, E> {
 }
 
 impl<E> NestedSet<E> {
-    /// Calls `each` for the elements that `rare` accepts, in the order of [`NestedSet::to_list`]
-    /// (an element that several arrays have, several times). An array in which none is found is
+    /// Calls `each` once for each element that `rare` accepts, in the order of
+    /// [`NestedSet::to_list`]. An array in which none is found is
     /// marked so, and skipped by later calls: an element type has one `rare` function, whose
     /// answer for an element never changes.
     ///
     /// PORT: no Java counterpart (performance).
-    pub fn for_each_rare(&self, rare: fn(&E) -> bool, each: &mut dyn FnMut(&E)) {
-        fn walk<'a, E>(
+    pub fn for_each_rare(&self, rare: fn(&E) -> bool, each: &mut dyn FnMut(&E))
+    where
+        E: Eq + Hash,
+    {
+        fn walk<'a, E: Eq + Hash>(
             array: &'a ThinChildren<E>,
             rare: fn(&E) -> bool,
             seen: &mut HashSet<usize>,
-            found: &mut Vec<&'a E>,
+            found: &mut IndexSet<&'a E>,
         ) -> bool {
             if array.none_rare() {
                 return false;
@@ -1128,7 +1131,7 @@ impl<E> NestedSet<E> {
                 any |= match child {
                     ChildrenRef::Array(a) => walk(a, rare, seen, found),
                     ChildrenRef::Leaf(e) if rare(e) => {
-                        found.push(e);
+                        found.insert(e);
                         true
                     }
                     _ => false,
@@ -1144,7 +1147,9 @@ impl<E> NestedSet<E> {
             ChildrenRef::Leaf(e) if rare(e) => each(e),
             ChildrenRef::Leaf(_) => {}
             ChildrenRef::Array(a) => {
-                let mut found = Vec::new();
+                // As the walk of `to_list`: the first of equal elements counts, and link order is
+                // the reverse of what is left.
+                let mut found = IndexSet::new();
                 walk(a, rare, &mut HashSet::default(), &mut found);
                 if self.get_order() == Order::LINK_ORDER {
                     found.reverse();

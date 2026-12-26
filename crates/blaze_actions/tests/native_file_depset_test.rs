@@ -275,10 +275,12 @@ fn directories_are_found_in_frozen_depsets() {
 plain = depset([file('a'), file('b')])
 trees = depset([file('tree1'), file('c')], transitive = [plain])
 over = depset([file('tree2'), file('tree1')], transitive = [trees, plain], order = 'topological')
+inner = depset([file('tree1'), file('x')], order = 'topological')
+twice = depset([file('tree1'), file('tree3')], transitive = [inner], order = 'topological')
 ";
     loads.insert("lower", eval(lower, &LoadMap::new()));
     let upper = "\
-load('lower', 'over', 'plain', 'trees')
+load('lower', 'over', 'plain', 'trees', 'twice')
 def add(*depsets):
     a = args()
     for d in depsets:
@@ -287,6 +289,7 @@ def add(*depsets):
 first = add(trees)
 second = add(plain, trees, over)
 third = add(plain)
+fourth = add(twice)
 ";
     let upper = eval(upper, &loads);
     let directories = |name: &str| -> Vec<String> {
@@ -304,4 +307,6 @@ third = add(plain)
     assert_eq!(directories("second"), ["out/tree1", "out/tree2"]);
     assert_eq!(directories("third"), [""; 0]);
     assert_eq!(directories("first"), ["out/tree1"]);
+    // Java's order: `twice.to_list()` is tree3, tree1, x.
+    assert_eq!(directories("fourth"), ["out/tree3", "out/tree1"]);
 }

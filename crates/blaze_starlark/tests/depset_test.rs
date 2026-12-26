@@ -724,7 +724,8 @@ fn depset_over_the_array_of_an_incompatible_order_converts() {
 /// Review T-1 (docs/reviews/2026-12-13-depset-conversion-n9-n10.md), for the walk that took the
 /// place of the filtered conversion: it finds the rare elements in the order of `to_list`, over
 /// the array of a depset of an incompatible order too, and again once the arrays without one are
-/// marked.
+/// marked. `n`'s walk meets `rare d` in two arrays with another rare element between them: in a
+/// topological depset the first one met counts, and the order is reversed after that.
 #[test]
 fn rare_elements_of_a_converted_depset() {
     let m = exec(
@@ -734,18 +735,18 @@ fn rare_elements_of_a_converted_depset() {
          z = depset(transitive = [y], order = 'postorder')\n\
          w = depset(['c'], transitive = [y], order = 'postorder')\n\
          v = depset(['rare e'], transitive = [y, y2, w], order = 'postorder')\n\
-         t = depset(['rare f'], transitive = [y2], order = 'topological')\n",
+         t = depset(['rare f'], transitive = [y2], order = 'topological')\n\
+         m = depset(['rare d', 'x'], order = 'topological')\n\
+         n = depset(['rare d', 'rare g'], transitive = [m], order = 'topological')\n\
+         o = depset(['rare d', 'rare g'], transitive = [y2])\n\
+         p = depset(['rare d', 'rare g'], transitive = [x, depset(['h', 'rare d'], order = 'preorder')], order = 'preorder')\n",
     )
     .unwrap();
-    for name in ["z", "w", "v", "y2", "t", "v"] {
+    for name in ["z", "w", "v", "y2", "t", "v", "n", "o", "p", "n"] {
         let set = strings_of(&m, name, true);
         let is_rare = |s: &String| s.starts_with("rare");
         let mut found = Vec::new();
-        set.for_each_rare(is_rare, &mut |s| {
-            if !found.contains(s) {
-                found.push(s.clone());
-            }
-        });
+        set.for_each_rare(is_rare, &mut |s| found.push(s.clone()));
         let mut expected = starlark_list(&m, name);
         expected.retain(is_rare);
         assert_eq!(found, expected, "{name}");
