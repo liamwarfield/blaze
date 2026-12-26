@@ -109,6 +109,14 @@ by adding.
 | 0107 | applied | a type application with three or more arguments inside a type expression (Java `parseTypeApplication`, Parser.java:1213): new node `ExprP::IndexN` and `TypeExprUnpackP::IndexN`; `Index`/`Index2` and patch 0080 unchanged |
 | 0109 | applied | for the chars U+0100..U+FFFF (only from `json.decode` with `--internal_starlark_utf_8_byte_strings=false`) the 0033 helpers use the oracle JDK's `Character` data (generated tables), in place of Rust's Unicode properties: `isdigit`/`isalnum`, `capitalize`, `title` |
 | 0108 | applied | with `--internal_starlark_utf_8_byte_strings=false`, `len`, index, slice, `elems`, the `find`/`index`/`count`/`startswith`/`endswith` family, `strip` with characters and `replace` compute in UTF-16 code units on a string holding a character outside the BMP (replaces 0088's loud check); a result holding an unpaired surrogate fails loudly at one site |
+| 0110 | applied | a frozen heap keeps only what it needs: `FinishedChunks` (the chunk chain, 16 bytes, for the 32-byte allocator), `ThinRefs` (one word for the references), name and peak size boxed and only when there are any |
+| 0111 | applied | `Module::freeze_values`: freezes chosen values of a module, and others into a second heap that can go earlier; `FrozenHeap::cover_references` replaces references by one to a heap that has them |
+| 0112 | applied | heaps that are kept and heaps that are soon dropped take their memory from separate chunk pools (`FrozenHeap::new_short_lived`, crate-private); kept heaps share chunks of at least 4 KiB |
+| 0113 | applied | `freeze_values` leaves out references to heaps that another referenced heap references itself |
+| 0114 | applied | `OwnedFrozenValue::narrowed`: the same value held through the heap it lives in, so that its holder does not keep the owner's other values |
+| 0115 | applied | `Freezer::already_frozen`: the frozen copy of a value this freezer has frozen, for a `Freeze` that reads its other values |
+| 0116 | applied | `OwnedFrozenValue::into_raw_parts` / `from_raw_parts`: owner and value as pointers, for a holder that packs them |
+| 0117 | applied | `Module::with_short_lived_heap`: `with_temp_heap` for a module whose frozen values are soon dropped (0112's second pool) |
 
 Conformance (Bazel ScriptTest, `starlark_conformance run`; strict = Java ScriptTest semantics,
 resilient = aborted chunks re-run statement by statement):
@@ -2330,3 +2338,40 @@ of Bazel's Starlark environments, so no BUILD or `.bzl` file can call it.
   by another generator (`java_regex/char_tables.rs`, `java_regex/case_table.rs`, read with
   `include_str!`). `patch_0109_jdk_run_rows` asserts the four rows above
   (JDK-run checked, not Bazel-checked).
+
+## 0110 to 0117 — memory of the frozen heaps of an analysis
+
+These patches have no Java counterpart (the JVM's heap has no such parts) and change no Starlark
+behaviour. An analysis of the lattice benchmark's tier 4 (916 thousand configured targets) keeps
+about a million small frozen heaps, most with one or two values, so a heap's own size and the
+memory between heaps counted for more than the values. Tests: `patch_0110_*` to `patch_0117_*`;
+their expected values follow from each function's contract, not from an oracle run.
+
+- **0110, the finished heap.** Gap: a frozen heap kept its arena's allocator (current and end
+  pointers), a boxed slice of references, a name and a peak size. Fix: `allocator.rs`
+  `FinishedChunks` (it cannot allocate), `heap_type.rs` `ThinRefs` and `FrozenHeapInfo`.
+  `FrozenHeapRef::{name, peak_allocated_bytes, refs}` answer as before. The rest of a chunk that
+  a dropped finished heap had is not given back to the pool: the chunk goes with its last heap.
+- **0111, `Module::freeze_values(kept, scratch, cover)`.** Gap: `Module::freeze` freezes every
+  variable and the extra value into one heap, so what an analysis needs only for a while lives as
+  long as its providers. Fix: `modules.rs`; the heap of `scratch` references that of `kept`; a
+  value reachable from both is in `kept`'s; a `def` gets an empty module as `post_freeze` needs
+  one. `cover` stands for the references it has itself.
+- **0112, two chunk pools.** Gap: a chunk is freed when every heap with a part of it is; a
+  dropped heap between two kept ones left its memory unused. Fix: `per_thread.rs`
+  `LONG_LIVED_ALLOCATOR` beside the existing pool; `FrozenHeap::new` uses it,
+  `FrozenHeap::new_short_lived` the other one.
+- **0113, covered references.** `FrozenHeap::drop_covered_references`: references go from newer
+  heaps to older ones, so what is left out stays alive through what is not.
+- **0114, `OwnedFrozenValue::narrowed`.** Follows single references from the owner until a heap
+  that holds the value's address (`Arena::holds`). With several references it stops: any of them
+  could be the one.
+- **0115, `Freezer::already_frozen`.** A value this freezer has moved holds a forward pointer and
+  cannot be read; the depset's `Freeze` asks for the copy.
+- **0116, raw parts.** The owner is an `Arc` pointer, null for the static heap.
+- **0117, `Module::with_short_lived_heap`.** For the result of a transition function, which is
+  read once: it left 70 MiB of holes at tier 4.
+
+Within existing patches, with the same behaviour: 0052 (`JavaArgs::add_named` borrows the
+function's name), 0062 and 0094 (the parameter tables use starlark_map's hasher; the allowed type
+names are read without a copy), 0089 (`java_builtin_binding` builds no list of the parameters).

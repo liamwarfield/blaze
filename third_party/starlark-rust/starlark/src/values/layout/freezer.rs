@@ -82,7 +82,7 @@ impl<'fv> Freezer<'fv> {
 
     /// The frozen copy of `value`, if it is frozen or this freezer has frozen it: such a value
     /// can no longer be read through its unfrozen pointer.
-    // Blaze patch 0115.
+    // BLAZE PATCH 0115
     pub fn already_frozen(&self, value: Value) -> Option<FrozenValue> {
         if let Some(x) = value.unpack_frozen() {
             return Some(x);

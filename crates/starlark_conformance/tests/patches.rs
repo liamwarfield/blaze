@@ -7037,3 +7037,349 @@ fn patch_0107_enable_dialect_tuple_types() {
         "{e}"
     );
 }
+
+/// A module's `name`, `peak_allocated_bytes` and references survive the smaller frozen heap, and
+/// a heap made of nothing but values has neither of the first two.
+#[test]
+fn patch_0110_frozen_heap_keeps_its_origin_and_references() {
+    use starlark::values::FrozenHeap;
+
+    let frozen = Module::with_temp_heap(|module| {
+        module.set("x", module.heap().alloc(vec![1, 2, 3]));
+        module.freeze()
+    })
+    .unwrap();
+    assert!(frozen.frozen_heap().peak_allocated_bytes().is_some());
+    assert_eq!(frozen.get("x").unwrap().value().to_repr(), "[1, 2, 3]");
+
+    let referenced: Vec<_> = (0..3)
+        .map(|i| {
+            let heap = FrozenHeap::new();
+            heap.alloc_str(&format!("held {i}"));
+            heap.into_ref()
+        })
+        .collect();
+    let weak: Vec<_> = referenced.iter().map(|r| r.downgrade()).collect();
+    let heap = FrozenHeap::new();
+    let value = heap.alloc_str("value");
+    for r in &referenced {
+        heap.add_reference(r);
+    }
+    let heap = heap.into_ref();
+    assert!(heap.name().is_none());
+    assert_eq!(heap.peak_allocated_bytes(), None);
+    assert!(heap.refs().eq(referenced.iter()));
+    drop(referenced);
+    assert!(weak.iter().all(|w| w.is_alive()));
+    assert_eq!(value.as_str(), "value");
+    drop(heap);
+    assert!(!weak.iter().any(|w| w.is_alive()));
+}
+
+/// `Module::freeze_values`: a value reachable from both lists lives with the kept ones, and what
+/// only the scratch values reach goes with them; variables of the module are not frozen.
+#[test]
+fn patch_0111_freeze_values() {
+    use starlark::values::FrozenHeap;
+
+    let outside = FrozenHeap::new();
+    let held = outside.alloc_str("outside");
+    let outside = outside.into_ref();
+    let cover = FrozenHeap::new();
+    cover.alloc_str("cover");
+    cover.add_reference(&outside);
+    let cover = cover.into_ref();
+
+    let (mut kept, mut scratch) = Module::with_temp_heap(|module| {
+        module.frozen_heap().add_reference(&outside);
+        let heap = module.heap();
+        module.set("unrelated", heap.alloc(vec!["unrelated"]));
+        let shared = heap.alloc(vec![held.to_frozen_value().to_value()]);
+        let kept = heap.alloc((shared, 1));
+        let scratch = heap.alloc((shared, "scratch only"));
+        module.freeze_values(&[kept], &[scratch], Some(&cover))
+    })
+    .unwrap();
+    let (kept, scratch) = (kept.remove(0), scratch.remove(0));
+    assert_eq!(kept.value().to_repr(), "([\"outside\"], 1)");
+    assert_eq!(
+        scratch.value().to_repr(),
+        "([\"outside\"], \"scratch only\")"
+    );
+    // The reference to `outside` is replaced by the one to `cover`, which has it.
+    assert!(kept.owner().refs().eq([&cover]));
+    assert!(scratch.owner().refs().eq([kept.owner()]));
+
+    let scratch_heap = scratch.owner().downgrade();
+    drop(scratch);
+    assert!(!scratch_heap.is_alive());
+    drop((outside, cover));
+    assert_eq!(kept.value().to_repr(), "([\"outside\"], 1)");
+
+    // A function frozen this way still runs.
+    let globals = dialect::bazel_universe();
+    let ast = AstModule::parse(
+        "t.bzl",
+        "y = [40]\ndef f(x):\n    return x + y[0]\n".to_owned(),
+        &dialect::bzl_dialect(),
+    )
+    .unwrap();
+    let (kept, scratch) = Module::with_temp_heap(|module| {
+        Evaluator::new(&module).eval_module(ast, &globals).unwrap();
+        let frozen = module.freeze().unwrap();
+        Module::with_temp_heap(|module| {
+            let f = frozen.get("f").unwrap();
+            module.frozen_heap().add_reference(f.owner());
+            // SAFETY: the module's heap references the function's.
+            let f = unsafe { f.unchecked_frozen_value() }.to_value();
+            module.freeze_values(&[f], &[], None)
+        })
+    })
+    .unwrap();
+    assert!(scratch.is_empty());
+    let got = Module::with_temp_heap(|module| {
+        module.frozen_heap().add_reference(kept[0].owner());
+        // SAFETY: the module's heap references the function's.
+        let f = unsafe { kept[0].unchecked_frozen_value() }.to_value();
+        let mut e = Evaluator::new(&module);
+        let r = e.eval_function(f, &[module.heap().alloc(2)], &[]).unwrap();
+        r.to_repr()
+    });
+    assert_eq!(got, "42");
+}
+
+/// Kept and soon dropped heaps, made in turns on several threads and dropped on another one: no
+/// value shares its memory with a value of a heap that was dropped.
+#[test]
+fn patch_0112_kept_heaps_beside_dropped_ones() {
+    use starlark::values::{FrozenHeap, OwnedFrozenValue};
+
+    let kept: Vec<(String, OwnedFrozenValue)> = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..4)
+            .map(|t| {
+                s.spawn(move || {
+                    let mut kept = Vec::new();
+                    for i in 0..2000 {
+                        let text = format!("thread {t} value {i} {}", "x".repeat(i % 97));
+                        let heap = FrozenHeap::new();
+                        let v = heap.alloc_str(&text).to_frozen_value();
+                        // SAFETY: allocated on this heap.
+                        kept.push((text, unsafe { OwnedFrozenValue::new(heap.into_ref(), v) }));
+                        let dropped = Module::with_short_lived_heap(|module| {
+                            module.set("r", module.heap().alloc("y".repeat(i % 89)));
+                            module.freeze()
+                        })
+                        .unwrap();
+                        assert_eq!(
+                            dropped
+                                .get("r")
+                                .unwrap()
+                                .value()
+                                .unpack_str()
+                                .unwrap()
+                                .len(),
+                            i % 89
+                        );
+                    }
+                    kept
+                })
+            })
+            .collect();
+        threads
+            .into_iter()
+            .flat_map(|t| t.join().unwrap())
+            .collect()
+    });
+    for (text, v) in &kept {
+        assert_eq!(v.value().unpack_str(), Some(text.as_str()));
+    }
+}
+
+/// `freeze_values` leaves out a reference to a heap that another referenced heap references.
+#[test]
+fn patch_0113_covered_references_are_dropped() {
+    use starlark::values::FrozenHeap;
+
+    let first = FrozenHeap::new();
+    let text = first.alloc_str("first").to_frozen_value();
+    let first = first.into_ref();
+    let second = FrozenHeap::new();
+    second.alloc_str("second");
+    second.add_reference(&first);
+    let second = second.into_ref();
+    let (kept, _) = Module::with_temp_heap(|module| {
+        module.frozen_heap().add_reference(&first);
+        module.frozen_heap().add_reference(&second);
+        let v = module.heap().alloc(vec![text.to_value()]);
+        module.freeze_values(&[v], &[], None)
+    })
+    .unwrap();
+    assert!(kept[0].owner().refs().eq([&second]));
+    drop((first, second));
+    assert_eq!(kept[0].value().to_repr(), "[\"first\"]");
+}
+
+/// `OwnedFrozenValue::narrowed`: the value's own heap, through a chain of single references; the
+/// owner itself when it holds the value or when more than one heap could.
+#[test]
+fn patch_0114_narrowed() {
+    use starlark::values::{FrozenHeap, OwnedFrozenValue};
+
+    let inner = FrozenHeap::new();
+    let value = inner.alloc_str("inner").to_frozen_value();
+    let inner = inner.into_ref();
+    let referencing = |heaps: &[&starlark::values::FrozenHeapRef]| {
+        let heap = FrozenHeap::new();
+        let own = heap.alloc_str("own").to_frozen_value();
+        for r in heaps {
+            heap.add_reference(r);
+        }
+        (heap.into_ref(), own)
+    };
+    let (middle, _) = referencing(&[&inner]);
+    let (outer, own) = referencing(&[&middle]);
+    // SAFETY (all): each value is kept alive by its owner.
+    let narrowed = unsafe { OwnedFrozenValue::new(outer.clone(), value) }.narrowed();
+    assert_eq!(narrowed.owner(), &inner);
+    let whole = unsafe { OwnedFrozenValue::new(outer.clone(), own) }.narrowed();
+    assert_eq!(whole.owner(), &outer);
+    let (other, _) = referencing(&[]);
+    let (two, _) = referencing(&[&other, &middle]);
+    let undecided = unsafe { OwnedFrozenValue::new(two.clone(), value) }.narrowed();
+    assert_eq!(undecided.owner(), &two);
+
+    let outer_heap = outer.downgrade();
+    drop((inner, middle, outer, whole, two, undecided));
+    assert!(!outer_heap.is_alive());
+    assert_eq!(narrowed.value().unpack_str(), Some("inner"));
+}
+
+mod already_frozen_value {
+    use allocative::Allocative;
+    use starlark::any::ProvidesStaticType;
+    use starlark::values::{
+        Freeze, FreezeResult, Freezer, NoSerialize, StarlarkValue, Trace, Value, starlark_value,
+    };
+
+    /// Records, when frozen, what `Freezer::already_frozen` says of its value before and after
+    /// freezing it.
+    #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative, Trace)]
+    pub struct Probe<'v>(pub Value<'v>);
+
+    #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
+    pub struct FrozenProbe {
+        pub before: bool,
+        pub after_is_the_copy: bool,
+    }
+
+    impl std::fmt::Display for Probe<'_> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "<probe>")
+        }
+    }
+
+    impl std::fmt::Display for FrozenProbe {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "<probe>")
+        }
+    }
+
+    impl Freeze for Probe<'_> {
+        type Frozen = FrozenProbe;
+
+        fn freeze(self, freezer: &Freezer) -> FreezeResult<FrozenProbe> {
+            let before = freezer.already_frozen(self.0).is_some();
+            let copy = freezer.freeze(self.0)?;
+            let after = freezer.already_frozen(self.0).expect("frozen just now");
+            Ok(FrozenProbe {
+                before,
+                after_is_the_copy: after.to_value().ptr_eq(copy.to_value()),
+            })
+        }
+    }
+
+    #[starlark_value(type = "probe")]
+    impl<'v> StarlarkValue<'v> for Probe<'v> {}
+
+    #[starlark_value(type = "probe")]
+    impl<'v> StarlarkValue<'v> for FrozenProbe {
+        type Canonical = Self;
+    }
+}
+
+/// `Freezer::already_frozen`: nothing for a value not frozen yet, then its frozen copy; a value
+/// that was frozen before the freezer came is its own.
+#[test]
+fn patch_0115_already_frozen() {
+    use already_frozen_value::{FrozenProbe, Probe};
+    use starlark::values::ValueLike;
+
+    let (kept, _) = Module::with_temp_heap(|module| {
+        let heap = module.heap();
+        let list = heap.alloc(vec![1, 2]);
+        let first = heap.alloc_complex(Probe(list));
+        let second = heap.alloc_complex(Probe(list));
+        let frozen = heap.alloc_complex(Probe(starlark::values::Value::new_none()));
+        module.freeze_values(&[first, second, frozen], &[], None)
+    })
+    .unwrap();
+    let before: Vec<bool> = kept
+        .iter()
+        .map(|v| {
+            let probe = v.value().downcast_ref::<FrozenProbe>().unwrap();
+            assert!(probe.after_is_the_copy);
+            probe.before
+        })
+        .collect();
+    assert_eq!(before, [false, true, true]);
+}
+
+/// `OwnedFrozenValue::into_raw_parts` and `from_raw_parts`: the parts hold the one reference.
+#[test]
+fn patch_0116_raw_parts() {
+    use starlark::values::{FrozenHeap, FrozenHeapRef, FrozenValue, OwnedFrozenValue};
+
+    let heap = FrozenHeap::new();
+    let v = heap.alloc_str("held").to_frozen_value();
+    let heap = heap.into_ref();
+    let weak = heap.downgrade();
+    // SAFETY: allocated on this heap.
+    let (owner, value) = unsafe { OwnedFrozenValue::new(heap, v) }.into_raw_parts();
+    assert!(!owner.is_null());
+    assert!(weak.is_alive());
+    // SAFETY: the parts from above, once.
+    let back = unsafe { OwnedFrozenValue::from_raw_parts(owner, value) };
+    assert_eq!(back.value().unpack_str(), Some("held"));
+    drop(back);
+    assert!(!weak.is_alive());
+
+    // SAFETY: `None` is static: no heap owns it.
+    let none = unsafe { OwnedFrozenValue::new(FrozenHeapRef::default(), FrozenValue::new_none()) };
+    let (owner, value) = none.into_raw_parts();
+    assert!(owner.is_null());
+    // SAFETY: as above.
+    let back = unsafe { OwnedFrozenValue::from_raw_parts(owner, value) };
+    assert_eq!(back.owner(), &FrozenHeapRef::default());
+    assert!(back.value().is_none());
+}
+
+/// `Module::with_short_lived_heap` is a module like any other: its values live as long as their
+/// owner, whatever pool their memory is from.
+#[test]
+fn patch_0117_short_lived_heap() {
+    let globals = dialect::bazel_universe();
+    let ast = AstModule::parse(
+        "t.bzl",
+        "def f(n):\n    return [n] * n\nr = {k: f(k) for k in range(4)}\n".to_owned(),
+        &dialect::bzl_dialect(),
+    )
+    .unwrap();
+    let r = Module::with_short_lived_heap(|module| {
+        Evaluator::new(&module).eval_module(ast, &globals).unwrap();
+        module.freeze().unwrap().get("r").unwrap()
+    });
+    assert_eq!(
+        r.value().to_repr(),
+        "{0: [], 1: [1], 2: [2, 2], 3: [3, 3, 3]}"
+    );
+}
