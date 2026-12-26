@@ -67,11 +67,15 @@ impl ActionExecutionStatusReporter {
     }
 
     /// Remove action from the list of active actions. Action must be present.
-    ///
-    /// PORT: `BugReport.sendNonFatalBugReport` of a missing action is not ported (it logs).
     // Java: com/google/devtools/build/lib/actions/ActionExecutionStatusReporter.java:109 ActionExecutionStatusReporter.remove
     pub fn remove(&self, action: &ActionRef) {
-        self.action_status.lock().remove(&action_id(action));
+        let status = self.action_status.lock().remove(&action_id(action));
+        if status.is_none() {
+            blaze_util::bug_report::send_non_fatal_bug_report(&format!(
+                "java.lang.IllegalStateException: Action not present: {}",
+                action.pretty_print()
+            ));
+        }
     }
 
     // Java: com/google/devtools/build/lib/actions/ActionExecutionStatusReporter.java:151 ActionExecutionStatusReporter.getCount

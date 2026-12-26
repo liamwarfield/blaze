@@ -68,7 +68,9 @@ pub struct ActionGraphSummaryOutputFormatterCallback<'a> {
     action_filters: &'a AqueryActionFilter,
     /// PORT: Java's four maps (ActionGraphSummaryOutputFormatterCallback.java:38-41) are plain
     /// `HashMap`s of the one thread aquery evaluates on; the locks are there because the callback
-    /// is `Sync` in Rust. `close` copies each map out before printing it.
+    /// is `Sync` in Rust. `close` takes each map's lock before it prints that map and keeps it to
+    /// the end of `close`, so it reads the maps themselves as Java does; the stream never calls
+    /// back into this callback.
     mnemonic_to_count: Mutex<CountMap>,
     configuration_to_count: Mutex<CountMap>,
     exec_platform_to_count: Mutex<CountMap>,
@@ -264,17 +266,17 @@ impl OutputFormatterCallback<KeyedConfiguredTargetValue>
             )?;
         }
 
-        let mnemonic_to_count = self.mnemonic_to_count.lock().unwrap().clone();
+        let mnemonic_to_count = self.mnemonic_to_count.lock().unwrap();
         self.print_summary(print_stream, &mnemonic_to_count, "Mnemonics:")?;
-        let configuration_to_count = self.configuration_to_count.lock().unwrap().clone();
+        let configuration_to_count = self.configuration_to_count.lock().unwrap();
         self.print_summary(print_stream, &configuration_to_count, "Configurations:")?;
-        let exec_platform_to_count = self.exec_platform_to_count.lock().unwrap().clone();
+        let exec_platform_to_count = self.exec_platform_to_count.lock().unwrap();
         self.print_summary(
             print_stream,
             &exec_platform_to_count,
             "Execution Platforms:",
         )?;
-        let aspect_to_count = self.aspect_to_count.lock().unwrap().clone();
+        let aspect_to_count = self.aspect_to_count.lock().unwrap();
         self.print_summary(print_stream, &aspect_to_count, "Aspects:")?;
         print_stream.flush()?;
         Ok(())

@@ -760,12 +760,12 @@ impl<T: Clone + Eq + Hash + fmt::Debug> Digraph<T> {
 /// Given a tree (expressed as a map from each node to its parent), and a starting node, returns
 /// the path from the root of the tree to 'node' as a list.
 // Java: com/google/devtools/build/lib/graph/Digraph.java:484 Digraph.getPathToTreeNode
-pub fn get_path_to_tree_node<X: Copy + Eq + Hash>(tree: &HashMap<X, X>, node: X) -> Vec<X> {
+pub fn get_path_to_tree_node<X: Clone + Eq + Hash>(tree: &HashMap<X, X>, node: X) -> Vec<X> {
     let mut path = Vec::new();
     let mut node = Some(node);
     while let Some(n) = node {
+        node = tree.get(&n).cloned(); // get parent
         path.push(n);
-        node = tree.get(&n).copied(); // get parent
     }
     path.reverse();
     path
@@ -918,5 +918,22 @@ mod tests {
             .get_shortest_path(g.get_node(&"a"), g.get_node(&"c"))
             .unwrap();
         assert_eq!(path.len(), 2);
+    }
+
+    /// Not a Java test: `getPathToTreeNode` (Digraph.java:484) on keys that are `Clone` but not
+    /// `Copy`. The path runs from the root to the given node; a node with no parent entry is
+    /// its own root.
+    #[test]
+    fn blaze_only_path_to_tree_node_with_owned_keys() {
+        let tree: HashMap<String, String> = [("b", "a"), ("c", "b"), ("d", "b")]
+            .into_iter()
+            .map(|(child, parent)| (child.to_string(), parent.to_string()))
+            .collect();
+        assert_eq!(
+            get_path_to_tree_node(&tree, "c".to_string()),
+            vec!["a", "b", "c"]
+        );
+        assert_eq!(get_path_to_tree_node(&tree, "a".to_string()), vec!["a"]);
+        assert_eq!(get_path_to_tree_node(&tree, "x".to_string()), vec!["x"]);
     }
 }

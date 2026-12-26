@@ -176,11 +176,16 @@ impl std::error::Error for IoException {}
 
 impl From<io::Error> for IoException {
     /// Converts an IO error from `blaze_vfs` / `std`. The VFS already formats messages the way
-    /// Java's `UnixFileSystem` does (`<path> (<strerror>)`).
+    /// Java's `UnixFileSystem` does (`<path> (<strerror>)`). An `Interrupted` error that carries an
+    /// OS error code is an interrupted system call (EINTR), not a thread interrupt, so it becomes
+    /// a plain `IOException`: the downloader makes its `InterruptedIOException` only from the
+    /// thread's interrupt status (InterruptibleInputStream.java:83-85).
     fn from(e: io::Error) -> IoException {
         let kind = match e.kind() {
             io::ErrorKind::NotFound => IoExceptionKind::FileNotFoundException,
-            io::ErrorKind::Interrupted => IoExceptionKind::InterruptedIOException,
+            io::ErrorKind::Interrupted if e.raw_os_error().is_none() => {
+                IoExceptionKind::InterruptedIOException
+            }
             io::ErrorKind::TimedOut => IoExceptionKind::SocketTimeoutException,
             io::ErrorKind::UnexpectedEof => IoExceptionKind::EOFException,
             io::ErrorKind::ConnectionRefused => IoExceptionKind::ConnectException,

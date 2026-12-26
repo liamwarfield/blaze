@@ -68,6 +68,8 @@ pub struct QueryCommandEnvironment {
     pub relative_working_directory: PathFragment,
     /// `env.getWorkingDirectory()` (`--query_file` is relative to it).
     pub working_directory: Path,
+    /// `env.getRuntime().getProductName()` (the `--product_name` startup option, lower-cased).
+    pub product_name: String,
     /// `env.getSkyframeExecutor().getMainRepoMapping(...)` (computed by the caller after
     /// `syncPackageLoading`; its failures are reported there).
     pub main_repo_mapping: RepositoryMapping,
@@ -201,10 +203,7 @@ pub fn exec_internal(
         &query_options.query_file,
         residue,
         &env.working_directory,
-        // PORT: env.getRuntime().getProductName() (the --product_name startup option,
-        // BlazeRuntime.java:1341) is not carried by QueryCommandEnvironment yet; "bazel" is the
-        // text this path printed before, and the cquery and aquery paths pass the runtime's name.
-        "bazel",
+        &env.product_name,
         /* allow_empty_query= */ false,
     ) {
         Ok(query) => query,

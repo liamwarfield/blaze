@@ -55,6 +55,13 @@ pub fn string_hash_code(value: &str) -> i32 {
     })
 }
 
+/// `Long.hashCode(value)`: the low 32 bits of the value xor its high 32 bits (the high half
+/// shifted down without sign).
+// Java (JDK 25.0.2): java.base java/lang/Long.java:1233 Long.hashCode
+pub fn long_hash_code(value: i64) -> i32 {
+    (value ^ ((value as u64) >> 32) as i64) as i32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -89,6 +96,31 @@ mod tests {
                 crate::profiler::java_hash_order::string_hash_code(s),
                 expected,
                 "{s:?}"
+            );
+        }
+    }
+
+    /// Not a Java test: `Long.hashCode` of eight values, as the oracle's embedded JDK 25.0.2
+    /// prints them (record `~/.cache/blaze/work/sweep-2/probe-long-hash/long-hash-output.txt`
+    /// sha256 dcbf47c59cc7d0bf788cbd808927a39b7a1c17abb1b09433db19551f2900267c, one row per
+    /// value). The `java_hash_order` re-export gives the same numbers.
+    #[test]
+    fn blaze_only_long_hash_code_is_javas() {
+        for (value, expected) in [
+            (0i64, 0),
+            (1, 1),
+            (-1, 0),
+            (4294967296, 1),
+            (i64::MIN, -2147483648),
+            (i64::MAX, -2147483648),
+            (23, 23),
+            (0x123456789abcdef0, -2004318072),
+        ] {
+            assert_eq!(long_hash_code(value), expected, "{value}");
+            assert_eq!(
+                crate::profiler::java_hash_order::long_hash_code(value),
+                expected,
+                "{value}"
             );
         }
     }

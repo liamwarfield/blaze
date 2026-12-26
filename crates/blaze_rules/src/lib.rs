@@ -39,4 +39,5 @@ pub mod platform;
 pub mod python;
 pub mod register;
 pub mod rules_core;
+pub mod starlark_java_class;
 pub mod starlarkdocextract;

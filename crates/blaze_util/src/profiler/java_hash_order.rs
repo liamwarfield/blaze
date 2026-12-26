@@ -4,10 +4,9 @@
 //! The table itself is the shared port of `java.util.HashMap` (`crate::java_hash_map`): `put`
 //! appends a new entry to its bin, `computeIfAbsent` puts it at the head; tree bins included.
 
-/// `Long.hashCode(value)`.
-pub fn long_hash_code(value: i64) -> i32 {
-    (value ^ ((value as u64) >> 32) as i64) as i32
-}
+// `Long.hashCode(value)`: the port is `crate::hash_codes::long_hash_code`, re-exported here for
+// this module's callers.
+pub use crate::hash_codes::long_hash_code;
 
 // `String.hashCode()`: the port is `crate::hash_codes::string_hash_code`, re-exported here for
 // this module's callers.

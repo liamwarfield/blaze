@@ -222,6 +222,38 @@ fn short_label_output_with_one_failed_write_ends_in_the_io_error() {
     );
 }
 
+/// Not a Java test. The "missing query expression" text names the product the runtime carries
+/// (`env.getRuntime().getProductName()`, QueryOptionHelper.java:63-67), which comes from the
+/// `--product_name` startup option (BlazeRuntime.java:1341), so a name other than "bazel" is
+/// printed as given.
+#[test]
+fn blaze_only_missing_query_expression_names_the_runtime_product() {
+    let mut helper = QueryHelper::new(EnvironmentKind::Standard);
+    let output: blaze_query::query::output::output_formatter::OutputStream =
+        Arc::new(Mutex::new(Vec::<u8>::new()));
+    let mut env = helper.query_command_environment(output);
+    env.product_name = "otherproduct".to_owned();
+    let detailed_exit_code = exec_internal(
+        &env,
+        &QueryOptions::default(),
+        /* keep_going= */ false,
+        /* loading_phase_threads= */ 1,
+        &[],
+    );
+    let failure_detail = detailed_exit_code
+        .get_failure_detail()
+        .expect("a failure detail")
+        .clone();
+    assert_eq!(
+        failure_detail.message,
+        "missing query expression. Type 'otherproduct help query' for syntax and help"
+    );
+    assert_eq!(
+        failure_detail.category,
+        query_code(query::Code::CommandLineExpressionMissing)
+    );
+}
+
 // Java: src/test/java/com/google/devtools/build/lib/runtime/commands/QueryCommandTest.java:51 QueryCommandTest
 mod query_command_java_test {
     use blaze_optdefs::command::query_options::QueryOptions;

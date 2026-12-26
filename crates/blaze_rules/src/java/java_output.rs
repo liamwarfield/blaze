@@ -11,6 +11,7 @@ use starlark::values::{Heap, Value};
 use super::provider_util::{is_struct_impl, starlark_type};
 use super::starlark_info_wrapper::{StarlarkInfoWrapper, struct_get_value};
 use crate::cpp::util::{errorf, sequence_cast_artifacts};
+use crate::starlark_java_class::ArtifactCast;
 
 /// The outputs of a `JavaCompileAction`.
 // Java: com/google/devtools/build/lib/rules/java/JavaCompileOutputs.java:23 JavaCompileOutputs
@@ -314,15 +315,7 @@ impl JavaOutput {
     // Java: com/google/devtools/build/lib/rules/java/JavaOutput.java:197 JavaOutput.nullIfNone
     fn null_if_none(w: &StarlarkInfoWrapper<'_>, key: &str) -> starlark::Result<Option<Artifact>> {
         match struct_get_value(w.underlying, key, w.heap) {
-            Some(v) if !v.is_none() => {
-                match blaze_actions::analysis::starlark::starlark_file::artifact_from_value(v) {
-                    Some(a) => Ok(Some(a)),
-                    None => panic!(
-                        "ClassCastException: {} cannot be cast to Artifact",
-                        v.get_type()
-                    ),
-                }
-            }
+            Some(v) if !v.is_none() => Ok(Some(ArtifactCast::Artifact.cast(v))),
             _ => Ok(None),
         }
     }
@@ -475,5 +468,45 @@ impl JavaOutputBuilder {
             jdeps: self.jdeps.clone(),
             source_jars,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use blaze_starlark::structs::{StarlarkInfo, StructProvider};
+    use starlark::environment::Module;
+
+    use super::*;
+
+    /// `nullIfNone(struct.getValue(key), Artifact.class)` (JavaOutput.java:182-191): an absent
+    /// field or `None` is null; an int is `Class.cast`'s crash, whose text is the line of record
+    /// 2c0fefdd (r1-class-cast-v2/record.txt), case cast-starlark-int-to-artifact.
+    #[test]
+    fn null_if_none_casts_a_field_to_artifact() {
+        Module::with_temp_heap(|module| {
+            let heap = module.heap();
+            let provider = heap.alloc(StructProvider);
+            let fields = vec![
+                ("class_jar".to_owned(), heap.alloc(1)),
+                ("jdeps".to_owned(), Value::new_none()),
+            ];
+            let info = heap.alloc(StarlarkInfo::new(provider, fields));
+            let w = StarlarkInfoWrapper::new(info, heap);
+            assert!(JavaOutput::null_if_none(&w, "jdeps").unwrap().is_none());
+            assert!(
+                JavaOutput::null_if_none(&w, "compile_jar")
+                    .unwrap()
+                    .is_none()
+            );
+            let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                JavaOutput::null_if_none(&w, "class_jar")
+            }))
+            .unwrap_err();
+            assert_eq!(
+                crate::starlark_java_class::tests::panic_message(payload),
+                "ClassCastException: Cannot cast net.starlark.java.eval.StarlarkInt$Int32 to \
+                 com.google.devtools.build.lib.actions.Artifact"
+            );
+        });
     }
 }

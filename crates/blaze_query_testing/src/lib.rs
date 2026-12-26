@@ -551,6 +551,8 @@ impl QueryHelper {
             output,
             PathFragment::empty_fragment(),
             root_directory,
+            // TestConstants.PRODUCT_NAME
+            blaze_sky_top::testing::analysis_mock::PRODUCT_NAME.to_owned(),
             main_repo_mapping,
             LOADING_PHASE_THREADS,
         )

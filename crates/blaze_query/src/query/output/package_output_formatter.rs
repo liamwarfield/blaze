@@ -86,7 +86,8 @@ struct PackageCallback {
     /// PORT: Java's `packageNames` (PackageOutputFormatter.java:43) is a plain set; Java calls
     /// this callback under the synchronized wrapper made in `createStreamCallback`
     /// (PackageOutputFormatter.java:74). The lock is there because the callback is `Sync` in Rust;
-    /// `close` copies the names out before writing them.
+    /// `close` holds it while it writes the names, so it walks the set itself as Java does; the
+    /// writer never calls back into this callback.
     package_names: Mutex<BTreeSet<String>>,
     line_term: &'static str,
     label_printer: LabelPrinter,
@@ -117,9 +118,8 @@ impl OutputFormatterCallback<Target> for PackageCallback {
     // Java: com/google/devtools/build/lib/query2/query/output/PackageOutputFormatter.java:59 PackageOutputFormatter.close
     fn close(&self, fail_fast: bool) -> Result<(), OutputFormatterError> {
         if !fail_fast {
-            let package_names: Vec<String> =
-                self.package_names.lock().unwrap().iter().cloned().collect();
-            for package_name in &package_names {
+            let package_names = self.package_names.lock().unwrap();
+            for package_name in package_names.iter() {
                 self.writer.append(package_name)?.append(self.line_term)?;
             }
         }

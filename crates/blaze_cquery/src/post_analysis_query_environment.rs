@@ -20,8 +20,9 @@
 //!
 //! - Result sets, the `deps()` frontier and `getFwdDeps` results are
 //!   `ThreadSafeMutableKeyExtractorBackedSetImpl`s over
-//!   `new ConcurrentHashMap<>(SkyQueryEnvironment.DEFAULT_THREAD_COUNT, 0.75f)`: [`KeyedNodeSet`]
-//!   over `blaze_query_engine::JavaConcurrentHashMap`. `DEFAULT_THREAD_COUNT` is
+//!   `new ConcurrentHashMap<>(SkyQueryEnvironment.DEFAULT_THREAD_COUNT, 0.75f)`: the engine's
+//!   `ThreadSafeMutableKeyExtractorBackedSetImpl` over `blaze_query_engine::JavaConcurrentHashMap`,
+//!   keyed by [`JavaActionLookupKey`]. `DEFAULT_THREAD_COUNT` is
 //!   `Runtime.getRuntime().availableProcessors()`, so Bazel's output order depends on the number
 //!   of processors of the machine ([`default_thread_count`]).
 //! - `getFwdDeps` / `getReverseDeps` pass their keys through four `java.util.HashMap`s
@@ -78,10 +79,10 @@ use blaze_query::compat::failure_details;
 use blaze_query_engine::callback::{
     IoException, IoExceptionSlot, OutputFormatterError, output_formatter_callback_process,
 };
-use blaze_query_engine::java_concurrent_hash_map::{
-    JavaConcurrentHashMap, JavaHashCode, java_hash_map_table_size_for,
+use blaze_query_engine::java_concurrent_hash_map::{JavaHashCode, java_hash_map_table_size_for};
+use blaze_query_engine::query_util::{
+    self, MinDepthUniquifierImpl, ThreadSafeMutableKeyExtractorBackedSetImpl, UniquifierImpl,
 };
-use blaze_query_engine::query_util::{self, MinDepthUniquifierImpl, UniquifierImpl};
 use blaze_query_engine::{
     Callback, DetailedExitCode, EvaluateExpression, InterruptedException, KeyExtractor,
     MinDepthUniquifier, OutputFormatterCallback, QueryEnvironment, QueryEnvironmentFutures,
@@ -242,11 +243,12 @@ pub fn lookup_key_to_sky_key(key: &ActionLookupKeyRef) -> SkyKey {
     )
 }
 
-/// A `KeyExtractor` over [`get_configured_target_key`].
+/// A `KeyExtractor` over [`get_configured_target_key`], its keys carrying Java's `hashCode()`
+/// ([`JavaActionLookupKey`]).
 // Java: com/google/devtools/build/lib/query2/aquery/ActionGraphQueryEnvironment.java:212 ActionGraphQueryEnvironment.getConfiguredTargetKeyExtractor
 pub fn configured_target_key_extractor<T: PostAnalysisNode>()
--> Arc<dyn KeyExtractor<T, ActionLookupKeyRef>> {
-    Arc::new(|t: &T| get_configured_target_key(t))
+-> Arc<dyn KeyExtractor<T, JavaActionLookupKey>> {
+    Arc::new(|t: &T| JavaActionLookupKey(get_configured_target_key(t)))
 }
 
 /// `(AspectValue) graph.getValue(key)`.
@@ -729,71 +731,6 @@ pub struct JavaActionLookupKey(pub ActionLookupKeyRef);
 impl JavaHashCode for JavaActionLookupKey {
     fn java_hash_code(&self) -> i32 {
         action_lookup_key_java_hash_code(&self.0)
-    }
-}
-
-/// `ThreadSafeMutableKeyExtractorBackedSetImpl` keyed by the configured target key
-/// (`createThreadSafeMutableSet` of both environments).
-///
-/// PORT: java-hash-order (see the module documentation): the backing
-/// `new ConcurrentHashMap<>(/*initialCapacity=*/ concurrencyLevel, /*loadFactor=*/ 0.75f)` is
-/// `blaze_query_engine::JavaConcurrentHashMap`, so iteration follows Java's order.
-// Java: com/google/devtools/build/lib/query2/engine/QueryUtil.java:179 QueryUtil.ThreadSafeMutableKeyExtractorBackedSetImpl
-pub struct KeyedNodeSet<T> {
-    map: Mutex<JavaConcurrentHashMap<JavaActionLookupKey, T>>,
-}
-
-impl<T> KeyedNodeSet<T> {
-    /// The set with `concurrencyLevel = SkyQueryEnvironment.DEFAULT_THREAD_COUNT`.
-    // Java: com/google/devtools/build/lib/query2/cquery/ConfiguredTargetQueryEnvironment.java:565 ConfiguredTargetQueryEnvironment.createThreadSafeMutableSet
-    pub fn new() -> Self {
-        Self::with_concurrency_level(default_thread_count())
-    }
-
-    // Java: com/google/devtools/build/lib/query2/engine/QueryUtil.java:190 ThreadSafeMutableKeyExtractorBackedSetImpl.<init>
-    pub fn with_concurrency_level(concurrency_level: i32) -> Self {
-        KeyedNodeSet {
-            map: Mutex::new(JavaConcurrentHashMap::with_capacity(
-                concurrency_level,
-                0.75,
-                1,
-            )),
-        }
-    }
-}
-
-impl<T: PostAnalysisNode> ThreadSafeMutableSet<T> for KeyedNodeSet<T> {
-    // Java: com/google/devtools/build/lib/query2/engine/QueryUtil.java:211 ThreadSafeMutableKeyExtractorBackedSetImpl.add
-    fn add(&self, element: T) -> bool {
-        let key = JavaActionLookupKey(get_configured_target_key(&element));
-        self.map.lock().unwrap().put_if_absent(key, element)
-    }
-
-    // Java: com/google/devtools/build/lib/query2/engine/QueryUtil.java:216 ThreadSafeMutableKeyExtractorBackedSetImpl.contains
-    fn contains(&self, element: &T) -> bool {
-        self.map
-            .lock()
-            .unwrap()
-            .contains_key(&JavaActionLookupKey(get_configured_target_key(element)))
-    }
-
-    // Java: com/google/devtools/build/lib/query2/engine/QueryUtil.java:225 ThreadSafeMutableKeyExtractorBackedSetImpl.remove
-    fn remove(&self, element: &T) -> bool {
-        self.map
-            .lock()
-            .unwrap()
-            .remove(&JavaActionLookupKey(get_configured_target_key(element)))
-            .is_some()
-    }
-
-    // Java: com/google/devtools/build/lib/query2/engine/QueryUtil.java:206 ThreadSafeMutableKeyExtractorBackedSetImpl.size
-    fn size(&self) -> i32 {
-        self.map.lock().unwrap().len() as i32
-    }
-
-    // Java: com/google/devtools/build/lib/query2/engine/QueryUtil.java:201 ThreadSafeMutableKeyExtractorBackedSetImpl.iterator
-    fn to_vec(&self) -> Vec<T> {
-        self.map.lock().unwrap().values().cloned().collect()
     }
 }
 
@@ -1709,7 +1646,12 @@ impl<T: PostAnalysisNode> PostAnalysisQueryEnvironment<T> {
     }
 
     fn create_set(&self) -> Arc<dyn ThreadSafeMutableSet<T>> {
-        Arc::new(KeyedNodeSet::<T>::new())
+        Arc::new(
+            ThreadSafeMutableKeyExtractorBackedSetImpl::with_concurrency_level(
+                configured_target_key_extractor::<T>(),
+                default_thread_count(),
+            ),
+        )
     }
 
     /// `getTargetsMatchingPattern` of both subclasses.

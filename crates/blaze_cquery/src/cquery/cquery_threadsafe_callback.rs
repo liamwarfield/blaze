@@ -46,7 +46,9 @@ pub struct CqueryThreadsafeCallback<'a> {
     pub accessor: &'a ConfiguredTargetQueryEnvironment,
     /// PORT: Java's `result` (CqueryThreadsafeCallback.java:58) is a plain `ArrayList` of the one
     /// thread cquery evaluates on; the lock is there because the callback is `Sync` in Rust.
-    /// `close` copies the results out before printing them.
+    /// `close` holds it while it prints the results, so it walks the list itself as Java does
+    /// (CqueryThreadsafeCallback.java:93-95); the stream it prints to never calls back into this
+    /// callback.
     result: Mutex<Vec<String>>,
     uniquify_results: bool,
     pub io_exception: IoExceptionSlot,
@@ -94,7 +96,7 @@ impl<'a> CqueryThreadsafeCallback<'a> {
     pub fn close(&self, fail_fast: bool) -> std::io::Result<()> {
         if !fail_fast {
             if let Some(print_stream) = &self.print_stream {
-                let result = self.result.lock().unwrap().clone();
+                let result = self.result.lock().unwrap();
                 let results_to_print: Vec<&String> = if self.uniquify_results {
                     let set: IndexSet<&String> = result.iter().collect();
                     set.into_iter().collect()

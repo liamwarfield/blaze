@@ -2218,3 +2218,201 @@ fn blaze_only_a_dep_done_at_its_registration_signals_before_the_next_dep_is_regi
         );
     });
 }
+
+/// Java registers the deps of a run that returns a value with the deps the node already had first
+/// (`previouslyRegisteredNewDeps`, AbstractParallelEvaluator.java:986-1004, in the loop of
+/// :1020-1040), then the others (`newlyAddedNewDeps`, the loop of :1042-1056), each in the order
+/// of the request. `p` asks for `o` in its first build; in the next one `x` changes, and `p` asks
+/// for `w` (done since the first build) and `o` in one request, finds both done and returns a
+/// value: `o` is registered before `w`. Not oracle-checked.
+#[test]
+fn blaze_only_a_value_return_registers_a_dep_the_node_had_before_a_new_dep() {
+    use crate::graph_listener::{Context as ListenerContext, EventType, Order};
+    within(60, || {
+        let builders = Arc::new(Builders::default());
+        builders.constant("o", "O");
+        builders.constant("w", "W");
+        let x_runs = Arc::new(AtomicUsize::new(0));
+        builders.set("x", {
+            let x_runs = x_runs.clone();
+            move |_| {
+                let n = x_runs.fetch_add(1, Ordering::SeqCst) + 1;
+                val(&format!("x{n}"))
+            }
+        });
+        builders.set("p", |env| {
+            let Some(x) = env.get_value(N("x"))? else {
+                return Ok(None);
+            };
+            // The first build asks for `o` alone; the next one for `w` and `o` in one request.
+            let first = [d("o")];
+            let next = [d("w"), d("o")];
+            let wanted: &[SkyKey] = if x.as_str() == "x1" { &first } else { &next };
+            env.get_values(wanted)?;
+            if env.values_missing() {
+                return Ok(None);
+            }
+            val(&format!("p({x})"))
+        });
+        let ev = evaluator(builders.clone());
+        let r = ev.evaluate(&[d("w"), d("p")], &context(false, 1)).unwrap();
+        assert_eq!(r.get(&D("p")).as_deref().map(String::as_str), Some("p(x1)"));
+        let events = Arc::new(Mutex::new(Vec::<String>::new()));
+        ev.graph.listeners_for_testing.inject(Arc::new({
+            let events = events.clone();
+            move |key: &SkyKey, event_type: EventType, order: Order, context: &ListenerContext| {
+                if order == Order::Before
+                    && matches!(context, ListenerContext::Key(k) if *k == d("p"))
+                    && (*key == d("o") || *key == d("w"))
+                    && matches!(
+                        event_type,
+                        EventType::AddReverseDep | EventType::CheckIfDone
+                    )
+                {
+                    events.lock().push(format!("{key:?} {event_type:?}"));
+                }
+            }
+        }));
+        ev.invalidate([n("x")]);
+        let r = ev.evaluate(&[d("p")], &context(false, 1)).unwrap();
+        assert_eq!(r.get(&D("p")).as_deref().map(String::as_str), Some("p(x2)"));
+        let events = events.lock().clone();
+        assert_eq!(events, ["o CheckIfDone", "w AddReverseDep"], "{events:?}");
+    });
+}
+
+/// Java signals a node right after it registers the node with a dep that is done, before it
+/// registers the next (`maybeHandleUndoneDepForDoneEntry`, AbstractParallelEvaluator.java:1117-1120,
+/// in the loop of :1042-1056). `p` asks for `a` and `b` in one request, both done by an earlier
+/// evaluation, and returns a value. Not oracle-checked.
+#[test]
+fn blaze_only_a_value_return_signals_each_done_dep_right_after_its_registration() {
+    use crate::graph_listener::{Context as ListenerContext, EventType, Order};
+    within(60, || {
+        let builders = Arc::new(Builders::default());
+        builders.constant("a", "A");
+        builders.constant("b", "B");
+        builders.set("p", |env| {
+            env.get_values(&[d("a"), d("b")])?;
+            if env.values_missing() {
+                return Ok(None);
+            }
+            val("P")
+        });
+        let ev = evaluator(builders.clone());
+        let r = ev.evaluate(&[d("a"), d("b")], &context(false, 1)).unwrap();
+        assert_eq!(r.get(&D("b")).as_deref().map(String::as_str), Some("B"));
+        let events = Arc::new(Mutex::new(Vec::<String>::new()));
+        ev.graph.listeners_for_testing.inject(Arc::new({
+            let events = events.clone();
+            move |key: &SkyKey, event_type: EventType, order: Order, context: &ListenerContext| {
+                if order != Order::Before {
+                    return;
+                }
+                let ListenerContext::Key(k) = context else {
+                    return;
+                };
+                if event_type == EventType::AddReverseDep
+                    && *k == d("p")
+                    && (*key == d("a") || *key == d("b"))
+                {
+                    events.lock().push(format!("{key:?} {event_type:?}"));
+                }
+                if event_type == EventType::Signal
+                    && *key == d("p")
+                    && (*k == d("a") || *k == d("b"))
+                {
+                    events.lock().push(format!("p Signal from {k:?}"));
+                }
+            }
+        }));
+        let r = ev.evaluate(&[d("p")], &context(false, 1)).unwrap();
+        assert_eq!(r.get(&D("p")).as_deref().map(String::as_str), Some("P"));
+        let events = events.lock().clone();
+        assert_eq!(
+            events,
+            [
+                "a AddReverseDep",
+                "p Signal from a",
+                "b AddReverseDep",
+                "p Signal from b"
+            ],
+            "{events:?}"
+        );
+    });
+}
+
+/// Java registers the deps of a run that returns null with the node's deps of the last build
+/// first (`handleKnownChildrenForDirtyNode`, AbstractParallelEvaluator.java:754-759, `oldDeps`
+/// from :436 split at :731-741), then the new ones (`enqueueChild`, the loop of :761-771), each in
+/// the order of the requests. `p` asks for `o` in its first build; in the next one `x` changes,
+/// and `p` asks for `w` (done since the first build), then `o`, then `u` (never built), one at a
+/// time: `o` is registered before `w`, and `u` after both. Not oracle-checked.
+#[test]
+fn blaze_only_a_null_return_registers_a_dep_of_the_last_build_before_earlier_new_deps() {
+    use crate::graph_listener::{Context as ListenerContext, EventType, Order};
+    within(60, || {
+        let builders = Arc::new(Builders::default());
+        builders.constant("o", "O");
+        builders.constant("w", "W");
+        builders.constant("u", "U");
+        let x_runs = Arc::new(AtomicUsize::new(0));
+        builders.set("x", {
+            let x_runs = x_runs.clone();
+            move |_| {
+                let n = x_runs.fetch_add(1, Ordering::SeqCst) + 1;
+                val(&format!("x{n}"))
+            }
+        });
+        builders.set("p", |env| {
+            let Some(x) = env.get_value(N("x"))? else {
+                return Ok(None);
+            };
+            if x.as_str() == "x1" {
+                env.get_value(D("o"))?;
+            } else {
+                env.get_value(D("w"))?;
+                env.get_value(D("o"))?;
+                env.get_value(D("u"))?;
+            }
+            if env.values_missing() {
+                return Ok(None);
+            }
+            val(&format!("p({x})"))
+        });
+        let ev = evaluator(builders.clone());
+        let r = ev.evaluate(&[d("w"), d("p")], &context(false, 1)).unwrap();
+        assert_eq!(r.get(&D("p")).as_deref().map(String::as_str), Some("p(x1)"));
+        let events = Arc::new(Mutex::new(Vec::<String>::new()));
+        ev.graph.listeners_for_testing.inject(Arc::new({
+            let events = events.clone();
+            move |key: &SkyKey, event_type: EventType, order: Order, context: &ListenerContext| {
+                if order == Order::Before
+                    && matches!(context, ListenerContext::Key(k) if *k == d("p"))
+                    && (*key == d("o") || *key == d("w") || *key == d("u"))
+                    && matches!(
+                        event_type,
+                        EventType::AddReverseDep | EventType::CheckIfDone
+                    )
+                {
+                    events.lock().push(format!("{key:?} {event_type:?}"));
+                }
+            }
+        }));
+        ev.invalidate([n("x")]);
+        let r = ev.evaluate(&[d("p")], &context(false, 1)).unwrap();
+        assert_eq!(r.get(&D("p")).as_deref().map(String::as_str), Some("p(x2)"));
+        let events = events.lock().clone();
+        assert_eq!(
+            events.get(..3),
+            Some(
+                &[
+                    "o CheckIfDone".to_string(),
+                    "w AddReverseDep".to_string(),
+                    "u AddReverseDep".to_string()
+                ][..]
+            ),
+            "{events:?}"
+        );
+    });
+}

@@ -9,11 +9,11 @@
 //! without bound on `release` (Java checks only for overflow).
 //!
 //! PORT: Java's `acquire()` throws `InterruptedException` when the thread is interrupted, before
-//! or while it waits. A thread's interrupt status lives in `blaze_shell::thread_interrupt`, a
-//! crate above this one, so [`Semaphore::acquire`] takes the interrupt check (callers pass
-//! `blaze_shell::thread_interrupt::interrupted`) and looks at it before waiting and at least
-//! every [`INTERRUPT_POLL`] while it waits.
-// Java (JDK): java/util/concurrent/Semaphore.java Semaphore
+//! or while it waits. [`Semaphore::acquire`] takes the interrupt check as an argument and looks
+//! at it before waiting and at least every [`INTERRUPT_POLL`] while it waits. The thread's
+//! interrupt status is in this crate's [`crate::thread_interrupt`]; product callers pass its
+//! `interrupted`, today through blaze_shell's re-export `blaze_shell::thread_interrupt`, and the
+//! tests pass checks of their own.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
@@ -35,7 +35,7 @@ impl std::fmt::Display for InterruptedException {
 impl std::error::Error for InterruptedException {}
 
 /// A counting semaphore (`java.util.concurrent.Semaphore`, non-fair).
-// Java (JDK): java/util/concurrent/Semaphore.java Semaphore
+// Java (JDK 25.0.2): java.base java/util/concurrent/Semaphore.java:162 Semaphore
 #[derive(Debug)]
 pub struct Semaphore {
     permits: Mutex<i64>,
@@ -65,7 +65,7 @@ impl Drop for Queued<'_> {
 
 impl Semaphore {
     /// `new Semaphore(permits)`: non-fair, with `permits` permits (which may be negative).
-    // Java (JDK): java/util/concurrent/Semaphore.java Semaphore.<init>
+    // Java (JDK 25.0.2): java.base java/util/concurrent/Semaphore.java:270 Semaphore.<init>
     pub fn new(permits: i32) -> Semaphore {
         Semaphore {
             permits: Mutex::new(i64::from(permits)),
@@ -76,7 +76,7 @@ impl Semaphore {
 
     /// `acquire()`: takes a permit, waiting until one is available; `Err` if the thread is
     /// interrupted (`is_interrupted` true) before or while it waits, without taking a permit.
-    // Java (JDK): java/util/concurrent/Semaphore.java Semaphore.acquire
+    // Java (JDK 25.0.2): java.base java/util/concurrent/Semaphore.java:317 Semaphore.acquire
     pub fn acquire(&self, is_interrupted: &dyn Fn() -> bool) -> Result<(), InterruptedException> {
         // AbstractQueuedSynchronizer.acquireSharedInterruptibly: an interrupted thread throws
         // before trying.
@@ -114,7 +114,7 @@ impl Semaphore {
     }
 
     /// `acquireUninterruptibly()`: takes a permit, waiting until one is available.
-    // Java (JDK): java/util/concurrent/Semaphore.java Semaphore.acquireUninterruptibly
+    // Java (JDK 25.0.2): java.base java/util/concurrent/Semaphore.java:340 Semaphore.acquireUninterruptibly
     pub fn acquire_uninterruptibly(&self) {
         let mut permits = self.permits.lock().unwrap_or_else(|e| e.into_inner());
         let _queued = (*permits <= 0).then(|| Queued::enter(&self.queued));
@@ -129,7 +129,7 @@ impl Semaphore {
 
     /// `tryAcquire()`: true and the count lowered by one if it is positive; never blocks, and
     /// ignores any queue of waiters.
-    // Java (JDK): java/util/concurrent/Semaphore.java Semaphore.tryAcquire
+    // Java (JDK 25.0.2): java.base java/util/concurrent/Semaphore.java:368 Semaphore.tryAcquire
     pub fn try_acquire(&self) -> bool {
         let mut permits = self.permits.lock().unwrap_or_else(|e| e.into_inner());
         if *permits > 0 {
@@ -141,8 +141,14 @@ impl Semaphore {
     }
 
     /// `release()`: returns a permit (also one that was never acquired) and wakes a waiter.
-    /// Panics with Java's `Error("Maximum permit count exceeded")` past `Integer.MAX_VALUE`.
-    // Java (JDK): java/util/concurrent/Semaphore.java Semaphore.release
+    ///
+    /// When the count is already `Integer.MAX_VALUE` the permit is refused: the JDK's release
+    /// step sees the sum wrap (`Sync.tryReleaseShared`, `java/util/concurrent/Semaphore.java:193,
+    /// JDK 25.0.2`, the check at :196 to :197) and throws an `Error` at :198, so the count stays.
+    /// The panic text is that `Error`'s `toString()` as the oracle's embedded JDK 25.0.2 prints it
+    /// (record `~/.cache/blaze/work/sweep-2/probe-semaphore/semaphore-output.txt` sha256
+    /// ca0896737d561cce604ebedff07c530fdb7fa7a74d558bc6b680e3f17e38f377, row `past-max`).
+    // Java (JDK 25.0.2): java.base java/util/concurrent/Semaphore.java:431 Semaphore.release
     pub fn release(&self) {
         let mut permits = self.permits.lock().unwrap_or_else(|e| e.into_inner());
         if *permits >= i64::from(i32::MAX) {
@@ -154,7 +160,7 @@ impl Semaphore {
     }
 
     /// `availablePermits()`.
-    // Java (JDK): java/util/concurrent/Semaphore.java Semaphore.availablePermits
+    // Java (JDK 25.0.2): java.base java/util/concurrent/Semaphore.java:629 Semaphore.availablePermits
     pub fn available_permits(&self) -> i32 {
         *self.permits.lock().unwrap_or_else(|e| e.into_inner()) as i32
     }
@@ -162,7 +168,7 @@ impl Semaphore {
     /// `hasQueuedThreads()`: whether some thread is waiting in `acquire` or
     /// `acquire_uninterruptibly` for a permit at this moment. As in Java, the answer may be out
     /// of date as soon as it is given; it serves monitoring and tests, not synchronization.
-    // Java (JDK): java/util/concurrent/Semaphore.java:679 Semaphore.hasQueuedThreads
+    // Java (JDK 25.0.2): java.base java/util/concurrent/Semaphore.java:679 Semaphore.hasQueuedThreads
     pub fn has_queued_threads(&self) -> bool {
         self.queued.load(Ordering::SeqCst) > 0
     }
@@ -322,5 +328,26 @@ mod tests {
         flag.store(true, Ordering::SeqCst);
         assert_eq!(t.join().unwrap(), Err(InterruptedException));
         assert_eq!(s.available_permits(), 0);
+    }
+
+    /// Not a Java test: a release when the count is already `Integer.MAX_VALUE` panics with the
+    /// `Error`'s text and leaves the count, as the oracle's embedded JDK 25.0.2 shows (record
+    /// `~/.cache/blaze/work/sweep-2/probe-semaphore/semaphore-output.txt` sha256
+    /// ca0896737d561cce604ebedff07c530fdb7fa7a74d558bc6b680e3f17e38f377, rows `to-max` and
+    /// `past-max`).
+    #[test]
+    fn blaze_only_a_release_past_the_maximum_panics_with_javas_error() {
+        let s = Semaphore::new(i32::MAX - 1);
+        s.release();
+        assert_eq!(s.available_permits(), 2147483647);
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.release()))
+            .expect_err("a release past the maximum panics");
+        let text = payload
+            .downcast_ref::<&str>()
+            .map(|t| t.to_string())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .expect("a text payload");
+        assert_eq!(text, "java.lang.Error: Maximum permit count exceeded");
+        assert_eq!(s.available_permits(), 2147483647);
     }
 }

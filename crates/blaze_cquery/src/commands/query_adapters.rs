@@ -190,6 +190,7 @@ pub fn query_command_environment(
     output: OutputStream,
     relative_working_directory: PathFragment,
     working_directory: blaze_vfs::Path,
+    product_name: String,
     main_repo_mapping: RepositoryMapping,
     query_evaluation_parallelism_level: i32,
 ) -> QueryCommandEnvironment {
@@ -201,6 +202,7 @@ pub fn query_command_environment(
         starlark_semantics: skyframe_executor.get_effective_starlark_semantics().clone(),
         relative_working_directory,
         working_directory,
+        product_name,
         main_repo_mapping,
         // PORT: env.getRuntime().getQueryFunctions() is empty for Bazel.
         query_functions: Vec::new(),

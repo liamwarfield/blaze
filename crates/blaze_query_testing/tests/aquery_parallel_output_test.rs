@@ -43,7 +43,7 @@ use blaze_protos::json::JsonFormat;
 use blaze_query::query::output::output_formatter::OutputStream;
 use blaze_query_testing::PostAnalysisNodes;
 use blaze_sky_top::build_tool::{AqueryDumpAfterBuild, BuildRequest, BuildToolError};
-use blaze_vfs::PathFragment;
+use blaze_vfs::{PathFragment, file_system_utils};
 use common::{AbstractQueryTest, Suite};
 use parking_lot::Mutex;
 
@@ -228,7 +228,10 @@ fn blaze_only_skyframe_state_in_parallel_prints_each_target_and_its_action_once(
     )
     .unwrap_or_else(|e| panic!("dumpSkyframeStateAfterBuild threw: {e}"));
     let path = output_base.get_relative(&PathFragment::create("aq.textproto"));
-    let output = std::fs::read_to_string(path.get_path_string()).expect("the dump file");
+    // FileSystemUtils.readContent through the test's file system, then the UTF-8 text the dump
+    // wrote.
+    let output = String::from_utf8(file_system_utils::read_content(&path).expect("the dump file"))
+        .expect("UTF-8 dump text");
     let blocks = blocks(&output);
     let ids = target_ids_of_labels(&blocks);
     // The dump covers every configured target in the graph; each of the three genrules has
@@ -276,7 +279,10 @@ fn dump_after_build(
         Some(&PathFragment::create(file)),
     );
     let path = output_base.get_relative(&PathFragment::create(file));
-    let output = std::fs::read_to_string(path.get_path_string()).expect("the dump file");
+    // FileSystemUtils.readContent through the test's file system, then the UTF-8 text the dump
+    // wrote.
+    let output = String::from_utf8(file_system_utils::read_content(&path).expect("the dump file"))
+        .expect("UTF-8 dump text");
     (result, output)
 }
 

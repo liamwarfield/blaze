@@ -701,6 +701,7 @@ impl QueryCommand {
             query_output,
             env.get_relative_working_directory().clone(),
             env.get_working_directory().clone(),
+            env.get_runtime().get_product_name().to_owned(),
             main_repo_mapping,
             // SkyQueryEnvironment.DEFAULT_THREAD_COUNT
             crate::local_resources::available_processors(),

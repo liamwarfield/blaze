@@ -630,7 +630,7 @@ mod top_level_artifact_context_tests {
     /// supplementary character (a surrogate, 0xD83D) sorts before one with U+FFFD; byte order
     /// (UTF-8: 0xF0 against 0xEF) would put it after.
     #[test]
-    fn output_groups_sort_in_utf16_order() {
+    fn blaze_only_output_groups_sort_in_utf16_order() {
         let context = TopLevelArtifactContext {
             output_groups: ["b\u{FFFD}", "b\u{1F600}", "a", "b\u{FFFD}"]
                 .into_iter()

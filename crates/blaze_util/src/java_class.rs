@@ -30,12 +30,27 @@ pub enum Variant {
     Schema,
     /// A struct or provider instance without a schema (`StarlarkInfoNoSchema`).
     NoSchema,
+    /// A struct with a custom unknown-field message (`StarlarkInfoWithMessage`).
+    WithMessage,
+    /// `Artifact.SourceArtifact`: a source file.
+    SourceArtifact,
+    /// `Artifact.DerivedArtifact` itself: an output file of none of the three kinds below.
+    DerivedArtifact,
+    /// `Artifact.SpecialArtifact`: a tree artifact, a fileset, a runfiles tree or an unresolved
+    /// symlink.
+    SpecialArtifact,
+    /// `Artifact.TreeFileArtifact`: a file inside a tree artifact.
+    TreeFileArtifact,
+    /// `Artifact.ArchivedTreeArtifact`: the archive of a tree artifact.
+    ArchivedTreeArtifact,
 }
 
 /// One row: Starlark `type(x)` plus the variant, and `getClass().getName()`.
 ///
-/// A type whose name the user chooses has a fixed pseudo-key in angle brackets instead:
-/// `"<provider instance>"` (its `type()` is the provider's name).
+/// A value whose `type()` does not tell its class has a fixed pseudo-key in angle brackets
+/// instead: `"<provider instance>"` (its `type()` is the provider's name) and `"<def>"` (a
+/// function made by `def` or `lambda`; starlark-rust gives the type `function` to other values
+/// too).
 #[derive(Debug)]
 pub struct Row {
     pub starlark_type: &'static str,
@@ -380,6 +395,97 @@ pub const ROWS: &[Row] = &[
         variant: Variant::Any,
         class: "com.google.devtools.build.lib.packages.Proto",
     },
+    // Oracle: ~/.cache/blaze/work/debugger-fix/r2-class-names/summary.tsv lambda, def_control.
+    // Java: net/starlark/java/eval/StarlarkFunction.java:36 StarlarkFunction
+    Row {
+        starlark_type: "<def>",
+        variant: Variant::Any,
+        class: "net.starlark.java.eval.StarlarkFunction",
+    },
+    // `struct(...)` is StarlarkInfo.create (StructProvider.java:39), a schemaless instance.
+    // Oracle: ~/.cache/blaze/work/config-cluster/types-probe/step3.tsv struct.
+    // Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:36 StarlarkInfoNoSchema
+    Row {
+        starlark_type: "struct",
+        variant: Variant::NoSchema,
+        class: "com.google.devtools.build.lib.packages.StarlarkInfoNoSchema",
+    },
+    // Made only by StructProvider.create (StructProvider.java:51), so its type is `struct`.
+    // Oracle: ~/.cache/blaze/work/config-cluster/types-probe/types.tsv native.
+    // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithMessage.java:31 StarlarkInfoWithMessage
+    Row {
+        starlark_type: "struct",
+        variant: Variant::WithMessage,
+        class: "com.google.devtools.build.lib.packages.StarlarkInfoWithMessage",
+    },
+    // A provider with a schema makes this class, one without makes the next
+    // (StarlarkProvider.java:260-263).
+    // Oracle: ~/.cache/blaze/work/config-cluster/types-probe/step3.tsv info_schema.
+    // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithSchema.java:42 StarlarkInfoWithSchema
+    Row {
+        starlark_type: "<provider instance>",
+        variant: Variant::Schema,
+        class: "com.google.devtools.build.lib.packages.StarlarkInfoWithSchema",
+    },
+    // Oracle: ~/.cache/blaze/work/config-cluster/types-probe/step3.tsv info_noschema.
+    // Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:36 StarlarkInfoNoSchema
+    Row {
+        starlark_type: "<provider instance>",
+        variant: Variant::NoSchema,
+        class: "com.google.devtools.build.lib.packages.StarlarkInfoNoSchema",
+    },
+    // The five artifact classes. A member class's binary name joins it to its outer class with
+    // `$`: record ~/.cache/blaze/work/debugger-fix/r1-class-cast-v2/record.txt (sha256 2c0fefdd…),
+    // case cast-member-to-app, and the two Artifact members of its cases cast-string-to-derived
+    // and cast-string-to-special.
+    // Java: com/google/devtools/build/lib/actions/Artifact.java:754 Artifact.SourceArtifact
+    Row {
+        starlark_type: "File",
+        variant: Variant::SourceArtifact,
+        class: "com.google.devtools.build.lib.actions.Artifact$SourceArtifact",
+    },
+    // Record 2c0fefdd, case cast-string-to-derived.
+    // Java: com/google/devtools/build/lib/actions/Artifact.java:218 Artifact.DerivedArtifact
+    Row {
+        starlark_type: "File",
+        variant: Variant::DerivedArtifact,
+        class: "com.google.devtools.build.lib.actions.Artifact$DerivedArtifact",
+    },
+    // Record 2c0fefdd, case cast-string-to-special.
+    // Java: com/google/devtools/build/lib/actions/Artifact.java:840 Artifact.SpecialArtifact
+    Row {
+        starlark_type: "File",
+        variant: Variant::SpecialArtifact,
+        class: "com.google.devtools.build.lib.actions.Artifact$SpecialArtifact",
+    },
+    // `$` form: record 2c0fefdd, case cast-member-to-app.
+    // Java: com/google/devtools/build/lib/actions/Artifact.java:1056 Artifact.TreeFileArtifact
+    Row {
+        starlark_type: "File",
+        variant: Variant::TreeFileArtifact,
+        class: "com.google.devtools.build.lib.actions.Artifact$TreeFileArtifact",
+    },
+    // `$` form: record 2c0fefdd, case cast-member-to-app.
+    // Java: com/google/devtools/build/lib/actions/Artifact.java:933 Artifact.ArchivedTreeArtifact
+    Row {
+        starlark_type: "File",
+        variant: Variant::ArchivedTreeArtifact,
+        class: "com.google.devtools.build.lib.actions.Artifact$ArchivedTreeArtifact",
+    },
+    // A final top-level class.
+    // Java: com/google/devtools/build/lib/actions/ArtifactRoot.java:93 ArtifactRoot
+    Row {
+        starlark_type: "root",
+        variant: Variant::Any,
+        class: "com.google.devtools.build.lib.actions.ArtifactRoot",
+    },
+    // A member of the interface PathMapper; `$` form: record 2c0fefdd, case cast-member-to-app.
+    // Java: com/google/devtools/build/lib/actions/PathMapper.java:229 PathMapper.MappedArtifactRoot
+    Row {
+        starlark_type: "mapped_root",
+        variant: Variant::Any,
+        class: "com.google.devtools.build.lib.actions.PathMapper$MappedArtifactRoot",
+    },
 ];
 
 /// The class of a value of Starlark type `starlark_type` and `variant`; `None` when no row
@@ -422,6 +528,40 @@ pub fn class_cast_exception_message(from: &str, to: &str) -> String {
         format!("{from} is in {from_place}; {to} is in {to_place}")
     };
     format!("class {from} cannot be cast to class {to} ({where_})")
+}
+
+/// The variant of an int: `StarlarkInt.of(long)` makes an `Int32` when the value fits 32 bits,
+/// else an `Int64` (StarlarkInt.java:69-73); `value` is `None` for an int beyond 64 bits, a
+/// `Big`.
+// PORT: no Java counterpart (the choice StarlarkInt.of makes when it creates the object).
+pub fn int_variant(value: Option<i64>) -> Variant {
+    match value {
+        Some(v) if i32::try_from(v).is_ok() => Variant::Int32,
+        Some(_) => Variant::Int64,
+        None => Variant::Big,
+    }
+}
+
+/// The variant of a tuple of `len` elements: `Tuple.wrap` makes a `SingletonTuple` for one
+/// element, else a `RegularTuple` (Tuple.java:58).
+// PORT: no Java counterpart (the choice Tuple.wrap makes when it creates the object).
+pub fn tuple_variant(len: usize) -> Variant {
+    if len == 1 {
+        Variant::Len1
+    } else {
+        Variant::LenOther
+    }
+}
+
+/// The message of the `ClassCastException` that `Class.cast` throws when an object of class
+/// `from` is not an instance of class `to`: `Cannot cast <from> to <to>`, with both binary
+/// names. The form is the record's, made by `scripts/java-class-cast-record` on the embedded
+/// JDK 25.0.2: `~/.cache/blaze/work/debugger-fix/r1-class-cast-v2/record.txt` sha256
+/// 2c0fefdda006f8f336f452887a9412ed9d1088840212e3dcd6a30e3847606d54
+/// (cases `cast-*`: application, member and bootstrap classes on each side). It is not taken
+/// from a JDK source file, so the function has no `Java` line.
+pub fn class_cast_method_message(from: &str, to: &str) -> String {
+    format!("Cannot cast {from} to {to}")
 }
 
 /// `Object.toString()`: the class name, `@`, and the hash code in unsigned hexadecimal.
@@ -520,5 +660,115 @@ mod tests {
              (java.lang.Boolean and java.lang.String are in module java.base of loader \
              'bootstrap')"
         );
+    }
+
+    /// Built from the record `~/.cache/blaze/work/debugger-fix/r1-class-cast-v2/record.txt` sha256
+    /// 2c0fefdda006f8f336f452887a9412ed9d1088840212e3dcd6a30e3847606d54
+    /// (cases `cast-*`): each expected text is the record's message line for the same two classes.
+    #[test]
+    fn class_cast_method_messages_of_the_record() {
+        let cases = [
+            (
+                "blazeprobe.CastFrom",
+                "blazeprobe.CastTo",
+                "Cannot cast blazeprobe.CastFrom to blazeprobe.CastTo",
+            ),
+            (
+                "blazeprobe.CastFrom$Inner",
+                "blazeprobe.CastTo",
+                "Cannot cast blazeprobe.CastFrom$Inner to blazeprobe.CastTo",
+            ),
+            (
+                "java.lang.String",
+                "blazeprobe.CastTo",
+                "Cannot cast java.lang.String to blazeprobe.CastTo",
+            ),
+            (
+                "blazeprobe.CastFrom",
+                "blazeprobe.CastTo$Inner",
+                "Cannot cast blazeprobe.CastFrom to blazeprobe.CastTo$Inner",
+            ),
+            (
+                "blazeprobe.CastFrom",
+                "java.lang.String",
+                "Cannot cast blazeprobe.CastFrom to java.lang.String",
+            ),
+            (
+                "net.starlark.java.eval.StarlarkInt$Int32",
+                "com.google.devtools.build.lib.actions.Artifact",
+                "Cannot cast net.starlark.java.eval.StarlarkInt$Int32 to com.google.devtools.build.lib.actions.Artifact",
+            ),
+            (
+                "java.lang.String",
+                "com.google.devtools.build.lib.actions.Artifact",
+                "Cannot cast java.lang.String to com.google.devtools.build.lib.actions.Artifact",
+            ),
+            (
+                "java.lang.String",
+                "com.google.devtools.build.lib.actions.Artifact$DerivedArtifact",
+                "Cannot cast java.lang.String to com.google.devtools.build.lib.actions.Artifact$DerivedArtifact",
+            ),
+            (
+                "java.lang.String",
+                "com.google.devtools.build.lib.actions.Artifact$SpecialArtifact",
+                "Cannot cast java.lang.String to com.google.devtools.build.lib.actions.Artifact$SpecialArtifact",
+            ),
+        ];
+        for (from, to, message) in cases {
+            assert_eq!(class_cast_method_message(from, to), message);
+        }
+    }
+
+    /// Int widths from StarlarkInt.java:69-73 (an `int` that fits keeps 32 bits); the tuple
+    /// classes from record 2c0fefdd, cases tuple-class-0 (`RegularTuple`) and tuple-class-1
+    /// (`SingletonTuple`).
+    #[test]
+    fn int_and_tuple_variants() {
+        assert_eq!(int_variant(Some(0)), Variant::Int32);
+        assert_eq!(int_variant(Some(i64::from(i32::MAX))), Variant::Int32);
+        assert_eq!(int_variant(Some(i64::from(i32::MIN))), Variant::Int32);
+        assert_eq!(int_variant(Some(i64::from(i32::MAX) + 1)), Variant::Int64);
+        assert_eq!(int_variant(Some(i64::from(i32::MIN) - 1)), Variant::Int64);
+        assert_eq!(int_variant(None), Variant::Big);
+        assert_eq!(
+            binary_name("tuple", tuple_variant(0)),
+            Some("net.starlark.java.eval.RegularTuple")
+        );
+        assert_eq!(
+            binary_name("tuple", tuple_variant(1)),
+            Some("net.starlark.java.eval.SingletonTuple")
+        );
+        assert_eq!(tuple_variant(2), Variant::LenOther);
+    }
+
+    /// Each class's declaring line (Artifact.java:754, :218, :840, :1056, :933;
+    /// ArtifactRoot.java:93; PathMapper.java:229), with the `$` form of record 2c0fefdd.
+    #[test]
+    fn file_and_root_rows_follow_the_table() {
+        let a = "com.google.devtools.build.lib.actions.";
+        for (variant, class) in [
+            (Variant::SourceArtifact, "Artifact$SourceArtifact"),
+            (Variant::DerivedArtifact, "Artifact$DerivedArtifact"),
+            (Variant::SpecialArtifact, "Artifact$SpecialArtifact"),
+            (Variant::TreeFileArtifact, "Artifact$TreeFileArtifact"),
+            (
+                Variant::ArchivedTreeArtifact,
+                "Artifact$ArchivedTreeArtifact",
+            ),
+        ] {
+            assert_eq!(
+                binary_name("File", variant),
+                Some(format!("{a}{class}").as_str())
+            );
+        }
+        assert_eq!(
+            binary_name("root", Variant::Any),
+            Some("com.google.devtools.build.lib.actions.ArtifactRoot")
+        );
+        assert_eq!(
+            binary_name("mapped_root", Variant::Any),
+            Some("com.google.devtools.build.lib.actions.PathMapper$MappedArtifactRoot")
+        );
+        assert_eq!(binary_name("File", Variant::Any), None);
     }
 }

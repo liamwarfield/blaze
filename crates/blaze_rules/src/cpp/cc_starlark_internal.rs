@@ -40,6 +40,8 @@ use starlark::values::none::NoneType;
 use starlark::values::tuple::{AllocTuple, TupleRef, UnpackTuple};
 use starlark::values::{Heap, NoSerialize, StarlarkValue, Value, starlark_value};
 
+use crate::starlark_java_class::ArtifactCast;
+
 use super::cc_artifact::to_actions_param_file_info;
 use super::cc_compilation_context::CcCompilationContext;
 use super::cc_toolchain_provider::CcToolchainProvider;
@@ -56,8 +58,8 @@ use super::starlark_values::{
 };
 use super::util::{
     allowlist_entry_allows, artifact_param, configuration_param, depset_cast_artifacts,
-    depset_noneable_cast_artifacts, errorf, is_sequence, null_if_none_artifact,
-    sequence_cast_artifacts, sequence_cast_strings, sequence_elements,
+    depset_noneable_cast_artifacts, errorf, is_sequence, null_if_none, sequence_cast_artifacts,
+    sequence_cast_strings, sequence_elements,
 };
 use super::variables::{cast_vars, eval_error};
 use super::wrapped_action_factory::{
@@ -326,13 +328,15 @@ fn create_cpp_compile_action_builder<'v>(
             heap,
         )?);
     }
-    builder.set_gcno_file(gcno_file.and_then(null_if_none_artifact));
-    builder.set_dwo_file(dwo_file.and_then(null_if_none_artifact));
-    builder.set_lto_indexing_file(lto_indexing_file.and_then(null_if_none_artifact));
+    builder.set_gcno_file(gcno_file.and_then(|v| null_if_none(v, ArtifactCast::Artifact)));
+    builder.set_dwo_file(dwo_file.and_then(|v| null_if_none(v, ArtifactCast::Artifact)));
+    builder.set_lto_indexing_file(
+        lto_indexing_file.and_then(|v| null_if_none(v, ArtifactCast::Artifact)),
+    );
     builder.set_outputs(
-        null_if_none_artifact(output_file),
-        null_if_none_artifact(dotd_file),
-        null_if_none_artifact(diagnostics_file),
+        null_if_none(output_file, ArtifactCast::Artifact),
+        null_if_none(dotd_file, ArtifactCast::Artifact),
+        null_if_none(diagnostics_file, ArtifactCast::Artifact),
     );
     builder.set_pic_mode(use_pic);
     builder.set_needs_include_validation(needs_include_validation);
@@ -1128,8 +1132,8 @@ fn cc_internal_methods(builder: &mut MethodsBuilder) {
             module_files,
             "module_files",
         )?);
-        builder.set_modmap_file(null_if_none_artifact(modmap_file));
-        builder.set_modmap_input_file(null_if_none_artifact(modmap_input_file));
+        builder.set_modmap_file(null_if_none(modmap_file, ArtifactCast::Artifact));
+        builder.set_modmap_input_file(null_if_none(modmap_input_file, ArtifactCast::Artifact));
         builder.set_additional_outputs(artifacts_or_empty(
             additional_outputs,
             "additional_outputs",
@@ -1248,9 +1252,9 @@ fn cc_internal_methods(builder: &mut MethodsBuilder) {
         match CppCompileActionTemplate::new(
             source_tree_artifact,
             output_tree_artifact,
-            null_if_none_artifact(dotd_tree_artifact),
-            null_if_none_artifact(diagnostics_tree_artifact),
-            null_if_none_artifact(lto_indexing_tree_artifact),
+            null_if_none(dotd_tree_artifact, ArtifactCast::SpecialArtifact),
+            null_if_none(diagnostics_tree_artifact, ArtifactCast::SpecialArtifact),
+            null_if_none(lto_indexing_tree_artifact, ArtifactCast::SpecialArtifact),
             builder,
             toolchain_features,
             output_categories_builder,
@@ -1588,9 +1592,8 @@ fn cc_internal_methods(builder: &mut MethodsBuilder) {
         heap: Heap<'v>,
     ) -> starlark::Result<HeaderInfo> {
         let _ = this;
-        // Java: nullIfNone(x, Artifact.DerivedArtifact.class)
-        let header_module = null_if_none_artifact(header_module);
-        let pic_header_module = null_if_none_artifact(pic_header_module);
+        let header_module = null_if_none(header_module, ArtifactCast::DerivedArtifact);
+        let pic_header_module = null_if_none(pic_header_module, ArtifactCast::DerivedArtifact);
         let modular_public_headers =
             artifacts_or_empty(modular_public_headers, "modular_public_headers", heap)?;
         let modular_private_headers =
@@ -1605,8 +1608,8 @@ fn cc_internal_methods(builder: &mut MethodsBuilder) {
             &modular_private_headers,
             &textual_headers,
             separate_module_headers,
-            null_if_none_artifact(separate_module),
-            null_if_none_artifact(separate_pic_module),
+            null_if_none(separate_module, ArtifactCast::DerivedArtifact),
+            null_if_none(separate_pic_module, ArtifactCast::DerivedArtifact),
             Vec::new(),
             &[],
         )))

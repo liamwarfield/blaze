@@ -1,8 +1,8 @@
 #!/bin/bash
 # invocation-id-probe: does the oracle crash when two commands in a row share --invocation_id
-# and nothing changes between them? (exec-6 REMAINING row 70: ExecutionProgressReceiver.evaluated,
-# ExecutionProgressReceiver.java:130, `Preconditions.checkNotNull(newValue)` on a BUILD_DRIVER
-# root that is done before the evaluation.)
+# and nothing changes between them? What is probed: ExecutionProgressReceiver.evaluated
+# (ExecutionProgressReceiver.java:130), the null check of `newValue` on a BUILD_DRIVER root
+# that is done before the evaluation.
 #
 # usage: scripts/exec/invocation-id-probe/run start OUTDIR
 #        scripts/exec/invocation-id-probe/run help

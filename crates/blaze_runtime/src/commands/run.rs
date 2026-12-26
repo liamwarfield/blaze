@@ -984,7 +984,7 @@ fn get_binary_args(target_to_run: &ConfiguredTarget) -> Vec<String> {
 
 /// Returns the command line for the test, making a best effort to mimic the environment had we
 /// run `test //target`.
-// Java: com/google/devtools/build/lib/runtime/commands/RunCommand.java:731 RunCommand.getTestCommandLine
+// Java: com/google/devtools/build/lib/runtime/commands/RunCommand.java:754 RunCommand.getTestCommandLine
 fn get_test_command_line(
     env: &CommandEnvironment,
     skyframe_executor: &SkyframeExecutor,
@@ -1106,20 +1106,34 @@ fn get_generating_test_runner_action(
 ) -> Arc<TestRunnerAction> {
     let generating_action_key = status_artifact.get_generating_action_key();
     let owner = generating_action_key.get_action_lookup_key();
+    // A status artifact comes from `TestActionBuilder::create_test_action`, which registers its
+    // action in the rule context's analysis environment, owned by the rule's `ConfiguredTargetKey`.
     let configured_target_key = owner
         .as_any()
         .downcast_ref::<ConfiguredTargetKey>()
-        .unwrap_or_else(|| panic!("ClassCastException: {owner} is not a ConfiguredTargetKey"));
+        .unwrap_or_else(|| unreachable!("a test status artifact owned by {owner}"));
     let graph = skyframe_executor.get_walkable_graph();
+    // This command built the target. `process_discard_and_determine_removal`
+    // (blaze_sky_top skyframe_executor.rs) never removes a configured target with actions, and a
+    // test target has its test action; for a top-level target it calls `clear(false)`, which
+    // keeps the target, and `ConfiguredTargetValue::clear` never drops actions. So the value and
+    // its actions stay in the graph with --discard_analysis_cache and --notrack_incremental_state
+    // too (SkyframeExecutor.java:1393-1434).
     let value = blaze_sky_top::skyframe_executor::get_configured_target_value(
         &*graph,
         &SkyKey::new(configured_target_key.clone()),
     )
-    .unwrap_or_else(|| panic!("NullPointerException: no value for {owner}"));
+    .unwrap_or_else(|| unreachable!("no value for {owner}, a target this command built"));
     let action = value.get_actions()[generating_action_key.get_action_index() as usize].clone();
+    // `TestActionBuilder::create_test_action` registers a `TestRunnerAction` for each status
+    // artifact it adds, and `create_empty_test_params` adds none (the shard check in
+    // `get_test_command_line` stops first). The analysis crate's action is seen through the view
+    // that `test_runner_action_execution::register_executable_actions` registers, which the
+    // execution phase does (blaze_sky_top execution_phase.rs) before this command reads it, since
+    // `run` builds the target first.
     blaze_exec::analysis::test::as_test_runner_action(action.as_ref()).unwrap_or_else(|| {
-        panic!(
-            "ClassCastException: {} cannot be cast to TestRunnerAction",
+        unreachable!(
+            "the action of a test status artifact is not a TestRunnerAction: {}",
             action.get_mnemonic()
         )
     })

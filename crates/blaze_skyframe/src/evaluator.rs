@@ -6283,6 +6283,21 @@ impl<'e> Run<'e> {
 
     /// [`Run::register_done_deps`], and whether a dep was found not done (Java's
     /// `dirtyDepFound`, AbstractParallelEvaluator.java:1015-1056).
+    ///
+    /// The deps the node already had are registered first, then the others, each in the order
+    /// of `deps`. Which deps the node already had depends on the registration:
+    /// - [`DepRegistration::ReturnedValueOrError`]: Java's `previouslyRegisteredNewDeps`, the
+    ///   deps among `oldDeps` and `resetDeps` (AbstractParallelEvaluator.java:986-1004, here
+    ///   `requester.old_deps`), registered in the loop of :1020-1040 before the others in the
+    ///   loop of :1042-1056;
+    /// - [`DepRegistration::ReturnedNull`]: Java's `oldDeps` alone, the node's remaining dirty
+    ///   deps (`getAllRemainingDirtyDirectDeps`, :436, :731-741), registered by
+    ///   `handleKnownChildrenForDirtyNode` (:754-759) before the loop over the others (:761-771),
+    ///   where a reset dep keeps its place.
+    ///
+    /// A dep that is done signals the node right after its own registration, before the next
+    /// dep is registered (`maybeHandleUndoneDepForDoneEntry`, :1117-1120; `enqueueChild`,
+    /// :192-196). A dep found not done does not signal it.
     fn register_done_deps_noting_undone(
         &self,
         requester: &Requester<'_>,
@@ -6292,18 +6307,36 @@ impl<'e> Run<'e> {
         if deps.is_empty() {
             return (false, false);
         }
+        let is_old: Vec<bool> = match registration {
+            DepRegistration::ReturnedValueOrError => deps
+                .iter()
+                .map(|dep| requester.old_deps.contains(&dep.key))
+                .collect(),
+            DepRegistration::ReturnedNull => {
+                let deps_of_last_evaluation = requester
+                    .node
+                    .lock()
+                    .entry
+                    .get_all_remaining_dirty_direct_deps();
+                deps.iter()
+                    .map(|dep| deps_of_last_evaluation.contains(&dep.key))
+                    .collect()
+            }
+        };
+        let order = (0..deps.len())
+            .filter(|&i| is_old[i])
+            .chain((0..deps.len()).filter(|&i| !is_old[i]));
         // The graph's node of each dep now, which is not the node the request read if that one
         // left the graph since (Java looks the deps up when it registers them).
-        let resolved: Vec<PendingDep> = deps
-            .iter()
-            .map(|dep| PendingDep {
-                key: dep.key.clone(),
-                node: self.graph_node_for_registration(requester, dep, registration),
+        let resolved: Vec<PendingDep> = order
+            .map(|i| PendingDep {
+                key: deps[i].key.clone(),
+                node: self.graph_node_for_registration(requester, &deps[i], registration),
             })
             .collect();
         let pending = &resolved[..];
         let restartable_requester = self.ev.is_restartable(requester.key);
-        let mut versions: Vec<Option<Version>> = Vec::with_capacity(pending.len());
+        let mut self_signalled = false;
         // Deps found undone, with what registering the node with them answered.
         let mut undone: Vec<(&PendingDep, DependencyState)> = Vec::new();
         for dep in pending.iter() {
@@ -6379,7 +6412,6 @@ impl<'e> Run<'e> {
                 if submit {
                     self.submit_node_task(&dep.key);
                 }
-                versions.push(None);
                 undone.push((dep, tri_state));
                 if let Some(listened_call) = listened_call {
                     self.ev.graph.listeners_for_testing.notify(
@@ -6391,7 +6423,7 @@ impl<'e> Run<'e> {
                 }
                 continue;
             }
-            versions.push(Some(dep_state.entry.get_version()));
+            let version = dep_state.entry.get_version();
             drop(dep_state);
             if let Some(listened_call) = listened_call {
                 self.ev.graph.listeners_for_testing.notify(
@@ -6401,37 +6433,28 @@ impl<'e> Run<'e> {
                     Context::Key(requester.key.clone()),
                 );
             }
-        }
-        let mut self_signalled = false;
-        if self.ev.graph.listeners_for_testing.is_installed() {
-            for dep in pending.iter() {
-                notify_graph_listener!(
-                    self.ev.graph,
-                    requester.key,
-                    Signal,
-                    Before,
-                    Context::Key(dep.key.clone())
-                );
+            notify_graph_listener!(
+                self.ev.graph,
+                requester.key,
+                Signal,
+                Before,
+                Context::Key(dep.key.clone())
+            );
+            if requester
+                .node
+                .lock()
+                .entry
+                .signal_dep(version, Some(&dep.key))
+            {
+                self_signalled = true;
             }
-        }
-        {
-            let mut state = requester.node.lock();
-            for (dep, version) in pending.iter().zip(versions) {
-                if let Some(version) = version {
-                    self_signalled = state.entry.signal_dep(version, Some(&dep.key));
-                }
-            }
-        }
-        if self.ev.graph.listeners_for_testing.is_installed() {
-            for dep in pending.iter() {
-                notify_graph_listener!(
-                    self.ev.graph,
-                    requester.key,
-                    Signal,
-                    After,
-                    Context::Key(dep.key.clone())
-                );
-            }
+            notify_graph_listener!(
+                self.ev.graph,
+                requester.key,
+                Signal,
+                After,
+                Context::Key(dep.key.clone())
+            );
         }
         if !undone.is_empty() && restartable_requester {
             // Java: DEP_NOT_DONE; the caller commits only if a signal made the node ready

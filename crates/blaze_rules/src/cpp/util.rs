@@ -21,6 +21,8 @@ use starlark::values::list::ListRef;
 use starlark::values::tuple::TupleRef;
 use starlark::values::{Heap, Value};
 
+use crate::starlark_java_class::ArtifactCast;
+
 /// Java `Starlark.errorf(...)` / `new EvalException(msg)`.
 pub fn errorf(msg: impl Into<String>) -> starlark::Error {
     let msg: String = msg.into();
@@ -227,20 +229,14 @@ pub fn dict_cast_string_object<'v>(
     Ok(result)
 }
 
-/// `CcModule.nullIfNone(object, Artifact.class)`: `None` for Starlark `None`, else the
-/// artifact (Java's `Class.cast` throws `ClassCastException` for anything else).
+/// `CcModule.nullIfNone(object, type)`: `None` for Starlark `None`, else `type.cast(object)`
+/// ([`ArtifactCast::cast`]: the artifact, or the crash of a `ClassCastException`).
 // Java: com/google/devtools/build/lib/rules/cpp/CcModule.java:185 CcModule.nullIfNone
-pub fn null_if_none_artifact(x: Value) -> Option<Artifact> {
+pub fn null_if_none(x: Value, to: ArtifactCast) -> Option<Artifact> {
     if x.is_none() {
         return None;
     }
-    match artifact_from_value(x) {
-        Some(a) => Some(a),
-        None => panic!(
-            "ClassCastException: Cannot cast {} to com.google.devtools.build.lib.actions.Artifact",
-            x.get_type()
-        ),
-    }
+    Some(to.cast(x))
 }
 
 /// The `Artifact` of a `File` value, or Java's parameter type error.
@@ -436,6 +432,25 @@ pub fn java_hash_map_order<K: AsRef<str> + Clone>(keys: &[K]) -> Vec<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `nullIfNone` of `None` is null; of an int it is `Class.cast`'s crash, whose text is the
+    /// line of record 2c0fefdd (r1-class-cast-v2/record.txt), case cast-starlark-int-to-artifact.
+    #[test]
+    fn null_if_none_casts_what_is_not_none() {
+        assert!(null_if_none(Value::new_none(), ArtifactCast::Artifact).is_none());
+        starlark::environment::Module::with_temp_heap(|module| {
+            let one = module.heap().alloc(1);
+            let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                null_if_none(one, ArtifactCast::Artifact)
+            }))
+            .unwrap_err();
+            assert_eq!(
+                crate::starlark_java_class::tests::panic_message(payload),
+                "ClassCastException: Cannot cast net.starlark.java.eval.StarlarkInt$Int32 to \
+                 com.google.devtools.build.lib.actions.Artifact"
+            );
+        });
+    }
 
     #[test]
     fn java_string_hash_code_matches_java() {
