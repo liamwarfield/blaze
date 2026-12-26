@@ -460,6 +460,16 @@ enum Origin {
     WithMessage(Box<(Arc<crate::Location>, String)>),
 }
 
+/// The hash of a struct, of the hash of its provider's name and its fields: one that
+/// [`OriginAndHash`] can keep. A [`LazyStruct`], which equals the struct it stands for, must
+/// write the same.
+pub fn struct_hash(fields: u64) -> u32 {
+    match (fields ^ fields >> 32) as u32 & !HAS_MESSAGE {
+        h @ (NOT_FROZEN | NOT_HASHED) => h + 2,
+        h => h,
+    }
+}
+
 /// An [`Origin`] and the memoized hash of a struct, in eight bytes.
 ///
 /// PORT: no Java counterpart (memory).
@@ -557,10 +567,7 @@ impl OriginAndHash {
 
     /// Makes a hash that can be kept of `hash`, and keeps it if the instance is frozen.
     fn keep_hash(&self, hash: u64) -> u32 {
-        let hash = match (hash ^ hash >> 32) as u32 & !HAS_MESSAGE {
-            h @ (NOT_FROZEN | NOT_HASHED) => h + 2,
-            h => h,
-        };
+        let hash = struct_hash(hash);
         let word = self.word.load(AtomicOrdering::Relaxed);
         if word & !HAS_MESSAGE != NOT_FROZEN {
             self.word

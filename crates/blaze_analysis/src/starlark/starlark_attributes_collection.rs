@@ -132,11 +132,7 @@ fn write_files_struct_hash(
             StarlarkFile::new(artifact.clone()).write_hash(&mut local)?;
         }
     }
-    let h = match local.finish() {
-        0 => 1,
-        h => h,
-    };
-    h.hash(hasher);
+    blaze_starlark::structs::struct_hash(local.finish()).hash(hasher);
     Ok(())
 }
 
