@@ -1440,7 +1440,7 @@ impl std::hash::Hash for PlainForm {
 impl<'v, V: ValueLike<'v>> DepsetGen<V> {
     /// `convert` of a native depset to another element type, through its elements as values. The
     /// values live as long as the depset's node, as the elements of any other depset do
-    /// ([`PlainForm`]). The result is not the depset's: the caller names it.
+    /// ([`PlainForm`]); a heap that is not the node's does not keep them. The result is not the depset's: the caller names it.
     fn convert_plain<E: Clone>(
         &self,
         convert: &mut dyn FnMut(&'v Depset<'v>) -> starlark::Result<NestedSet<E>>,

@@ -9673,7 +9673,7 @@ Each entry: date, decision, why, who decided.
 
 ## 2026-12-25: branch `perf-t5` (analysis speed and memory), by the user's request
 
-- **What it is.** 27 commits on `7cf307c6` that change how an analysis is stored, not what it
+- **What it is.** 28 commits on `7cf307c6` that change how an analysis is stored, not what it
   says: four-byte pointers (`blaze_util::compact`), one-word strings and slices, smaller Skyframe
   nodes, depsets of Files that keep only their `NestedSet` once frozen, values that end with the
   analysis in a heap of their own (starlark-rust patches 0110 to 0117), a cheaper cycle search
@@ -9693,11 +9693,17 @@ Each entry: date, decision, why, who decided.
   topological depset that several arrays hold came out in another order; fixed in `519c29b4`);
   memory safety STOP, two S2 that no build reaches today (a panic between two steps when the
   pointer table is full; elements of a converted File depset that a closure could keep too long),
-  fixed with the two smaller S2 in the commit of this entry.
+  fixed with the two smaller S2 in the commit of this entry. Re-check of the fixes on `d72b826d`:
+  PASS; its S4 notes are in the commit after it. Memory measured again there (release build):
+  tier 4 5.14 GiB, tier 5 9.97 GiB, as before the fixes.
 - **Known.** `aquery --output=jsonproto` lists two aspects of one target in the order in which
   they were attached, which can differ from run to run, before this branch too (seen with the
   base's binary at `--loading_phase_threads=2` and `6`); Java reads the same reverse deps
   (ConfiguredTargetValueAccessor.java:163).
   `blaze_util` `thread_interrupt::tests::an_interrupt_before_or_during_the_first_wait_ends_it`
   fails when it runs beside the `thread_dumper` tests, which signal every thread of the process;
-  neither file is changed by the branch.
+  neither file is changed by the branch, and the base's test binary fails too.
+  `blaze_skyframe` `abort_wake_test::a_request_after_the_wake_under_the_abort_registers_its_dep`
+  is flaky on the base as here (45 and 59 of 1000 runs; with every core busy 401 and 419 of 500):
+  the abort can interrupt the child's worker before its latch wait has returned, which the test
+  takes for a failure. It needs a wait that an interrupt does not end.

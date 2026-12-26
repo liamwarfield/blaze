@@ -7077,7 +7077,7 @@ fn patch_0110_frozen_heap_keeps_its_origin_and_references() {
 }
 
 /// `Module::freeze_values`: a value reachable from both lists lives with the kept ones, and what
-/// only the scratch values reach goes with them; variables of the module are not frozen.
+/// only the scratch values reach goes with them.
 #[test]
 fn patch_0111_freeze_values() {
     use starlark::values::FrozenHeap;
@@ -7093,7 +7093,6 @@ fn patch_0111_freeze_values() {
     let (mut kept, mut scratch) = Module::with_temp_heap(|module| {
         module.frozen_heap().add_reference(&outside);
         let heap = module.heap();
-        module.set("unrelated", heap.alloc(vec!["unrelated"]));
         let shared = heap.alloc(vec![held.to_frozen_value().to_value()]);
         let kept = heap.alloc((shared, 1));
         let scratch = heap.alloc((shared, "scratch only"));
@@ -7106,6 +7105,12 @@ fn patch_0111_freeze_values() {
         scratch.value().to_repr(),
         "([\"outside\"], \"scratch only\")"
     );
+    let first_of = |v| {
+        starlark::values::tuple::TupleRef::from_value(v)
+            .unwrap()
+            .content()[0]
+    };
+    assert!(first_of(kept.value()).ptr_eq(first_of(scratch.value())));
     // The reference to `outside` is replaced by the one to `cover`, which has it.
     assert!(kept.owner().refs().eq([&cover]));
     assert!(scratch.owner().refs().eq([kept.owner()]));
@@ -7148,8 +7153,8 @@ fn patch_0111_freeze_values() {
     assert_eq!(got, "42");
 }
 
-/// Kept and soon dropped heaps, made in turns on several threads and dropped on another one: no
-/// value shares its memory with a value of a heap that was dropped.
+/// Kept and soon dropped heaps, made in turns on several threads and dropped on another one: the
+/// kept values read as before (where their memory is from cannot be seen from outside).
 #[test]
 fn patch_0112_kept_heaps_beside_dropped_ones() {
     use starlark::values::{FrozenHeap, OwnedFrozenValue};
@@ -7363,8 +7368,8 @@ fn patch_0116_raw_parts() {
     assert!(back.value().is_none());
 }
 
-/// `Module::with_short_lived_heap` is a module like any other: its values live as long as their
-/// owner, whatever pool their memory is from.
+/// `Module::with_short_lived_heap` behaves as `with_temp_heap`: its values live as long as their
+/// owner (the pool their memory is from cannot be seen from outside).
 #[test]
 fn patch_0117_short_lived_heap() {
     let globals = dialect::bazel_universe();

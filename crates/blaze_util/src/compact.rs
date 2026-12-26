@@ -102,7 +102,11 @@ static OUTSIDE: Outside = Outside {
 /// be between two steps that a panic must not come between.
 #[cold]
 fn out_of_words() -> ! {
-    eprintln!("out of memory: no four-byte pointer is left");
+    // `eprintln!` panics when standard error is closed.
+    let _ = std::io::Write::write_all(
+        &mut std::io::stderr(),
+        b"out of memory: no four-byte pointer is left\n",
+    );
     std::process::abort()
 }
 
