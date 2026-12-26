@@ -9670,3 +9670,34 @@ Each entry: date, decision, why, who decided.
   The 25th clean of target took the disk from 82 to 121 GB free.
   B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
   alone.
+
+## 2026-12-25: branch `perf-t5` (analysis speed and memory), by the user's request
+
+- **What it is.** 27 commits on `7cf307c6` that change how an analysis is stored, not what it
+  says: four-byte pointers (`blaze_util::compact`), one-word strings and slices, smaller Skyframe
+  nodes, depsets of Files that keep only their `NestedSet` once frozen, values that end with the
+  analysis in a heap of their own (starlark-rust patches 0110 to 0117), a cheaper cycle search
+  and fork-join wake-ups. `Compact` words name the address space the allocator uses in 247
+  segments of 256 MiB; other addresses go through a table; with neither left the process aborts,
+  as out of memory.
+- **Measured** on the lattice benchmark (`scripts/perf/lattice`, `build --nobuild --jobs=4`,
+  one machine, `dist` build with a profile, at `adaaca31`): tier 5 (1.83 M configured targets)
+  84 s and 9.9 GiB; before the memory work 84 s and 19.3 GiB; Bazel 9.3.2 with its default heap
+  171 s and 7.5 GiB, with a 16 GiB heap 114 s and 17.2 GiB. The aim of half of Bazel's memory is
+  not reached. No accepted score is claimed here (no label was recorded).
+- **Checked.** Tests of every crate; cquery, aquery and query on the benchmark's tier 1 against
+  the binary of the base; recordings of brotli and re2 with the same result as the base's
+  against `oracle-9.3.2`; `scripts/incremental` `reuse-check`, `stress random` (60 rounds) and
+  `fuzz` (60 rounds) without a mismatch.
+- **Reviews** (two read-only, on `adaaca31`): behaviour STOP, one S1 (directories of a
+  topological depset that several arrays hold came out in another order; fixed in `519c29b4`);
+  memory safety STOP, two S2 that no build reaches today (a panic between two steps when the
+  pointer table is full; elements of a converted File depset that a closure could keep too long),
+  fixed with the two smaller S2 in the commit of this entry.
+- **Known.** `aquery --output=jsonproto` lists two aspects of one target in the order in which
+  they were attached, which can differ from run to run, before this branch too (seen with the
+  base's binary at `--loading_phase_threads=2` and `6`); Java reads the same reverse deps
+  (ConfiguredTargetValueAccessor.java:163).
+  `blaze_util` `thread_interrupt::tests::an_interrupt_before_or_during_the_first_wait_ends_it`
+  fails when it runs beside the `thread_dumper` tests, which signal every thread of the process;
+  neither file is changed by the branch.

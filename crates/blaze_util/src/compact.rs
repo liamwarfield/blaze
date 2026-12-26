@@ -98,6 +98,14 @@ static OUTSIDE: Outside = Outside {
     }),
 };
 
+/// No word is left for an address. As running out of memory, this ends the process: a caller may
+/// be between two steps that a panic must not come between.
+#[cold]
+fn out_of_words() -> ! {
+    eprintln!("out of memory: no four-byte pointer is left");
+    std::process::abort()
+}
+
 impl Outside {
     /// The chunk of a slot and the slot's place in it.
     fn place(index: u32) -> (usize, usize) {
@@ -119,7 +127,9 @@ impl Outside {
         let index = slots.free.pop().unwrap_or_else(|| {
             let index = slots.next;
             let (chunk, _) = Self::place(index);
-            assert!(chunk < self.chunks.len(), "too many addresses outside");
+            if chunk >= self.chunks.len() {
+                out_of_words();
+            }
             if self.chunks[chunk].load(Ordering::Relaxed).is_null() {
                 let new: Box<[AtomicUsize]> = (0..FIRST_CHUNK << chunk)
                     .map(|_| AtomicUsize::new(0))
@@ -230,8 +240,11 @@ impl<T> Compact<T> {
     }
 
     /// The inverse of [`Compact::to_bits`].
+    ///
+    /// # Safety
+    /// `word` came from [`Compact::to_bits`] of a pointer that is not released.
     #[inline]
-    pub fn from_bits(word: NonZeroU32) -> Compact<T> {
+    pub unsafe fn from_bits(word: NonZeroU32) -> Compact<T> {
         Compact {
             word,
             to: PhantomData,
@@ -647,7 +660,10 @@ unsafe impl<T: ?Sized + Send + Sync> Sync for CompactDyn<T> {}
 
 impl<T: ?Sized> CompactDyn<T> {
     /// `as_dyn` is `|p| p`, the conversion that the compiler inserts for an `Arc`.
-    pub fn new<V>(value: V, as_dyn: fn(*const V) -> *const T) -> CompactDyn<T> {
+    ///
+    /// # Safety
+    /// `as_dyn` gives back the pointer it gets, as a pointer to the trait object of `V`.
+    pub unsafe fn new<V>(value: V, as_dyn: fn(*const V) -> *const T) -> CompactDyn<T> {
         const {
             assert!(align_of::<V>() <= align_of::<DynHeader>());
         }
@@ -1030,7 +1046,9 @@ mod tests {
     fn a_compact_dyn_calls_its_type() {
         assert_eq!(size_of::<Option<CompactDyn<dyn Any>>>(), 4);
         let item = Arc::new(());
-        let of = |n: u8| CompactDyn::<dyn Any + Send + Sync>::new((item.clone(), n), |p| p);
+        // SAFETY (both): `|p| p` is the conversion alone.
+        let of =
+            |n: u8| unsafe { CompactDyn::<dyn Any + Send + Sync>::new((item.clone(), n), |p| p) };
         let (a, b) = (of(1), of(2));
         let c = b.clone();
         assert!(CompactDyn::ptr_eq(&b, &c) && !CompactDyn::ptr_eq(&a, &b));
@@ -1039,7 +1057,7 @@ mod tests {
         assert_eq!(Arc::strong_count(&item), 2);
         drop(c);
         assert_eq!(Arc::strong_count(&item), 1);
-        let nothing = CompactDyn::<dyn fmt::Debug>::new((), |p| p);
+        let nothing = unsafe { CompactDyn::<dyn fmt::Debug>::new((), |p| p) };
         assert_eq!(format!("{nothing:?}"), "()");
     }
 

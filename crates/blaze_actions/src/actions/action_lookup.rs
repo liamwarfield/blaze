@@ -60,7 +60,8 @@ pub struct ActionLookupKeyRef(pub CompactDyn<dyn ActionLookupKey>);
 
 impl ActionLookupKeyRef {
     pub fn new<K: ActionLookupKey>(key: K) -> ActionLookupKeyRef {
-        ActionLookupKeyRef(CompactDyn::new(key, |k| k))
+        // SAFETY: `|k| k` is the conversion alone.
+        ActionLookupKeyRef(unsafe { CompactDyn::new(key, |k| k) })
     }
 }
 

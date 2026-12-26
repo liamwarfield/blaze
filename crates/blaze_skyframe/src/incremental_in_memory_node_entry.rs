@@ -103,7 +103,7 @@ impl ReverseDepListRef {
                 // of 16-byte steps, with the head's two words, fills the small size classes.
                 let grown = capacity.checked_add(capacity / 2 + 1);
                 let grown = grown
-                    .and_then(|n| (n + 2).checked_next_multiple_of(4))
+                    .and_then(|n| n.checked_add(2)?.checked_next_multiple_of(4))
                     .expect("fewer than 2^32 reverse deps")
                     - 2;
                 let layout = ReverseDepList::layout(grown as usize);

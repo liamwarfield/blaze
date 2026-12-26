@@ -320,7 +320,8 @@ fn erase<T: VectorArgElement>(
     values: VectorValues<T>,
     map_fn: Option<&'static dyn MapFn<T>>,
 ) -> SharedValues {
-    CompactDyn::new(TypedVectorValues { values, map_fn }, |v| v)
+    // SAFETY: `|v| v` is the conversion alone.
+    unsafe { CompactDyn::new(TypedVectorValues { values, map_fn }, |v| v) }
 }
 
 impl<T: VectorArgElement> fmt::Debug for TypedVectorValues<T> {

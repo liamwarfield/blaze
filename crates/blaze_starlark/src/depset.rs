@@ -812,9 +812,13 @@ fn tagged_set(set: Compact<()>, tag: usize) -> SetWord {
 }
 
 /// The reference in a word of [`tagged_set`].
-fn untagged_set(word: SetWord) -> Compact<()> {
+///
+/// # Safety
+/// The word was made by [`tagged_set`] and its set is not released.
+unsafe fn untagged_set(word: SetWord) -> Compact<()> {
     let bits = NonZeroU32::new(untagged(word).addr() as u32);
-    Compact::from_bits(bits.expect("a reference to a set"))
+    // SAFETY: the bits of the reference that `tagged_set` got.
+    unsafe { Compact::from_bits(bits.expect("a reference to a set")) }
 }
 
 fn tag_of(word: SetWord) -> usize {
@@ -1413,17 +1417,43 @@ impl<E> DepsetMemo<E> {
     }
 }
 
+/// In the [`NestedSetCache`] of a native depset that was converted to another element type: the
+/// same depset with its elements as values ([`DepsetGen::plain`]). Kept so that an element given
+/// to a conversion function does not end before the depset. Its heap references no other one.
+#[derive(Clone)]
+struct PlainForm(OwnedFrozenValue);
+
+impl PartialEq for PlainForm {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.value().ptr_eq(other.0.value())
+    }
+}
+
+impl Eq for PlainForm {}
+
+impl std::hash::Hash for PlainForm {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.owner().hash(state);
+    }
+}
+
 impl<'v, V: ValueLike<'v>> DepsetGen<V> {
-    /// `convert` of a native depset to another element type, through its elements as values
-    /// (which live for this call: `E` holds no value, and a converted element must not keep a
-    /// frozen one). The result is not the depset's: the caller names it.
+    /// `convert` of a native depset to another element type, through its elements as values. The
+    /// values live as long as the depset's node, as the elements of any other depset do
+    /// ([`PlainForm`]). The result is not the depset's: the caller names it.
     fn convert_plain<E: Clone>(
         &self,
         convert: &mut dyn FnMut(&'v Depset<'v>) -> starlark::Result<NestedSet<E>>,
     ) -> starlark::Result<NestedSet<E>> {
-        let plain = self.plain().expect("a native depset");
-        // SAFETY: `plain` keeps the value until `convert` has returned; see above.
-        let value: Value<'v> = unsafe { plain.unchecked_frozen_value() }.to_value();
+        let plain = self.sets.get::<PlainForm>().unwrap_or_else(|| {
+            let mut b = NestedSetBuilder::new_builder(Order::STABLE_ORDER);
+            b.add(PlainForm(self.plain().expect("a native depset")));
+            // The one that is kept, if another thread was first.
+            self.sets.put(b.build_new_object())
+        });
+        // SAFETY: the node's cache keeps the value's heap until the node's own end.
+        let value: Value<'v> =
+            unsafe { plain.get_singleton().0.unchecked_frozen_value() }.to_value();
         let set = convert(Depset::from_value(value).expect("depset"))?;
         // Another object over the same children.
         let depth = set.get_approx_depth();

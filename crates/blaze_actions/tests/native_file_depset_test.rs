@@ -310,3 +310,39 @@ fourth = add(twice)
     // Java's order: `twice.to_list()` is tree3, tree1, x.
     assert_eq!(directories("fourth"), ["out/tree3", "out/tree1"]);
 }
+
+/// The elements a conversion to another type is given live as long as the depset, as those of a
+/// depset that holds values do, and a second conversion is given the same ones.
+#[test]
+fn converted_elements_live_as_long_as_the_depset() {
+    let (lower, _) = modules(true);
+    for name in LOWER_NAMES {
+        let depset = lower.get(name).unwrap();
+        let d = Depset::from_value(depset.value()).unwrap();
+        let elements = || {
+            let mut elements = Vec::new();
+            d.to_nested_set(&mut |v| {
+                elements.push(v);
+                Ok(show(v))
+            })
+            .unwrap();
+            elements
+        };
+        let first = elements();
+        // Memory that was given back would be used again here.
+        let other: Vec<_> = (0..64).map(|_| modules(true)).collect();
+        let shown: Vec<String> = first.iter().map(|v| show(*v)).collect();
+        assert_eq!(shown.len(), first.len(), "{name}");
+        assert!(
+            first.iter().zip(elements()).all(|(a, b)| a.ptr_eq(b)),
+            "{name}"
+        );
+        let mut listed = d.map_elements(show).unwrap();
+        let mut shown = shown;
+        listed.sort();
+        shown.sort();
+        shown.dedup();
+        assert_eq!(shown, listed, "{name}");
+        drop(other);
+    }
+}
