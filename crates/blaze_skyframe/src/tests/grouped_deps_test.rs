@@ -40,6 +40,33 @@ fn single_group() {
     }
 }
 
+/// The compressed forms (one word before the keys up to 255 of them, two after that) keep the
+/// groups, also of a list that grows again.
+#[test]
+fn compressed_deps_keep_their_groups() {
+    for size in [0u64, 1, 2, 3, 254, 255, 256, 257, 700] {
+        for group_size in [1usize, 2, 7, 1000] {
+            let elements: Vec<SkyKey> = (0..size).map(|i| SkyKey::new(Num(i))).collect();
+            let mut expected: Vec<Vec<SkyKey>> =
+                elements.chunks(group_size).map(<[_]>::to_vec).collect();
+            let mut deps = GroupedDeps::new();
+            for group in &expected {
+                deps.append_group(group.clone());
+            }
+            deps.compress();
+            check_groups(&deps, &expected);
+            check_groups(&deps.clone(), &expected);
+
+            let more = vec![SkyKey::new(Num(size)), SkyKey::new(Num(size + 1))];
+            deps.append_group(more.clone());
+            expected.push(more);
+            check_groups(&deps, &expected);
+            deps.compress();
+            check_groups(&deps, &expected);
+        }
+    }
+}
+
 // Java: GroupedDepsTest.appendEmptyGroup_noOp
 #[test]
 fn append_empty_group_no_op() {

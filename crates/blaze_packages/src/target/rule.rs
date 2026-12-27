@@ -212,16 +212,8 @@ impl Rule {
     /// The output file targets of this rule, implicit ones first.
     // Java: com/google/devtools/build/lib/packages/Rule.java:240 Rule.getOutputFiles
     pub fn get_output_files(self: &Arc<Self>) -> Vec<Arc<OutputFile>> {
-        self.get_output_entries()
-            .iter()
-            .map(|o| {
-                Arc::new(OutputFile::new(
-                    o.label.clone(),
-                    self.clone(),
-                    o.output_key.clone(),
-                    o.implicit,
-                ))
-            })
+        (0..self.get_output_entries().len())
+            .map(|entry| Arc::new(OutputFile::new(self.clone(), entry)))
             .collect()
     }
 

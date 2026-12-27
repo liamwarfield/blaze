@@ -7,7 +7,6 @@ use blaze_cmdline::Label;
 use blaze_optdefs::common::test_timeout::TestTimeout;
 use blaze_starlark::Location;
 use blaze_util::compact::SmallArc;
-use blaze_util::thin_str::ThinStr;
 
 use crate::package::PackageDeclarations;
 use crate::package::PackageMetadata;
@@ -16,6 +15,7 @@ use crate::rule_class::AdvertisedProviderSet;
 use crate::rule_class::RequiredProviders;
 use crate::target::Rule;
 use crate::target::TargetData;
+use crate::target::rule::RuleOutput;
 
 /// A kind of output file (Java `OutputFile.Kind`).
 // Java: com/google/devtools/build/lib/packages/OutputFile.java:125 OutputFile.Kind
@@ -30,11 +30,13 @@ pub enum OutputFileKind {
 #[derive(Debug, Clone)]
 pub struct OutputFile {
     label: Label,
+    /// Which of the generating rule's output entries this file is: they have the output key, and
+    /// tell Java's subclass `Implicit` from `Explicit`.
+    entry: u32,
     generating_rule: Arc<Rule>,
-    output_key: ThinStr,
-    /// Java subclass `Implicit` vs `Explicit`.
-    implicit: bool,
 }
+
+const _: () = assert!(std::mem::size_of::<OutputFile>() == 16);
 
 impl PartialEq for OutputFile {
     // PORT: Java compares output files by identity and keeps one OutputFile per rule and label:
@@ -48,29 +50,21 @@ impl PartialEq for OutputFile {
 }
 
 impl OutputFile {
+    /// The output file at `entry` of [`Rule::get_output_entries`], implicit or explicit as the
+    /// entry is.
     // Java: com/google/devtools/build/lib/packages/OutputFile.java:51 OutputFile.<init>
-    pub fn new(
-        label: Label,
-        generating_rule: Arc<Rule>,
-        output_key: impl Into<ThinStr>,
-        implicit: bool,
-    ) -> Self {
+    // Java: com/google/devtools/build/lib/packages/OutputFile.java:34 OutputFile.createImplicit
+    // Java: com/google/devtools/build/lib/packages/OutputFile.java:44 OutputFile.createExplicit
+    pub fn new(generating_rule: Arc<Rule>, entry: usize) -> Self {
         OutputFile {
-            label,
+            label: generating_rule.get_output_entries()[entry].label.clone(),
+            entry: u32::try_from(entry).expect("fewer than 2^32 outputs"),
             generating_rule,
-            output_key: output_key.into(),
-            implicit,
         }
     }
 
-    // Java: com/google/devtools/build/lib/packages/OutputFile.java:34 OutputFile.createImplicit
-    pub fn create_implicit(label: Label, generating_rule: Arc<Rule>, output_key: String) -> Self {
-        OutputFile::new(label, generating_rule, output_key, true)
-    }
-
-    // Java: com/google/devtools/build/lib/packages/OutputFile.java:44 OutputFile.createExplicit
-    pub fn create_explicit(label: Label, generating_rule: Arc<Rule>, attr_name: String) -> Self {
-        OutputFile::new(label, generating_rule, attr_name, false)
+    fn entry(&self) -> &RuleOutput {
+        &self.generating_rule.get_output_entries()[self.entry as usize]
     }
 
     pub fn get_label(&self) -> &Label {
@@ -152,12 +146,12 @@ impl OutputFile {
 
     // Java: com/google/devtools/build/lib/packages/OutputFile.java:196 OutputFile.getOutputKey
     pub fn get_output_key(&self) -> &str {
-        &self.output_key
+        &self.entry().output_key
     }
 
     // Java: com/google/devtools/build/lib/packages/OutputFile.java:200 OutputFile.isImplicit
     pub fn is_implicit(&self) -> bool {
-        self.implicit
+        self.entry().implicit
     }
 
     /// Java `OutputFile.targetKind()`: `"generated file"`.

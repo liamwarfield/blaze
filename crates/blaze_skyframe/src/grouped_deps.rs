@@ -36,7 +36,7 @@ use std::ptr::NonNull;
 // Java: com/google/devtools/build/skyframe/GroupedDeps.java:400 GroupedDeps.hashCode
 // Java: com/google/devtools/build/skyframe/GroupedDeps.java:498 GroupedDeps.toString
 ///
-/// Four bytes (a graph holds millions): `None` for no deps; one dep; a [`PackedHeader`] after
+/// Four bytes (a graph holds millions): `None` for no deps; one dep; a [`PackedDeps`] after
 /// [`GroupedDeps::compress`]; or [`GrowingDeps`], which a `WithHashSet` always is.
 pub struct GroupedDeps(Option<KeyOrList>);
 
@@ -45,7 +45,7 @@ enum Deps<'a> {
     Empty,
     Single(&'a SkyKey),
     /// The keys and the group ends.
-    Packed(&'a [SkyKey], &'a [u32]),
+    Packed(&'a [SkyKey], GroupEnds<'a>),
     /// Deps that can still grow.
     Growing(&'a GrowingDeps),
 }
@@ -56,57 +56,137 @@ const _: () = assert!(size_of::<GroupedDeps>() == 4);
 unsafe impl Send for GroupedDeps {}
 unsafe impl Sync for GroupedDeps {}
 
-/// Beside [`LIST`] in the first word: the object is a [`GrowingDeps`], not a [`PackedHeader`].
+/// Beside [`LIST`] in the first word: the object is a [`GrowingDeps`], not a [`PackedDeps`].
 const GROWING: u32 = 1 << 30;
+/// Beside [`LIST`] in the first word: the object is a [`PackedDeps`] of the small form.
+const SMALL: u32 = 1 << 29;
+/// The most keys of a small list.
+const SMALL_MAX: usize = u8::MAX as usize;
 
-/// The head of a compressed list, followed by `len` keys and then the end offset of each of
-/// `group_ends` groups (`u32`); no offsets means every key is its own singleton group.
-#[repr(C)]
-struct PackedHeader {
-    /// The number of keys, and the bit [`LIST`].
-    len_and_bit: u32,
-    group_ends: u32,
+/// The head of a compressed list, followed by its keys and then the end offset of each group; no
+/// offsets means every key is its own singleton group.
+///
+/// Nearly every list is small ([`SMALL`], at most [`SMALL_MAX`] keys): the low byte of the first
+/// word is the number of keys, the next one the number of offsets, and an offset is a `u8`. In a
+/// large list the first word has the number of keys, a second word the number of offsets, and an
+/// offset is a `u32`.
+#[repr(transparent)]
+struct PackedDeps(u32);
+
+/// Where the parts of a [`PackedDeps`] are.
+struct PackedLayout {
+    layout: Layout,
+    small: bool,
+    len: usize,
+    group_ends: usize,
+    keys_offset: usize,
+    ends_offset: usize,
 }
 
-impl PackedHeader {
-    /// The layout of a list, and the offsets of its keys and of its group ends.
-    fn layout(len: usize, group_ends: usize) -> (Layout, usize, usize) {
-        let header = Layout::new::<PackedHeader>();
-        let keys = Layout::array::<SkyKey>(len).expect("deps layout overflow");
-        let ends = Layout::array::<u32>(group_ends).expect("deps layout overflow");
-        let (layout, keys_offset) = header.extend(keys).expect("deps layout overflow");
-        let (layout, ends_offset) = layout.extend(ends).expect("deps layout overflow");
-        (layout, keys_offset, ends_offset)
+/// The end offset of each group of a list.
+#[derive(Clone, Copy)]
+enum GroupEnds<'a> {
+    Bytes(&'a [u8]),
+    Words(&'a [u32]),
+}
+
+impl GroupEnds<'_> {
+    fn len(self) -> usize {
+        match self {
+            GroupEnds::Bytes(ends) => ends.len(),
+            GroupEnds::Words(ends) => ends.len(),
+        }
     }
 
-    /// One allocation with these keys and group ends.
-    fn allocate(keys: Vec<SkyKey>, group_ends: &[u32]) -> NonNull<PackedHeader> {
-        let header = PackedHeader {
-            len_and_bit: u32::try_from(keys.len())
-                .ok()
-                .filter(|&len| len < GROWING)
-                .expect("fewer than 2^30 deps")
-                | LIST,
-            group_ends: u32::try_from(group_ends.len()).expect("fewer than 2^32 groups"),
+    fn get(self, i: usize) -> usize {
+        match self {
+            GroupEnds::Bytes(ends) => usize::from(ends[i]),
+            GroupEnds::Words(ends) => ends[i] as usize,
+        }
+    }
+
+    fn to_vec(self) -> Vec<u32> {
+        match self {
+            GroupEnds::Bytes(ends) => ends.iter().map(|&end| u32::from(end)).collect(),
+            GroupEnds::Words(ends) => ends.to_vec(),
+        }
+    }
+}
+
+impl PackedDeps {
+    fn layout(len: usize, group_ends: usize) -> PackedLayout {
+        let small = len <= SMALL_MAX;
+        let head = Layout::array::<u32>(if small { 1 } else { 2 }).expect("two words");
+        let keys = Layout::array::<SkyKey>(len).expect("deps layout overflow");
+        let ends = if small {
+            Layout::array::<u8>(group_ends)
+        } else {
+            Layout::array::<u32>(group_ends)
         };
-        let (layout, keys_offset, ends_offset) = Self::layout(keys.len(), group_ends.len());
-        // SAFETY: the layout has the size of the header at least; the keys and the ends are
-        // written inside it at the offsets `layout` gives.
+        let ends = ends.expect("deps layout overflow");
+        let (layout, keys_offset) = head.extend(keys).expect("deps layout overflow");
+        let (layout, ends_offset) = layout.extend(ends).expect("deps layout overflow");
+        PackedLayout {
+            layout,
+            small,
+            len,
+            group_ends,
+            keys_offset,
+            ends_offset,
+        }
+    }
+
+    /// The layout of the list at `ptr`.
+    ///
+    /// # Safety
+    /// `ptr` came from `allocate` and is alive.
+    unsafe fn layout_of(ptr: *const PackedDeps) -> PackedLayout {
+        // SAFETY: the caller's; a large list has a second word.
         unsafe {
-            let raw = alloc(layout);
-            let Some(ptr) = NonNull::new(raw.cast::<PackedHeader>()) else {
-                handle_alloc_error(layout);
+            let word = ptr.cast::<u32>().read();
+            if word & SMALL != 0 {
+                Self::layout((word & 0xff) as usize, (word >> 8 & 0xff) as usize)
+            } else {
+                let ends = ptr.cast::<u32>().add(1).read();
+                Self::layout((word & !LIST) as usize, ends as usize)
+            }
+        }
+    }
+
+    /// One allocation with these keys and group ends (offsets in the keys, one per group).
+    fn allocate(keys: Vec<SkyKey>, group_ends: &[u32]) -> NonNull<PackedDeps> {
+        assert!(keys.len() < SMALL as usize, "fewer than 2^29 deps");
+        assert!(group_ends.len() <= keys.len(), "a group has a key");
+        let parts = Self::layout(keys.len(), group_ends.len());
+        let (len, ends) = (keys.len() as u32, group_ends.len() as u32);
+        // SAFETY: the layout has one word at least, and two in a large list; the keys and the ends
+        // are written inside it at the offsets `layout` gives.
+        unsafe {
+            let raw = alloc(parts.layout);
+            let Some(ptr) = NonNull::new(raw.cast::<PackedDeps>()) else {
+                handle_alloc_error(parts.layout);
             };
-            ptr.write(header);
-            let slots = raw.add(keys_offset).cast::<SkyKey>();
+            let slots = raw.add(parts.keys_offset).cast::<SkyKey>();
             for (i, key) in keys.into_iter().enumerate() {
                 slots.add(i).write(key);
             }
-            std::ptr::copy_nonoverlapping(
-                group_ends.as_ptr(),
-                raw.add(ends_offset).cast::<u32>(),
-                group_ends.len(),
-            );
+            let slots = raw.add(parts.ends_offset);
+            if parts.small {
+                raw.cast::<u32>().write(LIST | SMALL | ends << 8 | len);
+                for (i, &end) in group_ends.iter().enumerate() {
+                    slots
+                        .add(i)
+                        .write(u8::try_from(end).expect("an offset in the keys"));
+                }
+            } else {
+                raw.cast::<u32>().write(LIST | len);
+                raw.cast::<u32>().add(1).write(ends);
+                std::ptr::copy_nonoverlapping(
+                    group_ends.as_ptr(),
+                    slots.cast::<u32>(),
+                    group_ends.len(),
+                );
+            }
             ptr
         }
     }
@@ -115,16 +195,19 @@ impl PackedHeader {
     ///
     /// # Safety
     /// `ptr` came from `allocate` and lives for `'a`.
-    unsafe fn parts<'a>(ptr: *const PackedHeader) -> (&'a [SkyKey], &'a [u32]) {
+    unsafe fn parts<'a>(ptr: *const PackedDeps) -> (&'a [SkyKey], GroupEnds<'a>) {
         // SAFETY: the caller's; the offsets are those of `allocate`.
         unsafe {
-            let len = ((*ptr).len_and_bit & !LIST) as usize;
-            let ends = (*ptr).group_ends as usize;
-            let (_, keys_offset, ends_offset) = Self::layout(len, ends);
+            let parts = Self::layout_of(ptr);
             let raw = ptr.cast::<u8>();
+            let ends = raw.add(parts.ends_offset);
             (
-                std::slice::from_raw_parts(raw.add(keys_offset).cast(), len),
-                std::slice::from_raw_parts(raw.add(ends_offset).cast(), ends),
+                std::slice::from_raw_parts(raw.add(parts.keys_offset).cast(), parts.len),
+                if parts.small {
+                    GroupEnds::Bytes(std::slice::from_raw_parts(ends, parts.group_ends))
+                } else {
+                    GroupEnds::Words(std::slice::from_raw_parts(ends.cast(), parts.group_ends))
+                },
             )
         }
     }
@@ -133,11 +216,11 @@ impl PackedHeader {
     ///
     /// # Safety
     /// `ptr` came from `allocate` and is not used again.
-    unsafe fn take(ptr: *mut PackedHeader) -> (Vec<SkyKey>, Vec<u32>) {
+    unsafe fn take(ptr: *mut PackedDeps) -> (Vec<SkyKey>, Vec<u32>) {
         // SAFETY: the caller's; the keys are moved out once, then the memory is freed.
         unsafe {
+            let layout = Self::layout_of(ptr).layout;
             let (keys, ends) = Self::parts(ptr);
-            let (layout, ..) = Self::layout(keys.len(), ends.len());
             let keys = (0..keys.len())
                 .map(|i| keys.as_ptr().add(i).read())
                 .collect();
@@ -186,7 +269,9 @@ impl Clone for GroupedDeps {
         match self.view() {
             Deps::Empty => GroupedDeps(None),
             Deps::Single(key) => GroupedDeps::of_key(key.clone()),
-            Deps::Packed(keys, group_ends) => GroupedDeps::packed(keys.to_vec(), group_ends),
+            Deps::Packed(keys, group_ends) => {
+                GroupedDeps::packed(keys.to_vec(), &group_ends.to_vec())
+            }
             Deps::Growing(deps) => GroupedDeps::of_growing(deps.clone()),
         }
     }
@@ -251,7 +336,7 @@ impl GroupedDeps {
     }
 
     fn packed(keys: Vec<SkyKey>, group_ends: &[u32]) -> GroupedDeps {
-        let list = Compact::new(PackedHeader::allocate(keys, group_ends));
+        let list = Compact::new(PackedDeps::allocate(keys, group_ends));
         // SAFETY: the first word of the list has the bit.
         GroupedDeps(Some(unsafe { KeyOrList::of_list(list) }))
     }
@@ -274,8 +359,8 @@ impl GroupedDeps {
             if deps.first_word() & GROWING != 0 {
                 Deps::Growing(deps.list::<GrowingDeps>().get().as_ref())
             } else {
-                let list = deps.list::<PackedHeader>().get().as_ptr();
-                let (keys, group_ends) = PackedHeader::parts(list);
+                let list = deps.list::<PackedDeps>().get().as_ptr();
+                let (keys, group_ends) = PackedDeps::parts(list);
                 Deps::Packed(keys, group_ends)
             }
         }
@@ -302,11 +387,11 @@ impl GroupedDeps {
     }
 
     /// The end offset of each group in the keys, unless every key is its own group.
-    fn group_ends(&self) -> Option<&[u32]> {
+    fn group_ends(&self) -> Option<GroupEnds<'_>> {
         match self.view() {
             Deps::Empty | Deps::Single(_) => None,
-            Deps::Packed(_, ends) => Some(ends).filter(|ends| !ends.is_empty()),
-            Deps::Growing(deps) => deps.group_ends.as_deref(),
+            Deps::Packed(_, ends) => Some(ends).filter(|ends| ends.len() != 0),
+            Deps::Growing(deps) => deps.group_ends.as_deref().map(GroupEnds::Words),
         }
     }
 
@@ -326,10 +411,10 @@ impl GroupedDeps {
                 list.release();
                 *growing
             } else {
-                let list = deps.list::<PackedHeader>();
+                let list = deps.list::<PackedDeps>();
                 let raw = list.get().as_ptr();
                 list.release();
-                let (elements, ends) = PackedHeader::take(raw);
+                let (elements, ends) = PackedDeps::take(raw);
                 GrowingDeps::new(false, elements, (!ends.is_empty()).then_some(ends))
             }
         }
@@ -479,8 +564,8 @@ impl GroupedDeps {
         match self.group_ends() {
             None => &self.as_slice()[i..i + 1],
             Some(ends) => {
-                let start = if i == 0 { 0 } else { ends[i - 1] as usize };
-                &self.as_slice()[start..ends[i] as usize]
+                let start = if i == 0 { 0 } else { ends.get(i - 1) };
+                &self.as_slice()[start..ends.get(i)]
             }
         }
     }
