@@ -649,7 +649,13 @@ fn unalias(options: BuildOptions, alias_to_actual: &IndexMap<Label, Label>) -> B
 // Java: com/google/devtools/build/lib/analysis/config/StarlarkTransitionCache.java:49 StarlarkTransitionCache
 #[derive(Default)]
 pub struct StarlarkTransitionCache {
-    cache: RwLock<HashMap<CacheKey, CacheValue>>,
+    cache: RwLock<HashMap<CacheKey, Arc<CacheValue>>>,
+    /// The values in `cache` without events, by their results (names, and addresses of the
+    /// options that the value keeps): most targets with a transition get the same few.
+    values: RwLock<HashMap<Vec<(String, usize)>, Arc<CacheValue>>>,
+    /// The transitions that keys of `cache` name by address (Java's key holds the transition; see
+    /// `ConfigurationTransition::holds_object_identity`), by their own keys.
+    kept_transitions: RwLock<HashMap<String, ConfigurationTransition>>,
     /// Deduplicates output `BuildOptions` across transitions that produce identical option sets
     /// (e.g., per-target rule transitions whose cache key includes target attributes, but whose
     /// output `BuildOptions` equals an existing configuration).
@@ -665,13 +671,32 @@ pub struct StarlarkTransitionCache {
 // Java: com/google/devtools/build/lib/analysis/config/StarlarkTransitionCache.java:213 StarlarkTransitionCache.Key.equals
 // Java: com/google/devtools/build/lib/analysis/config/StarlarkTransitionCache.java:226 StarlarkTransitionCache.Key.hashCode
 // PORT: Java's key holds the transition, the options and the details and compares them with
-// their equals; here each is its compact identity (`cache_key`, the options checksum, and a
-// streaming MD5 digest of the details' Debug form).
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct CacheKey {
-    transition: String,
-    from_options: String,
-    details_digest: [u8; 16],
+// their equals; here it is an MD5 digest of the identity of each (`cache_key`, the options
+// checksum, and a digest of the details' Debug form). There is a key for every target with a
+// transition that sees its attributes, and the identities take 300 bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct CacheKey([u64; 2]);
+
+impl CacheKey {
+    fn new(
+        from_options: &BuildOptions,
+        transition: &ConfigurationTransition,
+        details: &StarlarkBuildSettingsDetailsValue,
+    ) -> CacheKey {
+        use md5::Digest;
+        let mut hasher = md5::Md5::new();
+        for part in [
+            transition.cache_key().as_bytes(),
+            from_options.checksum().as_bytes(),
+            &details_digest(details),
+        ] {
+            hasher.update((part.len() as u64).to_le_bytes());
+            hasher.update(part);
+        }
+        let digest: [u8; 16] = hasher.finalize().into();
+        let word = |i: usize| u64::from_le_bytes(digest[i..i + 8].try_into().expect("8 bytes"));
+        CacheKey([word(0), word(8)])
+    }
 }
 
 // PORT: no Java counterpart (performance, 43a077f9): the details' part of `CacheKey`, an MD5 digest
@@ -692,20 +717,16 @@ fn details_digest(details: &StarlarkBuildSettingsDetailsValue) -> [u8; 16] {
 }
 
 // Java: com/google/devtools/build/lib/analysis/config/StarlarkTransitionCache.java:244 StarlarkTransitionCache.Value.<init>
-#[derive(Clone)]
 struct CacheValue {
     result: IndexMap<String, Arc<BuildOptions>>,
     /// Non-error events (`print()` output) of a successful transition.
     non_error_events: Option<Vec<Event>>,
-    /// The transition, when its key names it by address (Java's key holds the transition; see
-    /// `ConfigurationTransition::holds_object_identity`).
-    _transition: Option<ConfigurationTransition>,
 }
 
 impl blaze_util::build_arena::ArenaSlot for StarlarkTransitionCache {
-    // Its keys name transition definitions by the address of their `Arc`, and each entry keeps
-    // that transition (`ConfigurationTransition::holds_object_identity`), so the address names
-    // no other transition while the entry lives. The kept transitions hold unowned handles into
+    // Its keys name transition definitions by the address of their `Arc`, and the cache keeps
+    // those transitions (`ConfigurationTransition::holds_object_identity`), so the address names
+    // no other transition while an entry lives. The kept transitions hold unowned handles into
     // heaps the arena keeps for one command: so the cache lasts one command.
     const RELEASE_ORDER: blaze_util::build_arena::ReleaseOrder =
         blaze_util::build_arena::ReleaseOrder::State;
@@ -835,17 +856,13 @@ impl StarlarkTransitionCache {
         details: &StarlarkBuildSettingsDetailsValue,
         event_handler: &dyn ExtendedEventHandler,
     ) -> Result<IndexMap<String, Arc<BuildOptions>>, ComputeTransitionError> {
-        let cache_key = CacheKey {
-            transition: transition.cache_key(),
-            from_options: from_options.checksum().to_owned(),
-            details_digest: details_digest(details),
-        };
+        let cache_key = CacheKey::new(from_options, transition, details);
         let cached_result = self.cache.read().get(&cache_key).cloned();
         if let Some(cached_result) = cached_result {
             if let Some(events) = &cached_result.non_error_events {
                 Event::replay_events_on(event_handler, events);
             }
-            return Ok(cached_result.result);
+            return Ok(cached_result.result.clone());
         }
 
         let flags_aliases = command_line_flag_aliases(from_options);
@@ -891,15 +908,40 @@ impl StarlarkTransitionCache {
         } else {
             None
         };
+        if transition.holds_object_identity() {
+            // Before the entry whose key names its address.
+            let objects = transition.identity_objects();
+            let key = objects.cache_key();
+            if !self.kept_transitions.read().contains_key(&key) {
+                self.kept_transitions.write().insert(key, objects);
+            }
+        }
+        let value = self.value(result, non_error_events);
         let mut cache = self.cache.write();
-        let entry = cache.entry(cache_key).or_insert_with(|| CacheValue {
-            result: result.clone(),
-            non_error_events,
-            _transition: transition
-                .holds_object_identity()
-                .then(|| transition.identity_objects()),
-        });
+        let entry = cache.entry(cache_key).or_insert(value);
         Ok(entry.result.clone())
+    }
+
+    /// The value of an entry, shared with the entries of the same result.
+    // PORT: no Java counterpart (memory).
+    fn value(
+        &self,
+        result: IndexMap<String, Arc<BuildOptions>>,
+        non_error_events: Option<Vec<Event>>,
+    ) -> Arc<CacheValue> {
+        let shared = non_error_events.is_none().then(|| {
+            let address = |options: &Arc<BuildOptions>| Arc::as_ptr(options).addr();
+            let entries = result.iter().map(|(k, v)| (k.clone(), address(v)));
+            entries.collect::<Vec<_>>()
+        });
+        let value = Arc::new(CacheValue {
+            result,
+            non_error_events,
+        });
+        match shared {
+            None => value,
+            Some(key) => Arc::clone(self.values.write().entry(key).or_insert(value)),
+        }
     }
 
     /// Applies a Starlark transition, possibly returning a cached result.
@@ -921,6 +963,8 @@ impl StarlarkTransitionCache {
     // Java: com/google/devtools/build/lib/analysis/config/StarlarkTransitionCache.java:187 StarlarkTransitionCache.clear
     pub fn clear(&self) {
         self.cache.write().clear();
+        self.values.write().clear();
+        self.kept_transitions.write().clear();
         self.options_by_checksum.write().clear();
         self.starlark_build_settings_cache.write().clear();
     }

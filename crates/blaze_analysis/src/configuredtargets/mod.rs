@@ -63,7 +63,7 @@ use crate::toolchains::toolchain_context::ToolchainContext;
 fn base_of(lookup_key: ActionLookupKeyRef, visibility: Visibility) -> ConfiguredTargetBase {
     ConfiguredTargetBase {
         lookup_key,
-        visibility: Some(SmallArc::new(VisibilityProviderData::new(visibility))),
+        visibility: Some(VisibilityProviderData::shared(visibility)),
     }
 }
 
@@ -420,28 +420,17 @@ fn file_target_providers(
     visibility: &Visibility,
     is_created_in_symbolic_macro: bool,
     artifact: &Artifact,
-    transitive_visibility: Option<TransitiveVisibilityProvider>,
-) -> (NestedSet<Artifact>, TransitiveInfoProviderMapBuilder) {
+) -> (NestedSet<Artifact>, TransitiveInfoProviderMap) {
     let single_file = NestedSetBuilder::create(Order::STABLE_ORDER, [artifact.clone()]);
-    let mut b = TransitiveInfoProviderMapBuilder::default();
     // Java: FileConfiguredTarget.getProvidersDictForQuery order: VisibilityProvider,
     // FileProvider, FilesToRunProvider.
-    b.add_native(VisibilityProvider::new(
-        visibility.clone(),
-        is_created_in_symbolic_macro,
-    ));
     // Java: com/google/devtools/build/lib/analysis/configuredtargets/FileConfiguredTarget.java:94 FileConfiguredTarget.createFileProvider
-    b.add_native_arc(FileProvider::of(single_file.clone()));
     // Java: com/google/devtools/build/lib/analysis/configuredtargets/FileConfiguredTarget.java:98 FileConfiguredTarget.createFilesToRunProvider
-    b.add_native_arc(FilesToRunProvider::create(
+    let providers = TransitiveInfoProviderMap::of_file(
+        VisibilityProvider::shared(visibility.clone(), is_created_in_symbolic_macro),
         single_file.clone(),
-        None,
-        Some(artifact.clone()),
-    ));
-    if let Some(tv) = transitive_visibility {
-        b.add_native(tv);
-    }
-    (single_file, b)
+    );
+    (single_file, providers)
 }
 
 /// A `ConfiguredTarget` for an input file.
@@ -468,12 +457,17 @@ impl InputFileConfiguredTarget {
         let tv = target_context
             .get_transitive_visibility_imposed_by_this_package()
             .map(|p| TransitiveVisibilityProvider::new(vec![p.clone()]));
-        let (single_file, b) = file_target_providers(
+        let (single_file, mut providers) = file_target_providers(
             target_context.get_visibility(),
             is_created_in_symbolic_macro,
             &artifact,
-            tv,
         );
+        if let Some(tv) = tv {
+            providers = TransitiveInfoProviderMap::builder()
+                .add_all(&providers)
+                .add_native(tv)
+                .build();
+        }
         let t = InputFileConfiguredTarget {
             base: base_of(
                 target_context
@@ -484,7 +478,7 @@ impl InputFileConfiguredTarget {
             ),
             single_file,
             is_created_in_symbolic_macro,
-            providers: b.build(),
+            providers,
         };
         // Java: checkArgument(getConfigurationKey() == null, getLabel()).
         check_argument!(
@@ -537,12 +531,16 @@ impl OutputFileConfiguredTarget {
             .providers()
             .get_provider::<TransitiveVisibilityProvider>()
             .cloned();
-        let (single_file, mut b) = file_target_providers(
+        let (single_file, providers) = file_target_providers(
             target_context.get_visibility(),
             generating_rule.is_created_in_symbolic_macro(),
             &output_artifact,
-            tv,
         );
+        let mut b = TransitiveInfoProviderMap::builder();
+        b.add_all(&providers);
+        if let Some(tv) = tv {
+            b.add_native(tv);
+        }
         // Java: OutputFileConfiguredTarget.rawGetStarlarkProvider and getProvidersDictForQuery:
         // InstrumentedFilesInfo, the validation OutputGroupInfo, and the rule's
         // RequiredConfigFragmentsProvider.
@@ -642,7 +640,7 @@ impl PackageGroupConfiguredTarget {
         // Java: PackageGroupConfiguredTarget.getProvider (FileProvider.EMPTY, the
         // PackageSpecificationProvider, and itself as the VisibilityProvider) and
         // rawGetStarlarkProvider (the PackageSpecificationInfo).
-        b.add_native(VisibilityProvider::new(public_visibility(), false));
+        b.add_native_arc(VisibilityProvider::shared(public_visibility(), false).to_arc());
         b.add_native_arc(FileProvider::empty());
         b.add_native_arc(package_specification_provider.clone());
         b.put_info(crate::info::freeze_native_info(
@@ -682,7 +680,7 @@ impl EnvironmentGroupConfiguredTarget {
             action_lookup_key
         );
         let mut b = TransitiveInfoProviderMapBuilder::default();
-        b.add_native(VisibilityProvider::new(private_visibility(), false));
+        b.add_native_arc(VisibilityProvider::shared(private_visibility(), false).to_arc());
         EnvironmentGroupConfiguredTarget {
             base: base_of(action_lookup_key, private_visibility()),
             providers: b.build(),

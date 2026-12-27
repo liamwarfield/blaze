@@ -1017,7 +1017,9 @@ pub fn exec_build_module(
     let ast = compiled.ast;
     let debug_file_name = ast.file_span(Default::default()).filename().to_owned();
     let run = AssertUnwindSafe(|| {
-        Module::with_temp_heap(|module| {
+        // The heap of most BUILD files is dropped here: its memory is apart from that of the
+        // values that are kept.
+        Module::with_short_lived_heap(|module| {
             let stamp = crate::heap_stamp::begin_module(ctx, module.frozen_heap());
             let result = {
                 let mut eval = new_evaluator(&module, ctx, EvaluationKind::File, Some(opts));

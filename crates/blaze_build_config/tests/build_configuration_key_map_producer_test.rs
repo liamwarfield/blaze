@@ -156,7 +156,7 @@ fn create_build_options(t: &mut BuildViewTestCase, args: &[&str]) -> Arc<BuildOp
 }
 
 fn dummy(key: &BuildConfigurationKey) -> &DummyTestOptions {
-    key.get_options()
+    key.options()
         .get::<DummyTestOptions>()
         .expect("FAILED: DummyTestOptions")
 }

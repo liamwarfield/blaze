@@ -144,7 +144,7 @@ pub(crate) struct DeferredDep {
     /// The generation of the dep's claim (`NodeState::claim_generation`) when the node
     /// registered with it: the claim whose commit signals the node, if the dep was not done
     /// then. The take-back of the registration reads it (review OPEN-1 of 2026-12-12).
-    pub(crate) generation: u32,
+    pub(crate) generation: u16,
 }
 
 /// What Java's `StateInformingSkyFunctionEnvironment` calls before and after a fetch.

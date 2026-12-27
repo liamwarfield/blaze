@@ -575,8 +575,14 @@ fn groups(g: &GroupedDeps) -> Vec<Vec<MKey>> {
 fn rdeps_of(
     e: &crate::incremental_in_memory_node_entry::IncrementalInMemoryNodeEntry,
 ) -> Vec<MKey> {
-    let mut set: IndexSet<SkyKey> = e.reverse_deps.as_slice().iter().cloned().collect();
-    if let Some(data) = &e.reverse_deps_data_to_consolidate {
+    let mut set: IndexSet<SkyKey> = e
+        .reverse_deps
+        .reverse_deps()
+        .as_slice()
+        .iter()
+        .cloned()
+        .collect();
+    if let Some(data) = e.reverse_deps.operations() {
         let bare = ReverseDepsUtility::get_op_to_store_bare(e);
         for k in data.iter() {
             match k.op(bare) {

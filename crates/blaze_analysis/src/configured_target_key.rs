@@ -89,7 +89,7 @@ impl ConfiguredTargetKey {
     fn format_configuration_key(key: Option<&BuildConfigurationKey>) -> String {
         match key {
             None => "null".to_owned(),
-            Some(k) => k.get_options().checksum().to_owned(),
+            Some(k) => k.get_options_checksum().to_owned(),
         }
     }
 
@@ -97,7 +97,7 @@ impl ConfiguredTargetKey {
     pub fn get_configuration_checksum(&self) -> Option<&str> {
         self.configuration_key
             .as_ref()
-            .map(|k| k.get_options().checksum())
+            .map(|k| k.get_options_checksum())
     }
 
     // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetKey.java:211 ConfiguredTargetKey.toBuilder

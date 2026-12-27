@@ -170,6 +170,10 @@ pub(crate) struct Node {
     state: Mutex<NodeState>,
 }
 
+// With its count of holders: a size class of the allocator, and a graph has millions.
+#[cfg(not(debug_assertions))]
+const _: () = assert!(size_of::<Node>() + size_of::<u32>() == 48);
+
 /// PORT: a node is counted as Java's garbage collector would track it, in four bytes at each
 /// holder (performance).
 pub(crate) type NodeRef = CompactArc<Node>;
@@ -224,7 +228,9 @@ pub(crate) struct InFlightState {
     /// registered with the node under that claim was signalled by it, or will be, even when the
     /// node was rewound in between: the take-back of such a registration
     /// ([`crate::evaluator`]'s `remove_undone_newly_requested_deps`) takes that signal back.
-    pub(crate) committed_generation: Option<u32>,
+    pub(crate) committed_generation: Option<u16>,
+    /// The threads in [`Node::wait`].
+    waiters: u32,
 }
 
 impl InFlightState {
@@ -237,6 +243,7 @@ impl InFlightState {
             && self.undone_dep.is_none()
             && self.superseded_unpublished == 0
             && self.committed_generation.is_none()
+            && self.waiters == 0
     }
 }
 
@@ -256,10 +263,9 @@ pub(crate) struct NodeState {
     /// It lives here, not in [`InFlightState`], because it must outlive that state: a claim
     /// that published frees it, and a claim made after a rewind must not count from zero again,
     /// or a registration under the first claim would read the second as the same one (review
-    /// R-1 of 2026-12-12). It fits in the padding after `committed_outcome`.
-    claims: u32,
-    /// The threads in [`Node::wait`].
-    waiters: u16,
+    /// R-1 of 2026-12-12). It fits in the padding after `committed_outcome`: two claims of a
+    /// node have the same number only if 65535 others came between them, each after a rewind.
+    claims: u16,
 }
 
 impl NodeState {
@@ -386,7 +392,7 @@ impl NodeState {
     }
 
     /// The generation of the node's current claim ([`NodeState::claims`]).
-    pub(crate) fn claim_generation(&self) -> u32 {
+    pub(crate) fn claim_generation(&self) -> u16 {
         self.claims
     }
 
@@ -399,7 +405,7 @@ impl NodeState {
     }
 
     /// [`InFlightState::committed_generation`].
-    pub(crate) fn committed_generation(&self) -> Option<u32> {
+    pub(crate) fn committed_generation(&self) -> Option<u16> {
         self.inflight
             .as_deref()
             .and_then(|i| i.committed_generation)
@@ -407,7 +413,7 @@ impl NodeState {
 
     /// Whether a claim of the generation `generation` that committed the node, or a claim a
     /// later one superseded, has not published yet: its signals may not all have been sent.
-    fn claim_signals_pending(&self, generation: u32) -> bool {
+    fn claim_signals_pending(&self, generation: u16) -> bool {
         self.inflight.as_deref().is_some_and(|i| {
             i.superseded_unpublished > 0
                 || (i.owner.is_some()
@@ -505,7 +511,6 @@ impl Node {
                 committed_outcome: false,
                 inflight: None,
                 claims: 0,
-                waiters: 0,
             }),
         })
     }
@@ -526,7 +531,7 @@ impl Node {
         state: &mut MutexGuard<'_, NodeState>,
         deadline: Option<std::time::Instant>,
     ) -> bool {
-        state.waiters = state.waiters.checked_add(1).expect("fewer threads");
+        state.inflight_mut().waiters += 1;
         // SAFETY: the key is an address inside this node, which nothing else parks on (the
         // mutex parks on its own, first, byte: see `parking_key`). The callbacks take no lock
         // of the table: `validate` and `timed_out` do nothing, and `before_sleep` releases the
@@ -544,15 +549,17 @@ impl Node {
         };
         // `state` stands for the lock again.
         std::mem::forget(self.state.lock());
-        state.waiters -= 1;
+        // In-flight state with a waiter is not dropped.
+        state.inflight_mut().waiters -= 1;
+        state.gc_inflight();
         result == parking_lot_core::ParkResult::TimedOut
     }
 
     /// Releases the lock and wakes the threads that wait for this node.
     fn wake(&self, state: MutexGuard<'_, NodeState>) {
-        let waiters = state.waiters;
+        let waited_for = state.inflight.as_deref().is_some_and(|i| i.waiters > 0);
         drop(state);
-        if waiters > 0 {
+        if waited_for {
             // SAFETY: as in `wait`.
             unsafe {
                 parking_lot_core::unpark_all(
@@ -655,7 +662,7 @@ impl Node {
     pub(crate) fn publish_outcome_of_claim(
         &self,
         me: ThreadId,
-        generation: u32,
+        generation: u16,
         outcome: Arc<DoneEntry>,
     ) {
         let mut state = self.state.lock();
@@ -695,7 +702,7 @@ impl Node {
     /// every claim a later one superseded, have published, so that every signal of theirs has
     /// been sent (review OPEN-1 of 2026-12-12). Waits for nothing else: not for a later claim's
     /// outcome.
-    pub(crate) fn wait_for_signals_of_claim(&self, generation: u32) {
+    pub(crate) fn wait_for_signals_of_claim(&self, generation: u16) {
         let mut state = self.state.lock();
         while state.claim_signals_pending(generation) {
             self.wait(&mut state, None);

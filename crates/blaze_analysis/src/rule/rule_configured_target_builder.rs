@@ -779,11 +779,11 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
 pub fn rule_configured_target_base(rule_context: &RuleContext) -> ConfiguredTargetBase {
     ConfiguredTargetBase {
         lookup_key: rule_context.get_owner().clone(),
-        visibility: Some(blaze_util::compact::SmallArc::new(
-            crate::providers::visibility::VisibilityProviderData::new(
+        visibility: Some(
+            crate::providers::visibility::VisibilityProviderData::shared(
                 rule_context.get_visibility().clone(),
             ),
-        )),
+        ),
     }
 }
 

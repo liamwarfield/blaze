@@ -349,8 +349,8 @@ impl DependencyResolver {
 
         let mut load_exec_aspects_key: Option<LoadAspectsKey> = None;
         if let Some(configuration_key) = configured_target_key.get_configuration_key() {
-            let exec_aspects = &configuration_key
-                .get_options()
+            let options = configuration_key.get_options();
+            let exec_aspects = &options
                 .get::<CoreOptions>()
                 .expect("CoreOptions")
                 .exec_aspects;

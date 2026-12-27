@@ -12,6 +12,7 @@ use blaze_actions::analysis::starlark::starlark_file::StarlarkFile;
 use blaze_collect::{NestedSet, NestedSetBuilder, Order};
 use blaze_starlark::structs::DeeplyImmutable;
 use blaze_util::check_argument;
+use blaze_util::compact::CompactBox;
 use starlark::any::ProvidesStaticType;
 use starlark::starlark_simple_value;
 use starlark::values::{
@@ -37,6 +38,14 @@ static EMPTY_FILE_PROVIDER: LazyLock<Arc<FileProvider>> = LazyLock::new(|| {
 });
 
 impl FileProvider {
+    /// [`Self::of`] for a file.
+    pub(crate) fn of_single_file(file: NestedSet<Artifact>) -> FileProvider {
+        check_argument!(file.is_singleton(), "{:?}", file);
+        FileProvider {
+            files_to_build: file,
+        }
+    }
+
     /// Java `FileProvider.EMPTY`.
     pub fn empty() -> Arc<FileProvider> {
         EMPTY_FILE_PROVIDER.clone()
@@ -89,10 +98,14 @@ enum FilesToRunKind {
     /// Java `SingleExecutableFilesToRunProvider`: the executable is the only file.
     SingleExecutable,
     /// Java `FullFilesToRunProvider`.
-    Full {
-        runfiles_support: Option<Arc<RunfilesSupport>>,
-        executable: Option<Artifact>,
-    },
+    // PORT: boxed (performance): few targets have runfiles, and every file has a provider.
+    Full(CompactBox<FullFilesToRun>),
+}
+
+#[derive(Clone, Debug)]
+struct FullFilesToRun {
+    runfiles_support: Option<Arc<RunfilesSupport>>,
+    executable: Option<Artifact>,
 }
 
 /// Returns information about executables produced by a target and the files needed to run it.
@@ -160,11 +173,20 @@ impl FilesToRunProvider {
         }
         Arc::new(FilesToRunProvider {
             files_to_run,
-            kind: FilesToRunKind::Full {
+            kind: FilesToRunKind::Full(CompactBox::new(FullFilesToRun {
                 runfiles_support,
                 executable,
-            },
+            })),
         })
+    }
+
+    /// [`Self::create`] for a file: the executable is the only file.
+    pub(crate) fn of_single_file(file: NestedSet<Artifact>) -> FilesToRunProvider {
+        check_argument!(file.is_singleton(), "{:?}", file);
+        FilesToRunProvider {
+            files_to_run: file,
+            kind: FilesToRunKind::SingleExecutable,
+        }
     }
 
     /// Returns artifacts needed to run the executable for this target.
@@ -179,7 +201,7 @@ impl FilesToRunProvider {
         match &self.kind {
             FilesToRunKind::Plain => None,
             FilesToRunKind::SingleExecutable => Some(self.files_to_run.get_singleton()),
-            FilesToRunKind::Full { executable, .. } => executable.as_ref(),
+            FilesToRunKind::Full(full) => full.executable.as_ref(),
         }
     }
 
@@ -187,9 +209,7 @@ impl FilesToRunProvider {
     // Java: com/google/devtools/build/lib/analysis/FilesToRunProvider.java:93 FilesToRunProvider.getRunfilesSupport
     pub fn get_runfiles_support(&self) -> Option<&Arc<RunfilesSupport>> {
         match &self.kind {
-            FilesToRunKind::Full {
-                runfiles_support, ..
-            } => runfiles_support.as_ref(),
+            FilesToRunKind::Full(full) => full.runfiles_support.as_ref(),
             _ => None,
         }
     }
@@ -238,7 +258,7 @@ impl fmt::Display for FilesToRunProvider {
             FilesToRunKind::SingleExecutable => {
                 "FilesToRunProvider$SingleExecutableFilesToRunProvider"
             }
-            FilesToRunKind::Full { .. } => "FilesToRunProvider$FullFilesToRunProvider",
+            FilesToRunKind::Full(_) => "FilesToRunProvider$FullFilesToRunProvider",
         };
         write!(
             f,

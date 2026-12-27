@@ -6,6 +6,7 @@ use crate::abstract_in_memory_node_entry::{
 };
 use crate::dirty_building_state::DirtyBuildingState;
 use crate::grouped_deps::GroupedDeps;
+use crate::key_or_list::{KeyOrList, LIST};
 use crate::node_entry::{DependencyState, DirtyType, MarkedDirtyResult, NodeValueAndRdepsToSignal};
 use crate::reverse_deps_utility::{KeyToConsolidate, Op, ReverseDepsUtility};
 use crate::value_with_metadata::ValueWithMetadata;
@@ -16,38 +17,40 @@ use indexmap::IndexSet;
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error, realloc};
 use std::collections::HashSet;
 use std::fmt;
+use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 
-/// Compact inline-0/1 reverse dependency storage.
+/// Compact inline-0/1 reverse dependency storage: nothing, a single key or a [`ReverseDepList`].
 ///
 /// PORT: no Java counterpart as a type (performance, 43a077f9). Java's `reverseDeps` field is an
 /// `Object` that `ReverseDepsUtility` reads as nothing, a bare `SkyKey` or a list; these are the
 /// three cases. The keys and their order are Java's.
-pub(crate) enum ReverseDeps {
-    Empty,
-    Single(SkyKey),
-    Many(ReverseDepListRef),
-}
+pub(crate) struct ReverseDeps(Option<KeyOrList>);
 
 /// Owns a [`ReverseDepList`].
-pub(crate) struct ReverseDepListRef(Compact<ReverseDepList>);
+struct ReverseDepListRef(Compact<ReverseDepList>);
 
 /// The head of a list of reverse deps, in one allocation with room for `capacity` keys after it,
 /// the first `len` of them written.
 #[repr(C)]
-pub(crate) struct ReverseDepList {
-    len: u32,
+struct ReverseDepList {
+    /// The number of keys, and the bit [`LIST`] (but not [`DELAYED`]).
+    len_and_bit: u32,
     capacity: u32,
 }
 
 const _: () =
-    assert!(size_of::<ReverseDeps>() == 8 && align_of::<ReverseDepList>() == align_of::<SkyKey>());
+    assert!(size_of::<ReverseDeps>() == 4 && align_of::<ReverseDepList>() == align_of::<SkyKey>());
 
-// SAFETY: it owns a list of `SkyKey`s, which are `Send` and `Sync`.
-unsafe impl Send for ReverseDepListRef {}
-unsafe impl Sync for ReverseDepListRef {}
+// SAFETY: it owns `SkyKey`s, which are `Send` and `Sync`.
+unsafe impl Send for ReverseDeps {}
+unsafe impl Sync for ReverseDeps {}
 
 impl ReverseDepList {
+    fn len(&self) -> usize {
+        (self.len_and_bit & !LIST) as usize
+    }
+
     fn layout(capacity: usize) -> Layout {
         let keys = Layout::array::<SkyKey>(capacity).expect("reverse deps layout overflow");
         let head = Layout::new::<ReverseDepList>();
@@ -68,7 +71,7 @@ impl ReverseDepList {
 impl ReverseDepListRef {
     /// A list of `keys` with room for `capacity` of them (`keys.len()` at least).
     fn new(keys: Vec<SkyKey>, capacity: usize) -> ReverseDepListRef {
-        assert!(keys.len() <= capacity && u32::try_from(capacity).is_ok());
+        assert!(keys.len() <= capacity && capacity < DELAYED as usize);
         let layout = ReverseDepList::layout(capacity);
         // SAFETY: the layout holds the head and the keys.
         unsafe {
@@ -76,7 +79,7 @@ impl ReverseDepListRef {
                 handle_alloc_error(layout);
             };
             list.write(ReverseDepList {
-                len: keys.len() as u32,
+                len_and_bit: keys.len() as u32 | LIST,
                 capacity: capacity as u32,
             });
             for (i, key) in keys.into_iter().enumerate() {
@@ -86,25 +89,20 @@ impl ReverseDepListRef {
         }
     }
 
-    fn as_slice(&self) -> &[SkyKey] {
-        let list = self.0.get().as_ptr();
-        // SAFETY: this value owns the list, whose first `len` keys are written.
-        unsafe { std::slice::from_raw_parts(ReverseDepList::keys(list), (*list).len as usize) }
-    }
-
     fn push(&mut self, key: SkyKey) {
         let mut list = self.0.get().as_ptr();
         // SAFETY: this value owns the list and is borrowed mutably; `len < capacity` after the
         // reallocation, so the key is written inside the allocation.
         unsafe {
-            let (len, capacity) = ((*list).len, (*list).capacity);
-            if len == capacity {
+            let (len, capacity) = ((*list).len(), (*list).capacity);
+            if len == capacity as usize {
                 // By a half: most lists stay short, and a graph has a million of them. A size
                 // of 16-byte steps, with the head's two words, fills the small size classes.
                 let grown = capacity.checked_add(capacity / 2 + 1);
                 let grown = grown
                     .and_then(|n| n.checked_add(2)?.checked_next_multiple_of(4))
-                    .expect("fewer than 2^32 reverse deps")
+                    .filter(|&n| n < DELAYED)
+                    .expect("fewer than 2^30 reverse deps")
                     - 2;
                 let layout = ReverseDepList::layout(grown as usize);
                 self.0.release();
@@ -122,8 +120,8 @@ impl ReverseDepListRef {
                 list = moved.as_ptr();
                 (*list).capacity = grown;
             }
-            ReverseDepList::keys(list).add(len as usize).write(key);
-            (*list).len = len + 1;
+            ReverseDepList::keys(list).add(len).write(key);
+            (*list).len_and_bit += 1;
         }
     }
 }
@@ -134,7 +132,7 @@ impl Drop for ReverseDepListRef {
         // SAFETY: this value owns the list and its first `len` keys.
         unsafe {
             self.0.release();
-            let (len, capacity) = ((*list).len as usize, (*list).capacity as usize);
+            let (len, capacity) = ((*list).len(), (*list).capacity as usize);
             std::ptr::slice_from_raw_parts_mut(ReverseDepList::keys(list), len).drop_in_place();
             dealloc(list.cast(), ReverseDepList::layout(capacity));
         }
@@ -142,35 +140,161 @@ impl Drop for ReverseDepListRef {
 }
 
 impl ReverseDeps {
-    pub(crate) const EMPTY: ReverseDeps = ReverseDeps::Empty;
+    pub(crate) const EMPTY: ReverseDeps = ReverseDeps(None);
+
+    /// The list, if it is one; the field keeps it.
+    fn list(&self) -> Option<ManuallyDrop<ReverseDepListRef>> {
+        let list = self.0.as_ref().filter(|deps| deps.key().is_none())?;
+        // SAFETY: a list, and `of_list` makes them of this type only.
+        Some(ManuallyDrop::new(ReverseDepListRef(unsafe { list.list() })))
+    }
+
+    fn of_list(list: ReverseDepListRef) -> ReverseDeps {
+        let list = ManuallyDrop::new(list);
+        // SAFETY: the first word of the list has the bit, and the field owns it from here.
+        ReverseDeps(Some(unsafe { KeyOrList::of_list(list.0) }))
+    }
 
     pub(crate) fn as_slice(&self) -> &[SkyKey] {
-        match self {
-            ReverseDeps::Empty => &[],
-            ReverseDeps::Single(key) => std::slice::from_ref(key),
-            ReverseDeps::Many(list) => list.as_slice(),
+        match &self.0 {
+            None => &[],
+            Some(deps) => match deps.key() {
+                Some(key) => std::slice::from_ref(key),
+                None => {
+                    // SAFETY: as `list`; the field keeps the list while it is borrowed.
+                    let list = unsafe { deps.list::<ReverseDepList>() }.get().as_ptr();
+                    unsafe { std::slice::from_raw_parts(ReverseDepList::keys(list), (*list).len()) }
+                }
+            },
         }
     }
 
     pub(crate) fn push(&mut self, key: SkyKey) {
-        if let ReverseDeps::Many(list) = self {
+        if let Some(mut list) = self.list() {
             list.push(key);
+            // The list may have moved: the field gets its new place, and the old one is not
+            // dropped.
+            let moved = Self::of_list(ManuallyDrop::into_inner(list));
+            std::mem::forget(std::mem::replace(self, moved));
             return;
         }
-        *self = match std::mem::replace(self, Self::EMPTY) {
-            ReverseDeps::Single(first) => {
-                ReverseDeps::Many(ReverseDepListRef::new(vec![first, key], 2))
-            }
-            _ => ReverseDeps::Single(key),
+        *self = match self.0.take() {
+            // SAFETY: not a list (above).
+            Some(first) => Self::of_list(ReverseDepListRef::new(
+                vec![unsafe { first.into_key() }, key],
+                2,
+            )),
+            None => ReverseDeps(Some(KeyOrList::of_key(key))),
         };
     }
 
     pub(crate) fn from_vec(mut v: Vec<SkyKey>) -> ReverseDeps {
         match v.len() {
-            0 => ReverseDeps::Empty,
-            1 => ReverseDeps::Single(v.pop().expect("len == 1")),
-            n => ReverseDeps::Many(ReverseDepListRef::new(v, n)),
+            0 => Self::EMPTY,
+            1 => ReverseDeps(Some(KeyOrList::of_key(v.pop().expect("len == 1")))),
+            n => Self::of_list(ReverseDepListRef::new(v, n)),
         }
+    }
+}
+
+impl Drop for ReverseDeps {
+    fn drop(&mut self) {
+        if let Some(list) = self.list() {
+            drop(ManuallyDrop::into_inner(list));
+        } else if let Some(key) = self.0.take() {
+            // SAFETY: not a list.
+            drop(unsafe { key.into_key() });
+        }
+    }
+}
+
+/// Beside [`LIST`] in the first word: the object is [`DelayedOps`], not a [`ReverseDepList`].
+const DELAYED: u32 = 1 << 30;
+
+/// The reverse deps of an entry with the operations on them that wait to be consolidated.
+#[repr(C)]
+struct DelayedOps {
+    /// The bits [`LIST`] and [`DELAYED`].
+    bits: u32,
+    reverse_deps: ReverseDeps,
+    operations: Vec<KeyToConsolidate>,
+}
+
+/// Java's fields `reverseDeps` and `reverseDepsDataToConsolidate` in four bytes: the first
+/// alone, or both in one object while there are operations.
+///
+/// PORT: no Java counterpart as a type (performance, 43a077f9): few done nodes have operations.
+pub(crate) struct ReverseDepsAndOps(ReverseDeps);
+
+const _: () = assert!(size_of::<ReverseDepsAndOps>() == 4);
+
+impl ReverseDepsAndOps {
+    fn delayed(&self) -> Option<NonNull<DelayedOps>> {
+        let object = self.0.0.as_ref()?;
+        const BITS: u32 = LIST | DELAYED;
+        // SAFETY: the bits say that the object is of this type.
+        (object.first_word() & BITS == BITS).then(|| unsafe { object.list() }.get())
+    }
+
+    pub(crate) fn reverse_deps(&self) -> &ReverseDeps {
+        match self.delayed() {
+            // SAFETY: this value owns the object and is borrowed.
+            Some(delayed) => unsafe { &delayed.as_ref().reverse_deps },
+            None => &self.0,
+        }
+    }
+
+    pub(crate) fn reverse_deps_mut(&mut self) -> &mut ReverseDeps {
+        match self.delayed() {
+            // SAFETY: this value owns the object and is borrowed mutably.
+            Some(mut delayed) => unsafe { &mut delayed.as_mut().reverse_deps },
+            None => &mut self.0,
+        }
+    }
+
+    pub(crate) fn operations(&self) -> Option<&Vec<KeyToConsolidate>> {
+        // SAFETY: as `reverse_deps`.
+        self.delayed()
+            .map(|delayed| unsafe { &delayed.as_ref().operations })
+    }
+
+    pub(crate) fn operations_mut(&mut self) -> Option<&mut Vec<KeyToConsolidate>> {
+        // SAFETY: as `reverse_deps_mut`.
+        self.delayed()
+            .map(|mut delayed| unsafe { &mut delayed.as_mut().operations })
+    }
+
+    pub(crate) fn take_operations(&mut self) -> Option<Vec<KeyToConsolidate>> {
+        let delayed = self.delayed()?;
+        let word = self.0.0.take().expect("an object");
+        // SAFETY: the object came from a `Box` in `set_operations`, and the field gave it up.
+        let delayed = unsafe {
+            word.list::<DelayedOps>().release();
+            *Box::from_raw(delayed.as_ptr())
+        };
+        self.0 = delayed.reverse_deps;
+        Some(delayed.operations)
+    }
+
+    pub(crate) fn set_operations(&mut self, operations: Option<Vec<KeyToConsolidate>>) {
+        drop(self.take_operations());
+        if let Some(operations) = operations {
+            let delayed = Box::new(DelayedOps {
+                bits: LIST | DELAYED,
+                reverse_deps: std::mem::replace(&mut self.0, ReverseDeps::EMPTY),
+                operations,
+            });
+            let delayed = Compact::new(NonNull::from(Box::leak(delayed)));
+            // SAFETY: the first word has the bit.
+            self.0.0 = Some(unsafe { KeyOrList::of_list(delayed) });
+        }
+    }
+}
+
+impl Drop for ReverseDepsAndOps {
+    fn drop(&mut self) {
+        // What is left is a `ReverseDeps`, which drops itself.
+        drop(self.take_operations());
     }
 }
 
@@ -186,7 +310,9 @@ pub(crate) struct IncrementalInMemoryNodeEntry {
     /// is finished building, or the full direct deps after the node is done.
     ///
     /// It is initialized lazily in getTemporaryDirectDeps() to save a little memory.
-    direct_deps: Option<GroupedDeps>,
+    ///
+    /// PORT: Java's `null` is the empty list here, which holds no memory either.
+    direct_deps: GroupedDeps,
 
     /// This list stores the reverse dependencies of this node that have been declared so far.
     ///
@@ -196,9 +322,8 @@ pub(crate) struct IncrementalInMemoryNodeEntry {
     ///
     /// PORT: Java stores a single key unwrapped (memory format); [`ReverseDeps`] names the cases
     /// (empty, a single key, a list).
-    pub(crate) reverse_deps: ReverseDeps,
-
-    /// This list stores `KeyToConsolidate` operations. Created lazily to save memory.
+    ///
+    /// `reverseDepsDataToConsolidate` is here too (`operations`). This list stores `KeyToConsolidate` operations. Created lazily to save memory.
     ///
     /// This list serves double duty. For a done node, when a reverse dep is removed, checked for
     /// presence, or possibly added, we store the mutation in this object instead of immediately
@@ -215,9 +340,7 @@ pub(crate) struct IncrementalInMemoryNodeEntry {
     /// will be merged into the existing reverse deps if any, but furthermore, this list will also
     /// be used to calculate the set of reverse deps to signal when this entry finishes
     /// evaluating. That is done by `ReverseDepsUtility.consolidateDataAndReturnNewElements`.
-    ///
-    /// PORT: boxed to save memory (performance, 43a077f9).
-    pub(crate) reverse_deps_data_to_consolidate: Option<CompactBox<Vec<KeyToConsolidate>>>,
+    pub(crate) reverse_deps: ReverseDepsAndOps,
 }
 
 impl AbstractInMemoryNodeEntry for IncrementalInMemoryNodeEntry {
@@ -233,24 +356,22 @@ impl AbstractInMemoryNodeEntry for IncrementalInMemoryNodeEntry {
 
     // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:385 IncrementalInMemoryNodeEntry.getNumTemporaryDirectDeps
     fn get_num_temporary_direct_deps(&self) -> i32 {
-        match &self.direct_deps {
-            None => 0,
-            Some(direct_deps) => {
-                // Java: getTemporaryDirectDeps().numElements().
-                check_state!(!self.is_done(), "temporary shouldn't be done: {:?}", self);
-                direct_deps.num_elements() as i32
-            }
+        if self.direct_deps.is_empty() {
+            return 0;
         }
+        // Java: getTemporaryDirectDeps().numElements().
+        check_state!(!self.is_done(), "temporary shouldn't be done: {:?}", self);
+        self.direct_deps.num_elements() as i32
     }
 
     // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:370 IncrementalInMemoryNodeEntry.getTemporaryDirectDeps
     fn get_temporary_direct_deps(&mut self) -> &mut GroupedDeps {
         check_state!(!self.is_done(), "temporary shouldn't be done: {:?}", self);
-        if self.direct_deps.is_none() {
+        if self.direct_deps.is_empty() && !self.direct_deps.is_with_hash_set() {
             // Initialize lazily, to save a little memory.
-            self.direct_deps = Some(self.new_grouped_deps());
+            self.direct_deps = self.new_grouped_deps();
         }
-        self.direct_deps.as_mut().expect("set above")
+        &mut self.direct_deps
     }
 }
 
@@ -260,9 +381,8 @@ impl IncrementalInMemoryNodeEntry {
         IncrementalInMemoryNodeEntry {
             base: AbstractInMemoryNodeEntryFields::new(key),
             version: NodeVersion::from(Version::minimal()),
-            direct_deps: None,
-            reverse_deps: ReverseDeps::EMPTY,
-            reverse_deps_data_to_consolidate: None,
+            direct_deps: GroupedDeps::new(),
+            reverse_deps: ReverseDepsAndOps(ReverseDeps::EMPTY),
         }
     }
 
@@ -297,7 +417,7 @@ impl IncrementalInMemoryNodeEntry {
     // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:102 IncrementalInMemoryNodeEntry.getCompressedDirectDepsForDoneEntry
     pub(crate) fn get_compressed_direct_deps_for_done_entry(&self) -> &GroupedDeps {
         check_state!(self.is_done(), "no deps until done. NodeEntry: {:?}", self);
-        check_not_null!(self.direct_deps.as_ref(), "deps can't be null: {:?}", self)
+        &self.direct_deps
     }
 
     /// Puts entry in "done" state, as checked by `isDone`. Subclasses that override one may need
@@ -403,7 +523,7 @@ impl IncrementalInMemoryNodeEntry {
     /// Sets `reverseDeps`. Does not alter `reverseDepsDataToConsolidate`.
     // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:196 IncrementalInMemoryNodeEntry.setReverseDepsForReverseDepsUtil
     pub(crate) fn set_reverse_deps_for_reverse_deps_util(&mut self, reverse_deps: Vec<SkyKey>) {
-        self.reverse_deps = ReverseDeps::from_vec(reverse_deps);
+        *self.reverse_deps.reverse_deps_mut() = ReverseDeps::from_vec(reverse_deps);
     }
 
     /// Sets `reverseDepsDataToConsolidate`. Does not alter `reverseDeps`.
@@ -412,19 +532,19 @@ impl IncrementalInMemoryNodeEntry {
         &mut self,
         data_to_consolidate: Option<Vec<KeyToConsolidate>>,
     ) {
-        self.reverse_deps_data_to_consolidate = data_to_consolidate.map(CompactBox::new);
+        self.reverse_deps.set_operations(data_to_consolidate);
     }
 
     // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:206 IncrementalInMemoryNodeEntry.getReverseDepsRawForReverseDepsUtil
     pub(crate) fn get_reverse_deps_raw_for_reverse_deps_util(&self) -> &[SkyKey] {
-        self.reverse_deps.as_slice()
+        self.reverse_deps.reverse_deps().as_slice()
     }
 
     // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:210 IncrementalInMemoryNodeEntry.getReverseDepsDataToConsolidateForReverseDepsUtil
     pub(crate) fn get_reverse_deps_data_to_consolidate_for_reverse_deps_util(
         &self,
     ) -> Option<&Vec<KeyToConsolidate>> {
-        self.reverse_deps_data_to_consolidate.as_deref()
+        self.reverse_deps.operations()
     }
 
     // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:214 IncrementalInMemoryNodeEntry.appendToReverseDepOperations
@@ -436,8 +556,8 @@ impl IncrementalInMemoryNodeEntry {
             reverse_dep,
             op
         );
-        if self.reverse_deps_data_to_consolidate.is_none() {
-            self.reverse_deps_data_to_consolidate = Some(CompactBox::new(Vec::new()));
+        if self.reverse_deps.operations().is_none() {
+            self.reverse_deps.set_operations(Some(Vec::new()));
         }
         check_state!(
             self.is_dirty() || op != Op::Check,
@@ -446,8 +566,8 @@ impl IncrementalInMemoryNodeEntry {
             reverse_dep
         );
         let key_to_consolidate = KeyToConsolidate::create(reverse_dep, op, self);
-        self.reverse_deps_data_to_consolidate
-            .as_mut()
+        self.reverse_deps
+            .operations_mut()
             .expect("set above")
             .push(key_to_consolidate);
     }
@@ -471,18 +591,15 @@ impl IncrementalInMemoryNodeEntry {
             reverse_dep
         );
         let op_to_store_bare = ReverseDepsUtility::get_op_to_store_bare(self);
-        let position = self
-            .reverse_deps_data_to_consolidate
-            .as_ref()
-            .and_then(|ops| {
-                ops.iter()
-                    .rposition(|op| op.key() == reverse_dep && op.op(op_to_store_bare) == Op::Check)
-            });
+        let position = self.reverse_deps.operations().and_then(|ops| {
+            ops.iter()
+                .rposition(|op| op.key() == reverse_dep && op.op(op_to_store_bare) == Op::Check)
+        });
         let Some(position) = position else {
             return false;
         };
-        self.reverse_deps_data_to_consolidate
-            .as_mut()
+        self.reverse_deps
+            .operations_mut()
             .expect("found above")
             .remove(position);
         true
@@ -608,7 +725,7 @@ impl IncrementalInMemoryNodeEntry {
                 self.create_dirty_building_state_for_done_node(dirty_type, direct_deps, value),
             ));
             // Java: value = null (taken above).
-            self.direct_deps = None;
+            self.direct_deps = GroupedDeps::new();
             if dirty_type == DirtyType::Rewind {
                 // For rewinding, the reverse deps don't need to be included in the
                 // MarkedDirtyResult, but they do need to be consolidated so that
@@ -678,7 +795,7 @@ impl IncrementalInMemoryNodeEntry {
             .dirty_building_state
             .as_ref()
             .expect("checked above")
-            .deps_unchanged_from_last_build(self.direct_deps.as_ref().expect("created above"));
+            .deps_unchanged_from_last_build(&self.direct_deps);
         check_state!(
             deps_unchanged,
             "Direct deps must be the same as those found last build for node to be marked clean: {:?}",
@@ -770,7 +887,7 @@ impl IncrementalInMemoryNodeEntry {
                 None => DirtyBuildingState::new_reset_initial_building_state(reset_deps),
             },
         ));
-        self.direct_deps = None;
+        self.direct_deps = GroupedDeps::new();
     }
 
     // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:414 IncrementalInMemoryNodeEntry.getResetDirectDeps
@@ -785,7 +902,7 @@ impl IncrementalInMemoryNodeEntry {
     pub(crate) fn clear_direct_deps_for_skyfocus(&mut self) {
         check_state!(self.is_done(), "{:?}", self);
         // GroupedDeps.EMPTY_COMPRESSED
-        self.direct_deps = Some(GroupedDeps::new());
+        self.direct_deps = GroupedDeps::new();
     }
 
     /// Flushes pending reverse dep operations, which potentially saves memory.
@@ -806,7 +923,7 @@ impl fmt::Debug for IncrementalInMemoryNodeEntry {
             f,
             ", version={:?}, directDeps={:?}, reverseDeps={}}}",
             self.version,
-            Nullable(self.direct_deps.as_ref()),
+            Nullable((self.is_done() || !self.direct_deps.is_empty()).then_some(&self.direct_deps)),
             ReverseDepsUtility::to_string(self)
         )
     }

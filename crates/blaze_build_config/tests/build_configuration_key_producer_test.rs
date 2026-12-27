@@ -238,7 +238,7 @@ fn label(s: &str) -> Label {
 }
 
 fn dummy(key: &BuildConfigurationKey) -> &DummyTestOptions {
-    key.get_options()
+    key.options()
         .get::<DummyTestOptions>()
         .expect("FAILED: DummyTestOptions")
 }
@@ -247,7 +247,7 @@ fn starlark_option<'k>(
     key: &'k BuildConfigurationKey,
     name: &str,
 ) -> Option<&'k StarlarkOptionValue> {
-    key.get_options().get_starlark_options().get(&label(name))
+    key.options().get_starlark_options().get(&label(name))
 }
 
 fn string_value(s: &str) -> StarlarkOptionValue {
@@ -860,7 +860,7 @@ fn scratch_project_scoped_foo(t: &BuildViewTestCase) {
 
 /// `assertThat(result.getOptions().getScopeTypeMap()).containsExactlyEntriesIn(expected)`.
 fn assert_scope_type_map(result: &BuildConfigurationKey, expected: &[(&str, ScopeType)]) {
-    let actual = result.get_options().get_scope_type_map();
+    let actual = result.options().get_scope_type_map();
     let expected: IndexMap<Label, ScopeType> = expected
         .iter()
         .map(|(name, scope)| (label(name), *scope))

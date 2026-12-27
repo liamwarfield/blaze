@@ -581,12 +581,12 @@ fn test_structure_of_sequences_expansion() {
                 StructureBuilder::new().add_field_value(
                     "sequences",
                     VariableValue::Sequence(Sequence::new(vec![
-                        VariableObject::Value(Box::new(
+                        VariableObject::Value(blaze_util::compact::CompactBox::new(
                             StructureBuilder::new()
                                 .add_field("foo", "foo1Value")
                                 .build(),
                         )),
-                        VariableObject::Value(Box::new(
+                        VariableObject::Value(blaze_util::compact::CompactBox::new(
                             StructureBuilder::new()
                                 .add_field("foo", "foo2Value")
                                 .build(),
@@ -604,7 +604,7 @@ fn test_dotted_names_not_always_mean_structures() {
     let mut b = CcToolchainVariables::builder();
     b.add_variable(
         "struct",
-        VariableObject::Value(Box::new(
+        VariableObject::Value(blaze_util::compact::CompactBox::new(
             StructureBuilder::new()
                 .add_field_list("sequence", &["first", "second"])
                 .build(),
@@ -891,16 +891,20 @@ fn create_nested_sequence(depth: i32, count: i32, prefix: &str) -> Vec<VariableO
     if depth == 0 {
         for i in 0..count {
             let value = format!("{prefix}{i}");
-            builder.push(VariableObject::Value(Box::new(VariableValue::String(
-                StringValue::new(value.as_str()),
-            ))));
+            builder.push(VariableObject::Value(blaze_util::compact::CompactBox::new(
+                VariableValue::String(StringValue::new(value.as_str())),
+            )));
         }
     } else {
         for i in 0..count {
             let value = format!("{prefix}{i}");
-            builder.push(VariableObject::Value(Box::new(VariableValue::Sequence(
-                Sequence::new(create_nested_sequence(depth - 1, count, &value)),
-            ))));
+            builder.push(VariableObject::Value(blaze_util::compact::CompactBox::new(
+                VariableValue::Sequence(Sequence::new(create_nested_sequence(
+                    depth - 1,
+                    count,
+                    &value,
+                ))),
+            )));
         }
     }
     builder

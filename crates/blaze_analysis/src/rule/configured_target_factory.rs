@@ -363,6 +363,13 @@ impl ConfiguredTargetFactory {
                     .set_label(target.get_label().clone())
                     .set_configuration(config.map(|c| c.as_ref()))
                     .build();
+                // PORT: an equal key that exists already, if it is one (performance).
+                let environment_owner = analysis_environment.get_owner();
+                let owner = if environment_owner.key_equals(&owner_key) {
+                    environment_owner.clone()
+                } else {
+                    ActionLookupKeyRef::new(owner_key)
+                };
                 let artifact = artifact_factory.get_source_artifact_with_owner(
                     &input_file.get_exec_path(
                         analysis_environment
@@ -370,7 +377,7 @@ impl ConfiguredTargetFactory {
                             .experimental_sibling_repository_layout,
                     ),
                     &input_file.get_package_metadata().source_root,
-                    ArtifactOwner::ActionLookupKey(ActionLookupKeyRef::new(owner_key)),
+                    ArtifactOwner::ActionLookupKey(owner),
                 );
                 Ok(Some(ConfiguredTarget::InputFile(Arc::new(
                     InputFileConfiguredTarget::new(&target_context, artifact),

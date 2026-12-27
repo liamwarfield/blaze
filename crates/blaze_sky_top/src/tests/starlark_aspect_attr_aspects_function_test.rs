@@ -1573,7 +1573,7 @@ my_rule(name = 'dep_1')
             format!(
                 "{} with foo = {}",
                 k.get_label(),
-                dummy_test_options_of(key.get_options()).foo
+                dummy_test_options_of(&key.get_options()).foo
             )
         })
         .collect();

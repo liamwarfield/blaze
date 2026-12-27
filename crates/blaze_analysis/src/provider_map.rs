@@ -8,13 +8,17 @@ use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
+use blaze_actions::Artifact;
+use blaze_collect::NestedSet;
 use blaze_packages::rule_class::ProviderKey;
-use blaze_util::compact::{Compact, SmallArc, SmallDyn};
+use blaze_util::compact::{Compact, CompactArc, SmallArc, SmallDyn};
 use blaze_util::thin_slice::ThinSlice;
 use indexmap::IndexMap;
 use starlark::values::{FrozenValue, OwnedFrozenValue};
 
 use crate::info::info_provider_key;
+use crate::providers::file_provider::{FileProvider, FilesToRunProvider};
+use crate::providers::visibility::VisibilityProvider;
 
 /// A native-only provider (Java `TransitiveInfoProvider` implementations that are not `Info`:
 /// `FileProvider`, `FilesToRunProvider`, `RunfilesProvider`, `VisibilityProvider`,
@@ -277,11 +281,51 @@ impl ProviderEntry {
 // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapImpl.java:40 TransitiveInfoProviderMapImpl
 // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMap.java:23 TransitiveInfoProviderMap
 #[derive(Clone, Debug)]
-pub struct TransitiveInfoProviderMap {
+pub struct TransitiveInfoProviderMap(Entries);
+
+/// The entries of a map, which its copies share.
+#[derive(Clone, Debug)]
+enum Entries {
     /// Exact-sized flat slice in insertion order (typically 3–10 entries per target): avoids
     /// per-target `IndexMap` hash table + over-allocated bucket storage, and merges key+value into
-    /// a single compact enum. The copies of a map share it.
-    entries: ThinSlice<ProviderEntry>,
+    /// a single compact enum.
+    List(ThinSlice<ProviderEntry>),
+    File(CompactArc<FileProviders>),
+}
+
+/// The providers of a file target that has no others, in one small object.
+///
+/// PORT: no Java counterpart (performance): Java's file targets make them for each question.
+#[derive(Debug)]
+struct FileProviders {
+    visibility: SmallArc<VisibilityProvider>,
+    file: FileProvider,
+    files_to_run: FilesToRunProvider,
+}
+
+// One for each source file.
+const _: () = assert!(std::mem::size_of::<FileProviders>() <= 28);
+
+impl FileProviders {
+    fn list(&self) -> [&dyn TransitiveInfoProvider; 3] {
+        [&*self.visibility, &self.file, &self.files_to_run]
+    }
+
+    fn entries(&self) -> [(ProviderMapKey, ProviderInstance); 3] {
+        fn entry<P: TransitiveInfoProvider>(
+            provider: Arc<P>,
+        ) -> (ProviderMapKey, ProviderInstance) {
+            (
+                ProviderMapKey::Class(TypeId::of::<P>()),
+                ProviderInstance::Native(provider),
+            )
+        }
+        [
+            entry(self.visibility.to_arc()),
+            entry(Arc::new(self.file.clone())),
+            entry(Arc::new(self.files_to_run.clone())),
+        ]
+    }
 }
 
 impl Default for TransitiveInfoProviderMap {
@@ -300,10 +344,16 @@ impl TransitiveInfoProviderMap {
     /// Java `getProvider(Class)`.
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapImpl.java:70 TransitiveInfoProviderMapImpl.getProvider
     pub fn get_provider<P: TransitiveInfoProvider>(&self) -> Option<&P> {
-        self.slice().iter().find_map(|entry| match entry {
-            ProviderEntry::Native(p) => p.as_any().downcast_ref::<P>(),
-            _ => None,
-        })
+        match &self.0 {
+            Entries::List(entries) => entries.iter().find_map(|entry| match entry {
+                ProviderEntry::Native(p) => p.as_any().downcast_ref::<P>(),
+                _ => None,
+            }),
+            Entries::File(file) => {
+                let mut providers = file.list().into_iter();
+                providers.find_map(|p| p.as_any().downcast_ref::<P>())
+            }
+        }
     }
 
     /// Java `get(Provider.Key)`.
@@ -322,25 +372,55 @@ impl TransitiveInfoProviderMap {
         entries.find(|entry| &*entry.0 == key).map(|entry| &entry.1)
     }
 
+    /// The entries but those of [`Entries::File`], which are native providers.
     fn slice(&self) -> &[ProviderEntry] {
-        self.entries.as_slice()
+        match &self.0 {
+            Entries::List(entries) => entries.as_slice(),
+            Entries::File(_) => &[],
+        }
+    }
+
+    fn file(&self) -> Option<&FileProviders> {
+        match &self.0 {
+            Entries::List(_) => None,
+            Entries::File(file) => Some(file),
+        }
+    }
+
+    /// The map of a file target: `VisibilityProvider`, `FileProvider` and `FilesToRunProvider`
+    /// (Java `FileConfiguredTarget.getProvidersDictForQuery`'s order).
+    pub(crate) fn of_file(
+        visibility: SmallArc<VisibilityProvider>,
+        single_file: NestedSet<Artifact>,
+    ) -> TransitiveInfoProviderMap {
+        TransitiveInfoProviderMap(Entries::File(CompactArc::new(FileProviders {
+            visibility,
+            file: FileProvider::of_single_file(single_file.clone()),
+            files_to_run: FilesToRunProvider::of_single_file(single_file),
+        })))
     }
 
     /// Java `getProviderCount()`.
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapImpl.java:91 TransitiveInfoProviderMapImpl.getProviderCount
     pub fn get_provider_count(&self) -> usize {
-        self.slice().len()
+        self.slice().len() + self.file().map_or(0, |file| file.list().len())
     }
 
     /// Java `getProviderKeyAt(i)` / `getProviderInstanceAt(i)`.
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapImpl.java:96 TransitiveInfoProviderMapImpl.getProviderKeyAt
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapImpl.java:101 TransitiveInfoProviderMapImpl.getProviderInstanceAt
     pub fn entries(&self) -> impl Iterator<Item = (ProviderMapKey, ProviderInstance)> + '_ {
-        self.slice().iter().map(ProviderEntry::to_pair)
+        let file = self.file().map(FileProviders::entries);
+        let file = file.into_iter().flatten();
+        file.chain(self.slice().iter().map(ProviderEntry::to_pair))
     }
 
     pub fn contains(&self, key: &ProviderMapKey) -> bool {
         self.slice().iter().any(|entry| entry.matches_key(key))
+            || self.file().is_some_and(|file| {
+                let mut providers = file.list().into_iter();
+                providers.any(|p| *key == ProviderMapKey::Class(p.as_any().type_id()))
+            })
     }
 }
 
@@ -457,8 +537,6 @@ impl TransitiveInfoProviderMapBuilder {
             .iter()
             .map(|(k, v)| ProviderEntry::from_pair(k.clone(), v.clone()))
             .collect();
-        TransitiveInfoProviderMap {
-            entries: ThinSlice::new(entries),
-        }
+        TransitiveInfoProviderMap(Entries::List(ThinSlice::new(entries)))
     }
 }

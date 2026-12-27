@@ -7,6 +7,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use blaze_collect::NestedSet;
+use blaze_util::compact::CompactBox;
 use blaze_util::thin_slice::ThinSlice;
 use blaze_util::thin_str::ThinStr;
 use blaze_vfs::PathFragment;
@@ -269,18 +270,18 @@ pub enum VariableObject {
     // PORT: blaze_cmdline::Label::expand_to_command_line is applied by whoever builds the value.
     Label(ThinStr),
     Artifact(ArtifactRef),
-    PathFragment(Box<PathFragment>),
+    PathFragment(PathFragment),
     /// Any Java `Iterable` (Starlark list or tuple, `ImmutableList`).
     Iterable(ThinSlice<VariableObject>),
     /// A `NestedSet` or the set of a `Depset`.
     NestedSet(NestedSet<VariableObject>),
     Structure(StructureRef),
     /// An already-wrapped `VariableValue`.
-    Value(Box<VariableValue>),
+    Value(CompactBox<VariableValue>),
 }
 
 // Kept by the million, for the C++ actions.
-const _: () = assert!(std::mem::size_of::<VariableObject>() <= 16);
+const _: () = assert!(std::mem::size_of::<VariableObject>() == 8);
 
 /// A shared [`Structure`]. PORT: one word; the fields of a Starlark struct are held without an
 /// indirection.
@@ -292,7 +293,7 @@ enum StructureKind {
     /// A Starlark struct or provider instance: the items are the fields' values, in the order of
     /// the names.
     Fields(ThinSlice<Arc<str>, StructType>),
-    Other(Box<dyn Structure>),
+    Other(CompactBox<Box<dyn Structure>>),
 }
 
 /// What a Starlark struct is apart from its fields.
@@ -305,7 +306,7 @@ pub struct StructType {
 impl StructureRef {
     pub fn new(structure: impl Structure + 'static) -> StructureRef {
         StructureRef(ThinSlice::with_header(
-            StructureKind::Other(Box::new(structure)),
+            StructureKind::Other(CompactBox::new(Box::new(structure))),
             Vec::new(),
         ))
     }
@@ -426,9 +427,9 @@ pub fn as_variable_value(o: &VariableObject) -> Option<VariableValue> {
         VariableObject::String(s) => Some(VariableValue::String(StringValue::new(s.clone()))),
         VariableObject::Label(s) => Some(VariableValue::String(StringValue::new(s.clone()))),
         VariableObject::Artifact(a) => Some(VariableValue::Artifact(ArtifactValue(a.clone()))),
-        VariableObject::PathFragment(p) => Some(VariableValue::PathFragment(PathFragmentValue(
-            (**p).clone(),
-        ))),
+        VariableObject::PathFragment(p) => {
+            Some(VariableValue::PathFragment(PathFragmentValue(p.clone())))
+        }
         VariableObject::Iterable(v) => Some(VariableValue::Sequence(Sequence {
             values: Values::List(v.clone()),
         })),
