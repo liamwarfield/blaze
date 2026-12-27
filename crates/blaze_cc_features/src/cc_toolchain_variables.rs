@@ -3,11 +3,12 @@
 
 use blaze_util::FastHashMap as HashMap;
 use std::fmt;
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use blaze_collect::NestedSet;
 use blaze_util::compact::CompactBox;
+use blaze_util::shared_table::SharedTable;
 use blaze_util::thin_slice::ThinSlice;
 use blaze_util::thin_str::ThinStr;
 use blaze_vfs::PathFragment;
@@ -359,6 +360,35 @@ fn intern_var_str(s: &str) -> ThinStr {
     ThinStr::shared(s)
 }
 
+/// The list of `values`; one of strings only is shared with the actions that have an equal list
+/// (flags, include directories).
+///
+/// PORT: no Java counterpart (memory). Lists are compared by value.
+fn shared_list(values: Vec<VariableObject>) -> ThinSlice<VariableObject> {
+    static LISTS: SharedTable<ThinSlice<VariableObject>, 64, 256> = SharedTable::new();
+    if values.len() > 256 {
+        return ThinSlice::new(values);
+    }
+    let mut hasher = blaze_util::FastFixedState::default().build_hasher();
+    for value in &values {
+        let VariableObject::String(s) = value else {
+            return ThinSlice::new(values);
+        };
+        s.as_str().hash(&mut hasher);
+    }
+    let hash = hasher.finish();
+    let values = std::cell::Cell::new(values);
+    let same = |list: &ThinSlice<VariableObject>| {
+        let mine = values.take();
+        let same = **list == *mine;
+        values.set(mine);
+        same
+    };
+    LISTS.get_or_insert(hash, same, ThinSlice::holders, || {
+        ThinSlice::new(values.take())
+    })
+}
+
 impl VariableObject {
     pub fn string(s: &str) -> VariableObject {
         VariableObject::String(intern_var_str(s))
@@ -366,7 +396,7 @@ impl VariableObject {
 
     /// A list of strings (Java `ImmutableList<String>`).
     pub fn string_list<S: AsRef<str>>(values: impl IntoIterator<Item = S>) -> VariableObject {
-        VariableObject::Iterable(
+        VariableObject::list(
             values
                 .into_iter()
                 .map(|s| VariableObject::string(s.as_ref()))
@@ -375,7 +405,7 @@ impl VariableObject {
     }
 
     pub fn list(values: Vec<VariableObject>) -> VariableObject {
-        VariableObject::Iterable(ThinSlice::new(values))
+        VariableObject::Iterable(shared_list(values))
     }
 }
 

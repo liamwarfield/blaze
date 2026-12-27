@@ -7,15 +7,11 @@ use blaze_analysis::configured_aspect::ConfiguredAspect;
 use blaze_analysis::configured_aspect_factory::ConfiguredAspectFactory;
 use blaze_analysis::configured_rule_class_provider::CreateConfiguredTargetError;
 use blaze_analysis::configured_target::ConfiguredTarget;
-use blaze_analysis::configuredtargets::get_info;
-use blaze_analysis::info::downcast_info;
-use blaze_analysis::providers::output_group_info::{
-    OutputGroupInfo, VALIDATION, VALIDATION_TOP_LEVEL,
-};
+use blaze_analysis::configuredtargets::get_output_groups;
+use blaze_analysis::providers::output_group_info::{VALIDATION, VALIDATION_TOP_LEVEL};
 use blaze_analysis::rule::RuleContext;
 use blaze_cmdline::{Label, RepositoryName};
 use blaze_packages::aspect::{AspectClass, AspectDefinition, AspectParameters, NativeAspectClass};
-use blaze_packages::starlark_defs::builtin_providers::OUTPUT_GROUP_INFO;
 
 /// Non-recursive aspect that promotes `OutputGroupInfo.VALIDATION` outputs to
 /// `OutputGroupInfo.VALIDATION_TOP_LEVEL`. By requesting the latter but not the former output
@@ -54,13 +50,8 @@ impl ConfiguredAspectFactory for ValidateTarget {
         _parameters: &AspectParameters,
         _tools_repository: &RepositoryName,
     ) -> Result<Option<ConfiguredAspect>, CreateConfiguredTargetError> {
-        // OutputGroupInfo.get(ct): typed in Java, so there is no cast. A provider map files an info
-        // under the key the value reports, and only `OutputGroupInfo`'s `provide`
-        // (blaze_analysis output_group_info.rs) reports `OUTPUT_GROUP_INFO`.
-        if let Some(info) = get_info(ct, &OUTPUT_GROUP_INFO.key()) {
-            let output_group_info = downcast_info::<OutputGroupInfo>(&info).unwrap_or_else(|| {
-                unreachable!("an OutputGroupInfo info is not an OutputGroupInfo: {info:?}")
-            });
+        // OutputGroupInfo.get(ct)
+        if let Some(output_group_info) = get_output_groups(ct) {
             let validations = output_group_info.get_output_group(VALIDATION);
             if !validations.is_empty() {
                 let mut builder = ConfiguredAspect::builder(context);

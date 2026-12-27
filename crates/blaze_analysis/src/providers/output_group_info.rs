@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::hash::BuildHasher;
 use std::sync::Arc;
 
 use allocative::Allocative;
@@ -11,6 +12,9 @@ use blaze_collect::{NestedSet, NestedSetBuilder, Order};
 use blaze_optdefs::fragment::fragment_options::java_string_compare;
 use blaze_packages::starlark_defs::builtin_providers::{BuiltinProviderId, OUTPUT_GROUP_INFO};
 use blaze_starlark::structs::DeeplyImmutable;
+use blaze_util::compact::SmallArc;
+use blaze_util::shared_table::SharedTable;
+use blaze_util::thin_slice::ThinSlice;
 use indexmap::IndexMap;
 use starlark::any::ProvidesStaticType;
 use starlark::eval::{Arguments, Evaluator};
@@ -130,54 +134,49 @@ fn intern_group_name(name: &str) -> Arc<str> {
     arc
 }
 
-/// Compact storage for `OutputGroupInfo`'s groups in insertion order: avoids `IndexMap` hash
-/// tables and per-target `String` allocations on the 0- and 1-group fast paths (mirroring Java's
-/// `EmptyFiles` / `SingleGroup` / `ArbitraryGroups`).
+/// The names of the groups, one list for all infos that have the same.
+///
+/// PORT: no Java counterpart (memory).
+type GroupNames = SmallArc<Vec<Arc<str>>>;
+
+fn intern_group_names(names: Vec<Arc<str>>) -> GroupNames {
+    static NAMES: SharedTable<GroupNames, 16, 64> = SharedTable::new();
+    NAMES.get_or_insert(
+        blaze_util::FastFixedState::default().hash_one(&names),
+        |other| **other == names,
+        |_| 0,
+        || SmallArc::new(names.clone()),
+    )
+}
+
+/// Compact storage for `OutputGroupInfo`'s groups in insertion order: the files of each group,
+/// and its name at the same position of the header.
 // PORT: no Java counterpart (performance, baab60e9): the compact storage of the groups (Java's
 // representation classes are skipped, above).
 #[derive(Clone, Debug)]
-enum OutputGroups {
-    Empty,
-    Single(Arc<str>, NestedSet<Artifact>),
-    Many(Box<[(Arc<str>, NestedSet<Artifact>)]>),
-}
+struct OutputGroups(ThinSlice<NestedSet<Artifact>, GroupNames>);
 
 impl OutputGroups {
-    fn from_vec(mut entries: Vec<(Arc<str>, NestedSet<Artifact>)>) -> Self {
+    fn from_vec(entries: Vec<(Arc<str>, NestedSet<Artifact>)>) -> Self {
+        let (names, mut files): (Vec<_>, Vec<_>) = entries.into_iter().unzip();
         // Every group empty: Java's `EmptyFiles`, whose `getOutputGroup` gives `EMPTY_FILES` (the
         // stable-order empty set) for every group, whatever empty set each group was given.
         // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:286 OutputGroupInfo.createInternal
         // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:266 OutputGroupInfo.singleGroup
         // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:375 OutputGroupInfo.EmptyFiles.getOutputGroup
-        if !entries.is_empty() && entries.iter().all(|(_, files)| files.is_empty()) {
-            for (_, files) in entries.iter_mut() {
-                *files = empty_files();
-            }
+        if files.iter().all(NestedSet::is_empty) {
+            files.fill_with(empty_files);
         }
-        match entries.len() {
-            0 => OutputGroups::Empty,
-            1 => {
-                let (k, v) = entries.pop().unwrap();
-                OutputGroups::Single(k, v)
-            }
-            _ => OutputGroups::Many(entries.into_boxed_slice()),
-        }
+        OutputGroups(ThinSlice::with_header(intern_group_names(names), files))
     }
 
     fn len(&self) -> usize {
-        match self {
-            OutputGroups::Empty => 0,
-            OutputGroups::Single(_, _) => 1,
-            OutputGroups::Many(s) => s.len(),
-        }
+        self.0.len()
     }
 
     fn get(&self, name: &str) -> Option<&NestedSet<Artifact>> {
-        match self {
-            OutputGroups::Empty => None,
-            OutputGroups::Single(k, v) => (k.as_ref() == name).then_some(v),
-            OutputGroups::Many(s) => s.iter().find(|(k, _)| k.as_ref() == name).map(|(_, v)| v),
-        }
+        let i = self.0.header().iter().position(|k| k.as_ref() == name)?;
+        Some(&self.0[i])
     }
 
     fn contains_key(&self, name: &str) -> bool {
@@ -185,26 +184,11 @@ impl OutputGroups {
     }
 
     fn keys(&self) -> impl Iterator<Item = &str> {
-        let slice: &[(Arc<str>, NestedSet<Artifact>)] = match self {
-            OutputGroups::Empty => &[],
-            OutputGroups::Single(_, _) => &[],
-            OutputGroups::Many(s) => s,
-        };
-        let single = match self {
-            OutputGroups::Single(k, _) => Some(k.as_ref()),
-            _ => None,
-        };
-        single
-            .into_iter()
-            .chain(slice.iter().map(|(k, _)| k.as_ref()))
+        self.0.header().iter().map(|k| k.as_ref())
     }
 
     fn values_all_empty(&self) -> bool {
-        match self {
-            OutputGroups::Empty => true,
-            OutputGroups::Single(_, v) => v.is_empty(),
-            OutputGroups::Many(s) => s.iter().all(|(_, v)| v.is_empty()),
-        }
+        self.0.iter().all(NestedSet::is_empty)
     }
 }
 

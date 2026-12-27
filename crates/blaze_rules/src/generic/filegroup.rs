@@ -6,9 +6,8 @@ use blaze_analysis::configured_rule_class_provider::{
     CreateConfiguredTargetError, RuleConfiguredTargetFactory,
 };
 use blaze_analysis::configured_target::ConfiguredTarget;
-use blaze_analysis::info::downcast_info;
 use blaze_analysis::providers::file_provider::{RunfilesMapping, RunfilesProvider};
-use blaze_analysis::providers::output_group_info::{INTERNAL_SUFFIX, OutputGroupInfo};
+use blaze_analysis::providers::output_group_info::INTERNAL_SUFFIX;
 use blaze_analysis::rule::config_util;
 use blaze_analysis::rule::prerequisite_artifacts::PrerequisiteArtifacts;
 use blaze_analysis::rule::rule_configured_target_builder::{
@@ -22,7 +21,6 @@ use blaze_analysis::test::instrumented_files_info::{
 };
 use blaze_collect::{NestedSet, NestedSetBuilder, Order};
 use blaze_packages::attribute::AttributeMap;
-use blaze_packages::starlark_defs::builtin_providers::OUTPUT_GROUP_INFO;
 use blaze_packages::types::{FileTypeSet, Type};
 
 /// Error message for output groups that are explicitly blacklisted for filegroup reference.
@@ -135,11 +133,9 @@ impl Filegroup {
         let mut result: NestedSetBuilder<Artifact> = NestedSetBuilder::stable_order();
         for dep in deps {
             // Java: OutputGroupInfo.get(dep).
-            if let Some(info) =
-                blaze_analysis::configuredtargets::get_info(dep, &OUTPUT_GROUP_INFO.key())
+            if let Some(output_group_info) =
+                blaze_analysis::configuredtargets::get_output_groups(dep)
             {
-                let output_group_info =
-                    downcast_info::<OutputGroupInfo>(&info).expect("OutputGroupInfo");
                 result.add_transitive(&output_group_info.get_output_group(output_group_name));
             }
         }

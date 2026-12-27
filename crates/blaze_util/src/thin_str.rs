@@ -14,6 +14,7 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, Ordering, fence};
 
 use crate::compact::Compact;
+use crate::shared_table::SharedTable;
 
 /// The start of the allocation; the string's bytes follow.
 #[repr(C)]
@@ -37,30 +38,19 @@ impl ThinStr {
         ThinStr::with_tag(s, 0)
     }
 
-    /// A copy of a string that many objects hold (an argument, an attribute value): short ones
-    /// are shared through a table of fixed size with one place per hash, taken over by the last
-    /// string that was put there.
+    /// A copy of a string that many objects hold (an argument, an attribute value): those that
+    /// are not long are shared through a table of fixed size.
     pub fn shared(s: &str) -> ThinStr {
-        const SHARDS: usize = 64;
-        const PER_SHARD: usize = 1024;
-        type Shard = parking_lot::RwLock<[Option<ThinStr>; PER_SHARD]>;
-        static TABLE: [Shard; SHARDS] =
-            [const { parking_lot::RwLock::new([const { None }; PER_SHARD]) }; SHARDS];
-        if s.len() > 64 {
+        static TABLE: SharedTable<ThinStr, 64, 1024> = SharedTable::new();
+        if s.len() > 256 {
             return ThinStr::new(s);
         }
-        let hash = crate::FastFixedState::default().hash_one(s);
-        let shard = &TABLE[(hash >> 48) as usize % SHARDS];
-        let place = (hash >> 32) as usize % PER_SHARD;
-        if let Some(existing) = &shard.read()[place]
-            && existing.as_str() == s
-        {
-            return existing.clone();
-        }
-        let new = ThinStr::new(s);
-        // The string that was here is dropped after the lock.
-        let _old = shard.write()[place].replace(new.clone());
-        new
+        TABLE.get_or_insert(
+            crate::FastFixedState::default().hash_one(s),
+            |existing| existing.as_str() == s,
+            |existing| existing.header().refs.load(Ordering::Relaxed) as usize,
+            || ThinStr::new(s),
+        )
     }
 
     /// `tag` is kept with the string ([`Self::tag`]) and is no part of its value.

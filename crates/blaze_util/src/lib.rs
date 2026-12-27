@@ -26,6 +26,7 @@ pub mod profiler;
 pub mod rate_limit;
 pub mod semaphore;
 pub mod server_logger;
+pub mod shared_table;
 pub mod string_encoding;
 pub mod system_gc;
 pub mod system_properties;

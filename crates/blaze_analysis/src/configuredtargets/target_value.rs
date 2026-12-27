@@ -34,8 +34,10 @@ use starlark_map::StarlarkHasher;
 
 use crate::configured_target::ConfiguredTarget;
 use crate::configuredtargets::{
-    get_default_info_on_heap, get_info, get_legacy, get_rule_class_string,
+    get_default_info_on_heap, get_info, get_legacy, get_output_groups, get_rule_class_string,
+    has_info,
 };
+use crate::provider_map::output_groups_key;
 use crate::providers::default_info::DefaultInfo;
 use crate::rule::depsets::artifacts_depset_value;
 use crate::starlark::starlark_action::actions_to_starlark;
@@ -250,8 +252,7 @@ impl StarlarkTarget {
                 let info = DefaultInfo::from_value(d)?;
                 Some(info.files_to_run_value(heap))
             }
-            OUTPUT_GROUPS_FIELD => get_info(&self.target, &OUTPUT_GROUP_INFO.key())
-                .map(|v| Self::owned_to_value(&v, heap)),
+            OUTPUT_GROUPS_FIELD => get_output_groups(&self.target).map(|info| heap.alloc(info)),
             _ => get_legacy(&self.target, name).map(|v| Self::owned_to_value(&v, heap)),
         }
     }
@@ -296,7 +297,7 @@ impl StarlarkTarget {
             FILES_FIELD.to_owned(),
             FILES_TO_RUN_FIELD.to_owned(),
         ];
-        if get_info(&target, &OUTPUT_GROUP_INFO.key()).is_some() {
+        if has_info(&target, &OUTPUT_GROUP_INFO.key()) {
             result.push(OUTPUT_GROUPS_FIELD.to_owned());
         }
         // Java: addExtraStarlarkKeys.
@@ -387,6 +388,12 @@ impl<'v> StarlarkValue<'v> for StarlarkTarget {
         if key == DEFAULT_INFO.key() {
             return Ok(get_default_info_on_heap(&self.target, heap));
         }
+        // PORT: on the reader's heap, which then needs no reference to another one (memory).
+        if key == **output_groups_key()
+            && let Some(info) = get_output_groups(&self.target)
+        {
+            return Ok(heap.alloc(info));
+        }
         if let Some(declared_provider) = get_info(&self.target, &key) {
             return Ok(Self::owned_to_value(&declared_provider, heap));
         }
@@ -413,7 +420,7 @@ impl<'v> StarlarkValue<'v> for StarlarkTarget {
         if key == DEFAULT_INFO.key() {
             return Ok(true);
         }
-        Ok(get_info(&self.target, &key).is_some())
+        Ok(has_info(&self.target, &key))
     }
 
     /// Rust callers without an evaluator: Java's `getValue(semantics, name)` with the semantics

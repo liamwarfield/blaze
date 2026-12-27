@@ -393,7 +393,7 @@ impl SpawnAction {
             tools,
             command_lines,
             env: env.into(),
-            progress_message: progress_message.map(ThinStr::from),
+            progress_message: progress_message.map(|m| ThinStr::shared(&m)),
             mnemonic: intern_mnemonic(&mnemonic),
             resources: StoredResourceSet::from_fixed(resource_set),
             sorted_execution_info: intern_sorted_execution_info(execution_info).into(),

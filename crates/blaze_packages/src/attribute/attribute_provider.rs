@@ -4,8 +4,6 @@
 use blaze_util::FastHashMap as HashMap;
 use std::fmt;
 
-use std::sync::Arc;
-
 use blaze_cmdline::Label;
 use blaze_events::EventHandler;
 use indexmap::IndexSet;
@@ -402,7 +400,7 @@ impl AttributeProvider {
             let default_value = attr.get_default_value(None);
             let value_to_set = match &default_value {
                 Some(AttrValue::StarlarkComputedDefaultTemplate(template)) => Some(
-                    AttrValue::ComputedDefault(Arc::new(template.compute_possible_values(
+                    AttrValue::ComputedDefault(template.shared(template.compute_possible_values(
                         attr,
                         &*rule_or_macro_instance,
                         target_definition_context.get_local_event_handler(),

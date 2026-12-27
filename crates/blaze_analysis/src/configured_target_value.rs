@@ -17,21 +17,10 @@ use crate::configured_target::{ConfiguredTarget, StoredConfiguredTarget};
 // Java: com/google/devtools/build/lib/skyframe/RuleConfiguredTargetValue.java:32 RuleConfiguredTargetValue
 // Java: com/google/devtools/build/lib/skyframe/NonRuleConfiguredTargetValue.java:31 NonRuleConfiguredTargetValue
 pub struct ConfiguredTargetValue {
-    /// `None` only after [`ConfiguredTargetValue::clear`] with `clear_everything`
-    /// (`--discard_analysis_cache`).
-    configured_target: Mutex<Option<StoredConfiguredTarget>>,
+    clearable: Mutex<Clearable>,
     /// Java `RuleConfiguredTargetValue.actions` (`configuredTarget.getActions()`): kept by
     /// `clear`, execution needs them.
     actions: ThinSlice<ActionRef>,
-    /// Java `transitivePackages` (`--track_transitive_package_loading`); `None` when not
-    /// tracked, and after `clear`.
-    transitive_packages: Mutex<
-        Option<
-            NestedSet<
-                blaze_actions::analysis::repo_mapping_manifest_action::RepoMappingPackageMetadata,
-            >,
-        >,
-    >,
     /// The target this value configures (`None` only for targets created without one).
     target: Option<StoredTarget>,
     /// Whether Java's value is a `RuleConfiguredTargetValue` (the configured target is a
@@ -40,15 +29,28 @@ pub struct ConfiguredTargetValue {
     is_rule_configured_target_value: bool,
 }
 
+/// What [`ConfiguredTargetValue::clear`] takes away.
+#[derive(Clone)]
+struct Clearable {
+    /// `None` only after `clear` with `clear_everything` (`--discard_analysis_cache`).
+    configured_target: Option<StoredConfiguredTarget>,
+    /// Java `transitivePackages` (`--track_transitive_package_loading`); `None` when not
+    /// tracked, and after `clear`.
+    transitive_packages: Option<
+        NestedSet<
+            blaze_actions::analysis::repo_mapping_manifest_action::RepoMappingPackageMetadata,
+        >,
+    >,
+}
+
 // One for each configured target.
-const _: () = assert!(std::mem::size_of::<ConfiguredTargetValue>() == 36);
+const _: () = assert!(std::mem::size_of::<ConfiguredTargetValue>() == 32);
 
 impl Clone for ConfiguredTargetValue {
     fn clone(&self) -> Self {
         ConfiguredTargetValue {
-            configured_target: Mutex::new(self.configured_target.lock().clone()),
+            clearable: Mutex::new(self.clearable.lock().clone()),
             actions: self.actions.clone(),
-            transitive_packages: Mutex::new(self.transitive_packages.lock().clone()),
             target: self.target.clone(),
             is_rule_configured_target_value: self.is_rule_configured_target_value,
         }
@@ -58,7 +60,10 @@ impl Clone for ConfiguredTargetValue {
 impl std::fmt::Debug for ConfiguredTargetValue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ConfiguredTargetValue")
-            .field("configured_target", &*self.configured_target.lock())
+            .field(
+                "configured_target",
+                &self.clearable.lock().configured_target,
+            )
             .field("actions", &self.get_actions())
             .field("target", &self.target)
             .finish()
@@ -80,9 +85,11 @@ impl ConfiguredTargetValue {
         let is_rule_configured_target_value =
             matches!(configured_target, ConfiguredTarget::Rule(_));
         ConfiguredTargetValue {
-            configured_target: Mutex::new(Some(configured_target.into())),
+            clearable: Mutex::new(Clearable {
+                configured_target: Some(configured_target.into()),
+                transitive_packages,
+            }),
             actions,
-            transitive_packages: Mutex::new(transitive_packages),
             target: target.map(StoredTarget::from),
             is_rule_configured_target_value,
         }
@@ -107,23 +114,27 @@ impl ConfiguredTargetValue {
     /// Java `getConfiguredTarget()`, null after `clear(true)`.
     // Java: com/google/devtools/build/lib/skyframe/AbstractConfiguredTargetValue.java:43 AbstractConfiguredTargetValue.getConfiguredTarget
     pub fn get_configured_target_or_null(&self) -> Option<ConfiguredTarget> {
-        let configured_target = self.configured_target.lock();
-        configured_target.as_ref().map(StoredConfiguredTarget::get)
+        let clearable = self.clearable.lock();
+        clearable
+            .configured_target
+            .as_ref()
+            .map(StoredConfiguredTarget::get)
     }
 
     // Java: com/google/devtools/build/lib/skyframe/AbstractConfiguredTargetValue.java:54 AbstractConfiguredTargetValue.isCleared
     pub fn is_cleared(&self) -> bool {
-        self.configured_target.lock().is_none()
+        self.clearable.lock().configured_target.is_none()
     }
 
     /// Clears data from this value (`--discard_analysis_cache`): the configured target if
     /// `clear_everything`, the transitive packages always. The actions stay.
     // Java: com/google/devtools/build/lib/skyframe/AbstractConfiguredTargetValue.java:59 AbstractConfiguredTargetValue.clear
     pub fn clear(&self, clear_everything: bool) {
+        let mut clearable = self.clearable.lock();
         if clear_everything {
-            *self.configured_target.lock() = None;
+            clearable.configured_target = None;
         }
-        *self.transitive_packages.lock() = None;
+        clearable.transitive_packages = None;
     }
 
     // Java: com/google/devtools/build/lib/skyframe/RuleConfiguredTargetValue.java:46 RuleConfiguredTargetValue.getActions
@@ -139,7 +150,7 @@ impl ConfiguredTargetValue {
             blaze_actions::analysis::repo_mapping_manifest_action::RepoMappingPackageMetadata,
         >,
     > {
-        self.transitive_packages.lock().clone()
+        self.clearable.lock().transitive_packages.clone()
     }
 
     pub fn get_target(&self) -> Option<Target> {

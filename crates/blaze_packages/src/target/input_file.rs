@@ -165,8 +165,11 @@ pub struct InputFile {
     /// PORT: stored on the target (see Rule).
     declaring_macro: Option<SmallArc<MacroInstance>>,
     location: CompactLocation,
-    kind: InputFileKind,
+    /// `None` for [`InputFileKind::Plain`].
+    kind: Option<SmallArc<InputFileKind>>,
 }
+
+const _: () = assert!(std::mem::size_of::<InputFile>() == 32);
 
 impl InputFile {
     // Java: com/google/devtools/build/lib/packages/InputFile.java:47 InputFile.<init>
@@ -203,7 +206,17 @@ impl InputFile {
             package_declarations: package_declarations.into(),
             declaring_macro: None,
             location,
-            kind,
+            kind: match kind {
+                InputFileKind::Plain => None,
+                InputFileKind::PrivateVisibility => {
+                    static PRIVATE: std::sync::LazyLock<SmallArc<InputFileKind>> =
+                        std::sync::LazyLock::new(|| {
+                            SmallArc::new(InputFileKind::PrivateVisibility)
+                        });
+                    Some(PRIVATE.clone())
+                }
+                specified => Some(SmallArc::new(specified)),
+            },
         }
     }
 
@@ -215,7 +228,7 @@ impl InputFile {
     }
 
     pub fn kind(&self) -> &InputFileKind {
-        &self.kind
+        self.kind.as_deref().unwrap_or(&InputFileKind::Plain)
     }
 
     pub fn get_label(&self) -> &Label {
@@ -247,7 +260,7 @@ impl InputFile {
 
     // Java: com/google/devtools/build/lib/packages/InputFile.java:72 InputFile.isVisibilitySpecified
     pub fn is_visibility_specified(&self) -> bool {
-        match &self.kind {
+        match self.kind() {
             InputFileKind::Plain => false,
             // Java: com/google/devtools/build/lib/packages/VisibilityLicenseSpecifiedInputFile.java:41 VisibilityLicenseSpecifiedInputFile.isVisibilitySpecified
             InputFileKind::VisibilityLicenseSpecified(data) => data.visibility.is_some(),
@@ -263,7 +276,7 @@ impl InputFile {
 
     // Java: com/google/devtools/build/lib/packages/InputFile.java:83 InputFile.getRawVisibility
     pub fn get_raw_visibility(&self) -> Option<RuleVisibility> {
-        match &self.kind {
+        match self.kind() {
             InputFileKind::Plain => None,
             // Java: com/google/devtools/build/lib/packages/VisibilityLicenseSpecifiedInputFile.java:47 VisibilityLicenseSpecifiedInputFile.getRawVisibility
             InputFileKind::VisibilityLicenseSpecified(data) => data.visibility.clone(),
@@ -279,7 +292,7 @@ impl InputFile {
 
     // Java: com/google/devtools/build/lib/packages/InputFile.java:92 InputFile.isLicenseSpecified
     pub fn is_license_specified(&self) -> bool {
-        match &self.kind {
+        match self.kind() {
             // Java: com/google/devtools/build/lib/packages/VisibilityLicenseSpecifiedInputFile.java:52 VisibilityLicenseSpecifiedInputFile.isLicenseSpecified
             InputFileKind::VisibilityLicenseSpecified(data) => {
                 data.license.as_ref().is_some_and(License::is_specified)
@@ -290,7 +303,7 @@ impl InputFile {
 
     // Java: com/google/devtools/build/lib/packages/InputFile.java:97 InputFile.getLicense
     pub fn get_license(&self) -> License {
-        match &self.kind {
+        match self.kind() {
             // Java: com/google/devtools/build/lib/packages/VisibilityLicenseSpecifiedInputFile.java:57 VisibilityLicenseSpecifiedInputFile.getLicense
             InputFileKind::VisibilityLicenseSpecified(data) => match &data.license {
                 Some(license) => license.clone(),

@@ -2,6 +2,7 @@
 //! `packages/BuildType.java` (the type constants are [`Type`] variants).
 
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::LazyLock;
 
@@ -282,6 +283,63 @@ impl fmt::Display for SelectBranchMessage<'_> {
 pub struct BuildTypeSelectorList {
     original_type: Type,
     elements: Vec<BuildTypeSelector>,
+}
+
+// PORT: no Java counterpart (memory): for the table of equal attribute values.
+impl BuildTypeSelectorList {
+    /// Whether one can take the place of the other: equal, with the same order everywhere (the
+    /// `==` of dicts and sets ignores it, so lists with such values count as different).
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
+        let same_value = |pair: (&Option<AttrValue>, &Option<AttrValue>)| match pair {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                matches!(
+                    a,
+                    AttrValue::String(_)
+                        | AttrValue::StringList(_)
+                        | AttrValue::Label(_)
+                        | AttrValue::LabelList(_)
+                        | AttrValue::Bool(_)
+                        | AttrValue::Int(_)
+                        | AttrValue::IntList(_)
+                        | AttrValue::TriState(_)
+                ) && a == b
+            }
+            _ => false,
+        };
+        let same_selector = |(a, b): (&BuildTypeSelector, &BuildTypeSelector)| {
+            a.original_type == b.original_type
+                && a.labels == b.labels
+                && a.no_match_error == b.no_match_error
+                && a.default_condition_pos == b.default_condition_pos
+                && a.conditions_with_default_values
+                    .iter()
+                    .eq(&b.conditions_with_default_values)
+                && a.values.len() == b.values.len()
+                && a.values.iter().zip(&b.values).all(same_value)
+        };
+        self.original_type == other.original_type
+            && self.elements.len() == other.elements.len()
+            && self.elements.iter().zip(&other.elements).all(same_selector)
+    }
+
+    /// The hash that goes with [`Self::is_same`].
+    pub(crate) fn hash_same(&self, state: &mut impl Hasher) {
+        for selector in &self.elements {
+            selector.labels.hash(state);
+            for value in &selector.values {
+                match value {
+                    Some(AttrValue::String(v)) => v.hash(state),
+                    Some(AttrValue::StringList(v)) => v.hash(state),
+                    Some(AttrValue::Label(v)) => v.hash(state),
+                    Some(AttrValue::LabelList(v)) => v.hash(state),
+                    Some(AttrValue::Bool(v)) => v.hash(state),
+                    Some(AttrValue::Int(v)) => v.hash(state),
+                    other => other.is_some().hash(state),
+                }
+            }
+        }
+    }
 }
 
 impl BuildTypeSelectorList {

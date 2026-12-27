@@ -551,15 +551,13 @@ impl OutputFileConfiguredTarget {
             .map(|v| v.clone())
             .unwrap_or_else(crate::test::instrumented_files_info::empty_instrumented_files_info);
         b.put_info(instrumented);
-        if let Some(ogi) = generating_rule.providers().get(&OUTPUT_GROUP_INFO.key()) {
-            let validation_outputs = downcast_info::<OutputGroupInfo>(&ogi)
-                .expect("OutputGroupInfo")
-                .get_output_group(output_group_info::VALIDATION);
+        if let Some(ogi) = generating_rule.providers().output_groups() {
+            let validation_outputs = ogi.get_output_group(output_group_info::VALIDATION);
             if !validation_outputs.is_empty() {
-                b.put_info(output_group_info::freeze(OutputGroupInfo::single_group(
+                b.put_output_groups(OutputGroupInfo::single_group(
                     output_group_info::VALIDATION,
                     validation_outputs,
-                )));
+                ));
             }
         }
         if let Some(p) = generating_rule
@@ -1064,7 +1062,7 @@ impl MergedConfiguredTarget {
         if let Some(merged_output_group_info) =
             Self::merge_output_group_providers(Some(&base), aspects)?
         {
-            non_base_providers.put_info(merged_output_group_info);
+            non_base_providers.put_output_groups(merged_output_group_info);
         }
 
         // Merge analysis failures.
@@ -1171,42 +1169,30 @@ impl MergedConfiguredTarget {
         )))
     }
 
-    /// Returns the merged `OutputGroupInfo` as a frozen info (the provider itself when there is
-    /// only one, as Java's `OutputGroupInfo.merge` returns it).
+    /// Returns the merged `OutputGroupInfo` (the provider itself when there is only one, as Java's
+    /// `OutputGroupInfo.merge` returns it).
     // Java: com/google/devtools/build/lib/analysis/configuredtargets/MergedConfiguredTarget.java:314 MergedConfiguredTarget.mergeOutputGroupProviders
     fn merge_output_group_providers(
         base: Option<&ConfiguredTarget>,
         aspects: &[ConfiguredAspect],
-    ) -> Result<Option<OwnedFrozenValue>, MergingException> {
-        let mut providers: Vec<OwnedFrozenValue> = Vec::new();
+    ) -> Result<Option<OutputGroupInfo>, MergingException> {
+        let mut providers: Vec<OutputGroupInfo> = Vec::new();
 
         if let Some(base) = base {
             // Java: OutputGroupInfo.get(base).
-            if let Some(base_provider) = get_info(base, &OUTPUT_GROUP_INFO.key()) {
+            if let Some(base_provider) = get_output_groups(base) {
                 providers.push(base_provider);
             }
         }
 
         for configured_aspect in aspects {
             // Java: OutputGroupInfo.get(configuredAspect).
-            let Some(aspect_provider) = configured_aspect.get(&OUTPUT_GROUP_INFO.key()) else {
+            let Some(aspect_provider) = configured_aspect.get_providers().output_groups() else {
                 continue;
             };
             providers.push(aspect_provider);
         }
-        // Java: OutputGroupInfo.merge(providers).
-        if providers.len() == 1 {
-            return Ok(providers.pop());
-        }
-        let infos: Vec<OutputGroupInfo> = providers
-            .iter()
-            .map(|p| {
-                downcast_info::<OutputGroupInfo>(p)
-                    .expect("ClassCastException: OutputGroupInfo")
-                    .clone()
-            })
-            .collect();
-        Ok(OutputGroupInfo::merge(&infos).map(output_group_info::freeze))
+        Ok(OutputGroupInfo::merge(&providers))
     }
 
     // Java: com/google/devtools/build/lib/analysis/configuredtargets/MergedConfiguredTarget.java:335 MergedConfiguredTarget.getAnalysisFailures
@@ -1274,7 +1260,7 @@ impl MergedConfiguredTarget {
         if let Some(output_groups) =
             Self::merge_output_group_providers(/* base= */ None, &self.aspects)?
         {
-            aspects_providers.put_info(output_groups);
+            aspects_providers.put_output_groups(output_groups);
         }
 
         let output_group_info_key = ProviderMapKey::info(OUTPUT_GROUP_INFO.key());
@@ -1387,6 +1373,32 @@ pub fn get_info(ct: &ConfiguredTarget, key: &ProviderKey) -> Option<OwnedFrozenV
     // Java: com/google/devtools/build/lib/analysis/configuredtargets/PackageGroupConfiguredTarget.java:73 PackageGroupConfiguredTarget.rawGetStarlarkProvider
     // Java: com/google/devtools/build/lib/analysis/configuredtargets/EnvironmentGroupConfiguredTarget.java:39 EnvironmentGroupConfiguredTarget.rawGetStarlarkProvider
     ct.providers().get(key).map(|v| v.clone())
+}
+
+/// Whether [`get_info`] has a value.
+pub fn has_info(ct: &ConfiguredTarget, key: &ProviderKey) -> bool {
+    match ct {
+        ConfiguredTarget::Alias(a) => has_info(&a.actual, key),
+        _ if *key == DEFAULT_INFO.key() => true,
+        ConfiguredTarget::Merged(m) => {
+            m.non_base_providers.contains_info(key) || has_info(&m.base_configured_target, key)
+        }
+        _ => ct.providers().contains_info(key),
+    }
+}
+
+/// Java `OutputGroupInfo.get(TransitiveInfoCollection)`: [`get_info`] of its key, without making a
+/// Starlark value.
+// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:132 OutputGroupInfo.get
+pub fn get_output_groups(ct: &ConfiguredTarget) -> Option<OutputGroupInfo> {
+    match ct {
+        ConfiguredTarget::Alias(a) => get_output_groups(&a.actual),
+        ConfiguredTarget::Merged(m) => m
+            .non_base_providers
+            .output_groups()
+            .or_else(|| get_output_groups(&m.base_configured_target)),
+        _ => ct.providers().output_groups(),
+    }
 }
 
 /// Java `DefaultInfo.build(this)` (a `DelegatingDefaultInfo`).

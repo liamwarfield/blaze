@@ -100,6 +100,11 @@ impl<T, H> ThinSlice<T, H> {
         }
     }
 
+    /// How many hold the object now.
+    pub fn holders(&self) -> usize {
+        self.inner().refs.load(Ordering::Relaxed) as usize
+    }
+
     /// Whether both are the same object.
     pub fn ptr_eq(a: &Self, b: &Self) -> bool {
         a.ptr == b.ptr
