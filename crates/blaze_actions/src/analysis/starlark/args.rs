@@ -297,16 +297,26 @@ pub struct MutableArgs<'v> {
     state: RefCell<ArgsState<Value<'v>>>,
     /// True for internal copies made by [`snapshot_args`] solely to carry args across
     /// `Module::freeze` into action registration; once consumed by [`build_args_consuming`],
-    /// their frozen `ArgsItem` vec is cleared so it is not retained for the life of the build.
+    /// their frozen state is dropped so it is not retained for the life of the build.
     ephemeral_snapshot: bool,
 }
 
 /// A frozen `MutableArgs` (its Mutability is frozen): immutable, with frozen values.
 #[derive(ProvidesStaticType, NoSerialize, Allocative)]
 pub struct FrozenMutableArgs {
+    /// `None` once an ephemeral snapshot is consumed. Boxed (memory): the heap of a target keeps
+    /// one of these for every command line it built, and Java's garbage collector none.
     #[allocative(skip)]
-    state: parking_lot::Mutex<ArgsState<FrozenValue>>,
+    state: parking_lot::Mutex<Option<Box<ArgsState<FrozenValue>>>>,
     ephemeral_snapshot: bool,
+}
+
+impl FrozenMutableArgs {
+    fn state(&self) -> parking_lot::MappedMutexGuard<'_, ArgsState<FrozenValue>> {
+        parking_lot::MutexGuard::map(self.state.lock(), |state| {
+            &mut **state.as_mut().expect("args that are not consumed yet")
+        })
+    }
 }
 
 /// Java `Args.repr`.
@@ -350,7 +360,11 @@ impl<'v> Freeze for MutableArgs<'v> {
     fn freeze(self, freezer: &Freezer) -> FreezeResult<FrozenMutableArgs> {
         let state = self.state.into_inner();
         Ok(FrozenMutableArgs {
-            state: parking_lot::Mutex::new(state.try_map(&mut |v: Value<'v>| freezer.freeze(v))?),
+            state: parking_lot::Mutex::new(Some(Box::new(state.try_map(&mut |v: Value<
+                'v,
+            >| {
+                freezer.freeze(v)
+            })?))),
             ephemeral_snapshot: self.ephemeral_snapshot,
         })
     }
@@ -617,17 +631,17 @@ impl<'v> MutableArgs<'v> {
 impl FrozenMutableArgs {
     // Java: com/google/devtools/build/lib/analysis/starlark/Args.java:276 MutableArgs.getParameterFileType
     pub fn get_parameter_file_type(&self) -> ParameterFileType {
-        self.state.lock().get_parameter_file_type()
+        self.state().get_parameter_file_type()
     }
 
     // Java: com/google/devtools/build/lib/analysis/starlark/Args.java:282 MutableArgs.getParamFileInfo
     pub fn get_param_file_info(&self) -> Option<ParamFileInfo> {
-        self.state.lock().get_param_file_info()
+        self.state().get_param_file_info()
     }
 
     // Java: com/google/devtools/build/lib/analysis/starlark/Args.java:614 MutableArgs.getDirectoryArtifacts
     pub fn get_directory_artifacts(&self) -> Vec<Artifact> {
-        self.state.lock().get_directory_artifacts()
+        self.state().get_directory_artifacts()
     }
 
     /// Builds the command line. `owner` is an `OwnedFrozenValue` that keeps this value's frozen
@@ -638,7 +652,7 @@ impl FrozenMutableArgs {
         owner: &OwnedFrozenValue,
         main_repo_mapping_supplier: &mut dyn FnMut() -> RepositoryMapping,
     ) -> CommandLineRef {
-        let state = self.state.lock();
+        let state = self.state();
         let main_repo_mapping = if state.may_stringify_external_label {
             Some(main_repo_mapping_supplier())
         } else {
@@ -665,7 +679,7 @@ impl FrozenMutableArgs {
         main_repo_mapping_supplier: &mut dyn FnMut() -> RepositoryMapping,
         consume_ephemeral: bool,
     ) -> BuiltArgs {
-        let mut state = self.state.lock();
+        let state = self.state();
         let main_repo_mapping = if state.may_stringify_external_label {
             Some(main_repo_mapping_supplier())
         } else {
@@ -687,8 +701,9 @@ impl FrozenMutableArgs {
             parameter_file_type: state.get_parameter_file_type(),
             directory_artifacts: state.get_directory_artifacts(),
         };
+        drop(state);
         if consume_ephemeral && self.ephemeral_snapshot {
-            state.items = Vec::new();
+            *self.state.lock() = None;
         }
         built
     }
@@ -852,7 +867,7 @@ fn args_debug_print<'v>(v: Value<'v>, eval: &mut starlark::eval::Evaluator<'v, '
             unsafe { OwnedFrozenValue::new(starlark::values::FrozenHeap::new().into_ref(), fv) }
         });
         let owner = owner.expect("a FrozenMutableArgs is a frozen value");
-        let state = a.state.lock();
+        let state = a.state();
         build_command_line(
             &state,
             &|v: &FrozenValue| v.to_value(),

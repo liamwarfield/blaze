@@ -258,7 +258,7 @@ fn printable_type(elem: Value) -> String {
             return blaze_packages::starlark_defs::provider::StarlarkProvider::from_value(
                 info.provider(),
             )
-            .map(|p| p.get_printable_name())
+            .map(|p| p.get_printable_name().to_owned())
             .unwrap_or_else(|| elem.get_type().to_owned());
         }
         return elem.get_type().to_owned();
@@ -273,7 +273,7 @@ fn printable_type(elem: Value) -> String {
 /// Java `Provider.getKey()` of a provider value (`None` for a non-provider; an unexported
 /// Starlark provider has no key: Java's `getKey()` throws).
 fn provider_key_of(provider: Value) -> Option<Option<blaze_packages::rule_class::ProviderKey>> {
-    provider_view(provider).map(|v| v.key)
+    provider_view(provider).map(|v| v.key.map(std::borrow::Cow::into_owned))
 }
 
 // Java: com/google/devtools/build/lib/rules/java/JavaStarlarkCommon.java:427 JavaStarlarkCommon.isInstanceOfProvider
@@ -840,7 +840,7 @@ fn java_common_methods(builder: &mut MethodsBuilder) {
                             blaze_packages::starlark_defs::provider::StarlarkProvider::from_value(
                                 provider_type,
                             )
-                            .map(|p| p.get_printable_name())
+                            .map(|p| p.get_printable_name().to_owned())
                             .unwrap_or_else(|| key.to_string());
                         return Err(errorf(format!(
                             "at index {} of {}, got element of type {}, want {}",

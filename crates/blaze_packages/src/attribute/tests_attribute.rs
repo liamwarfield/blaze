@@ -370,8 +370,8 @@ fn factory_equality() {
                 .value(Some(ab()))
                 .mandatory_providers(vec![StarlarkProviderIdentifier::for_key(
                     ProviderKey::Builtin {
-                        name: "DefaultInfo".to_owned(),
-                        provider_class: "DefaultInfo".to_owned(),
+                        name: "DefaultInfo",
+                        provider_class: "DefaultInfo",
                     },
                 )])
                 .build_partial(),
@@ -379,8 +379,8 @@ fn factory_equality() {
                 .value(Some(ab()))
                 .mandatory_providers(vec![StarlarkProviderIdentifier::for_key(
                     ProviderKey::Builtin {
-                        name: "DefaultInfo".to_owned(),
-                        provider_class: "DefaultInfo".to_owned(),
+                        name: "DefaultInfo",
+                        provider_class: "DefaultInfo",
                     },
                 )])
                 .build_partial(),

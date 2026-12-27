@@ -58,7 +58,8 @@ impl BuildFileName {
             | BuildFileName::ModuleDotBazel => self.get_filename_fragment().clone(),
             BuildFileName::Build | BuildFileName::BuildDotBazel => package_identifier
                 .get_package_fragment()
-                .get_relative(self.get_filename_fragment()),
+                .get_relative(self.get_filename_fragment())
+                .shared(),
         }
     }
 }

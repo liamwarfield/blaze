@@ -142,10 +142,13 @@ pub fn exec_transition_factory() -> TransitionFactory {
 /// The id of a builtin provider (Java `BuiltinProvider.id()`): `name` is the Starlark name,
 /// `provider_class` the Java value class simple name.
 // Java: com/google/devtools/build/lib/packages/BuiltinProvider.java:100 BuiltinProvider.id
-pub fn builtin_provider_id(name: &str, provider_class: &str) -> StarlarkProviderIdentifier {
+pub fn builtin_provider_id(
+    name: &'static str,
+    provider_class: &'static str,
+) -> StarlarkProviderIdentifier {
     StarlarkProviderIdentifier::for_key(ProviderKey::Builtin {
-        name: name.to_owned(),
-        provider_class: provider_class.to_owned(),
+        name,
+        provider_class,
     })
 }
 

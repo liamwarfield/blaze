@@ -9,13 +9,15 @@
 //! [`StarlarkInfo::new`], passing its own provider value. A provider value describes itself to
 //! this crate by implementing `StarlarkValue::provide` with a [`ProviderInfo`].
 
+use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use std::cmp::Ordering;
 use std::fmt;
 use std::hash::Hash;
 use std::hash::Hasher;
+use std::marker::PhantomData;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use allocative::Allocative;
 use blaze_util::compact::Compact;
@@ -43,12 +45,14 @@ use starlark::values::starlark_value;
 use starlark::values::tuple::TupleRef;
 use starlark_map::StarlarkHasher;
 
+use crate::value_code::ValueCode;
+
 /// What a provider value tells this crate about itself (Java `Provider.getPrintableName`,
 /// `isExported`). Provided via `StarlarkValue::provide`:
 /// `demand.provide_value(ProviderInfo { .. })`.
-#[derive(Debug, Clone, PartialEq, Eq, ProvidesStaticType)]
-pub struct ProviderInfo {
-    pub printable_name: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ProvidesStaticType)]
+pub struct ProviderInfo<'v> {
+    pub printable_name: &'v str,
     pub exported: bool,
 }
 
@@ -56,8 +60,8 @@ pub struct ProviderInfo {
 /// `getFields` returns; null for a schemaless provider). A schemaful provider value provides it
 /// next to its [`ProviderInfo`]; a schemaless one does not. Crates that cannot see the provider
 /// type read it with [`provider_schema`], e.g. to lay out the table of a `StarlarkInfoWithSchema`.
-#[derive(Debug, Clone, PartialEq, Eq, ProvidesStaticType)]
-pub struct ProviderSchema(pub Arc<[Arc<str>]>);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ProvidesStaticType)]
+pub struct ProviderSchema<'v>(pub &'v [String]);
 
 /// Marker provided by struct-like values (Java `Structure`): `json.encode` encodes them as
 /// objects of their `dir()` fields. `native_info` is Java's `NativeInfo` (callable fields are
@@ -118,13 +122,13 @@ pub fn starlark_info_or_materialized<'v>(
 }
 
 /// Provider information of `v`, if it describes itself.
-pub fn provider_info(v: Value) -> Option<ProviderInfo> {
+pub fn provider_info<'v>(v: Value<'v>) -> Option<ProviderInfo<'v>> {
     v.request_value::<ProviderInfo>()
 }
 
 /// The [`ProviderSchema`] of a provider value: `None` for a schemaless provider and for values
 /// that are not providers.
-pub fn provider_schema(v: Value) -> Option<ProviderSchema> {
+pub fn provider_schema<'v>(v: Value<'v>) -> Option<ProviderSchema<'v>> {
     v.request_value::<ProviderSchema>()
 }
 
@@ -234,7 +238,7 @@ impl<'v> StarlarkValue<'v> for StructProvider {
 
     fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
         demand.provide_value(ProviderInfo {
-            printable_name: "struct".to_owned(),
+            printable_name: "struct",
             exported: true,
         });
         let hash_code = struct_provider_hash_code();
@@ -310,6 +314,11 @@ struct FieldSchema {
     names: Box<[Arc<str>]>,
     heads: Box<[u64]>,
     ascii: bool,
+    /// Whether the values of the instances are [`ValueCode`]s. The schema tells it, as an
+    /// instance has no bit left.
+    codes: bool,
+    /// The schema of the same names whose instances have codes.
+    with_codes: OnceLock<Arc<FieldSchema>>,
 }
 
 impl FieldSchema {
@@ -318,7 +327,18 @@ impl FieldSchema {
             heads: names.iter().map(|n| Self::head(n)).collect(),
             ascii: names.iter().all(|n| n.is_ascii()),
             names: names.into_boxed_slice(),
+            codes: false,
+            with_codes: OnceLock::new(),
         }
+    }
+
+    fn with_codes(&self) -> Arc<FieldSchema> {
+        let new = || {
+            let mut schema = FieldSchema::new(self.names.to_vec());
+            schema.codes = true;
+            Arc::new(schema)
+        };
+        self.with_codes.get_or_init(new).clone()
     }
 
     fn head(name: &str) -> u64 {
@@ -391,38 +411,95 @@ fn intern_field_schema(keys: Vec<Arc<str>>) -> Arc<FieldSchema> {
 struct Fields<V> {
     /// Sorted unique field names, interned and shared across instances with the same schema.
     keys: SmallArc<FieldSchema>,
-    /// A `Box<[V]>` of `keys.len()` values; `None` if there are none.
+    /// An allocation of `keys.len()` values, or of their codes if `keys.codes`; `None` if there
+    /// are none. Only the values of a `Fields<FrozenValue>` have codes, and those of a
+    /// `Fields<Value>` that is one coerced.
     values: Option<Compact<V>>,
+    owns: PhantomData<V>,
 }
 
 // SAFETY: owns its values, as `Box<[V]>` does.
 unsafe impl<V: Send> Send for Fields<V> {}
 unsafe impl<V: Sync> Sync for Fields<V> {}
 
-impl<V> Fields<V> {
+impl Fields<FrozenValue> {
+    /// With the codes of the values, if all have one.
+    fn frozen(keys: &SmallArc<FieldSchema>, values: Vec<FrozenValue>) -> Self {
+        assert_eq!(keys.len(), values.len(), "one value for each field");
+        let Some(codes) = ValueCode::all(&values) else {
+            return Fields::new(keys.to_arc(), values);
+        };
+        Fields {
+            values: Self::store(codes).map(Compact::cast),
+            keys: keys.with_codes().into(),
+            owns: PhantomData,
+        }
+    }
+}
+
+impl<V: Copy> Fields<V> {
     fn new(keys: Arc<FieldSchema>, values: Vec<V>) -> Self {
         assert_eq!(keys.len(), values.len(), "one value for each field");
-        let values = (!values.is_empty())
-            .then(|| Compact::new(NonNull::from(Box::leak(values.into_boxed_slice())).cast()));
+        assert!(!keys.codes, "the names of values without codes");
         Fields {
             keys: keys.into(),
-            values,
+            values: Self::store(values),
+            owns: PhantomData,
         }
     }
 
-    fn values(&self) -> &[V] {
-        match self.values {
-            // SAFETY: `new` leaked a box of that many values.
-            Some(values) => unsafe {
-                std::slice::from_raw_parts(values.get().as_ptr(), self.keys.len())
-            },
-            None => &[],
+    /// The layout of `len` values or codes, at an address that [`Compact`] is made for.
+    fn layout<T>(len: usize) -> Layout {
+        Layout::array::<T>(len)
+            .and_then(|l| l.align_to(16))
+            .expect("the fields of a struct")
+    }
+
+    fn store<T: Copy>(values: Vec<T>) -> Option<Compact<T>> {
+        if values.is_empty() {
+            return None;
+        }
+        let layout = Self::layout::<T>(values.len());
+        // SAFETY: the layout is not empty, and has room for the values.
+        unsafe {
+            let Some(place) = NonNull::new(alloc(layout).cast::<T>()) else {
+                handle_alloc_error(layout)
+            };
+            place.copy_from_nonoverlapping(NonNull::from(&values[..]).cast(), values.len());
+            Some(Compact::new(place))
         }
     }
 
+    fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    #[inline]
+    fn get(&self, i: usize) -> V {
+        assert!(i < self.keys.len());
+        let values = self.values.expect("a struct with fields").get();
+        // SAFETY: `store` wrote that many values or codes. With codes, `V` is `FrozenValue`, or
+        // `Value`, which `FrozenValue` coerces to.
+        unsafe {
+            if self.keys.codes {
+                const { assert!(size_of::<V>() == size_of::<FrozenValue>()) };
+                let value = values.cast::<ValueCode>().add(i).read().get();
+                std::mem::transmute_copy::<FrozenValue, V>(&value)
+            } else {
+                values.add(i).read()
+            }
+        }
+    }
+
+    fn values(&self) -> impl ExactSizeIterator<Item = V> {
+        (0..self.keys.len()).map(|i| self.get(i))
+    }
+
+    /// The values of an instance that is not frozen.
     fn values_mut(&mut self) -> &mut [V] {
+        assert!(!self.keys.codes, "a frozen struct does not change");
         match self.values {
-            // SAFETY: as `values`; `self` is borrowed mutably.
+            // SAFETY: `store` wrote that many values; `self` is borrowed mutably.
             Some(values) => unsafe {
                 std::slice::from_raw_parts_mut(values.get().as_ptr(), self.keys.len())
             },
@@ -434,16 +511,22 @@ impl<V> Fields<V> {
 impl<V> Drop for Fields<V> {
     fn drop(&mut self) {
         if let Some(values) = self.values {
-            // SAFETY: `new` leaked this box, freed once.
+            let len = self.keys.len();
+            let layout = if self.keys.codes {
+                Fields::<FrozenValue>::layout::<ValueCode>(len)
+            } else {
+                Fields::<FrozenValue>::layout::<V>(len)
+            };
+            // SAFETY: `store` made this allocation, freed once; its values are `Copy`.
             unsafe {
-                drop(Box::from_raw(self.values_mut()));
+                dealloc(values.get().as_ptr().cast(), layout);
                 values.release();
             }
         }
     }
 }
 
-impl<V: fmt::Debug> fmt::Debug for Fields<V> {
+impl<V: fmt::Debug + Copy> fmt::Debug for Fields<V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_map()
             .entries(self.keys.iter().zip(self.values()))
@@ -745,21 +828,19 @@ impl<'v, V: ValueLike<'v>> StarlarkInfoGen<V> {
         self.fields
             .keys
             .index_of(name)
-            .map(|i| self.fields.values()[i].to_value())
+            .map(|i| self.fields.get(i).to_value())
     }
 
     pub fn fields(&self) -> impl Iterator<Item = (&str, Value<'v>)> {
         self.fields
             .keys
             .iter()
-            .zip(self.fields.values().iter())
+            .zip(self.fields.values())
             .map(|(k, v)| (k.as_ref(), v.to_value()))
     }
 
-    fn printable_provider_name(&self) -> String {
-        provider_info(self.provider.to_value())
-            .map(|p| p.printable_name)
-            .unwrap_or_else(|| "struct".to_owned())
+    fn printable_provider_name(&self) -> &'v str {
+        provider_info(self.provider.to_value()).map_or("struct", |p| p.printable_name)
     }
 
     /// Java `StarlarkInfoWithSchema.hashCode` without `checkHashable`: a struct nested in a
@@ -773,7 +854,7 @@ impl<'v, V: ValueLike<'v>> StarlarkInfoGen<V> {
         }
         let mut local = StarlarkHasher::new();
         self.printable_provider_name().hash(&mut local);
-        for (k, v) in self.fields.keys.iter().zip(self.fields.values().iter()) {
+        for (k, v) in self.fields.keys.iter().zip(self.fields.values()) {
             k.hash(&mut local);
             java_hash_code(v.to_value(), &mut local)?;
         }
@@ -787,12 +868,7 @@ impl<'v, V: ValueLike<'v>> StarlarkInfoGen<V> {
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithSchema.java:142 StarlarkInfoWithSchema.isImmutable
     pub fn is_immutable(&self) -> bool {
         let exported = provider_info(self.provider.to_value()).is_none_or(|p| p.exported);
-        exported
-            && self
-                .fields
-                .values()
-                .iter()
-                .all(|v| is_immutable(v.to_value()))
+        exported && self.fields.values().all(|v| is_immutable(v.to_value()))
     }
 
     /// Whether the instance is a Java `StarlarkInfoWithMessage` (created with a custom
@@ -829,12 +905,11 @@ impl<'v> Freeze for StarlarkInfo<'v> {
         let values = self
             .fields
             .values()
-            .iter()
             .map(|v| v.freeze(freezer))
             .collect::<FreezeResult<Vec<_>>>()?;
         Ok(StarlarkInfoGen {
             provider: self.provider.freeze(freezer)?,
-            fields: Fields::new(self.fields.keys.to_arc(), values),
+            fields: Fields::frozen(&self.fields.keys, values),
             origin: self.origin.frozen(),
         })
     }
@@ -849,7 +924,7 @@ impl<'v, V: ValueLike<'v>> fmt::Display for StarlarkInfoGen<V> {
             .fields
             .keys
             .iter()
-            .zip(self.fields.values().iter())
+            .zip(self.fields.values())
             .enumerate()
         {
             if i > 0 {
@@ -904,7 +979,7 @@ where
                     .keys
                     .iter()
                     .map(|k| &**k)
-                    .zip(self.fields.values().iter().map(|v| v.to_value()))
+                    .zip(self.fields.values().map(|v| v.to_value()))
                     .collect();
                 return lazy.equals_struct(self.provider.to_value(), &fields);
             }
@@ -924,13 +999,8 @@ where
         {
             return Ok(false);
         }
-        for (va, vb) in self
-            .fields
-            .values()
-            .iter()
-            .zip(other.fields.values().iter())
-        {
-            if !va.to_value().equals(*vb)? {
+        for (va, vb) in self.fields.values().zip(other.fields.values()) {
+            if !va.to_value().equals(vb)? {
                 return Ok(false);
             }
         }
@@ -991,12 +1061,11 @@ fn plus<'v, V: ValueLike<'v>>(
         )));
     }
     let mut z_keys: Vec<Arc<str>> = Vec::with_capacity(x.fields.keys.len() + y.fields.keys.len());
-    let mut z_values: Vec<Value<'v>> =
-        Vec::with_capacity(x.fields.values().len() + y.fields.values().len());
+    let mut z_values: Vec<Value<'v>> = Vec::with_capacity(x.fields.len() + y.fields.len());
     let (mut xi, mut yi) = (0, 0);
     while xi < x.fields.keys.len() && yi < y.fields.keys.len() {
-        let (xk, xv) = (&x.fields.keys[xi], x.fields.values()[xi].to_value());
-        let (yk, yv) = (&y.fields.keys[yi], y.fields.values()[yi]);
+        let (xk, xv) = (&x.fields.keys[xi], x.fields.get(xi).to_value());
+        let (yk, yv) = (&y.fields.keys[yi], y.fields.get(yi));
         match java_string_compare(xk, yk) {
             Ordering::Less => {
                 z_keys.push(xk.clone());
@@ -1016,9 +1085,9 @@ fn plus<'v, V: ValueLike<'v>>(
         }
     }
     z_keys.extend(x.fields.keys[xi..].iter().cloned());
-    z_values.extend(x.fields.values()[xi..].iter().map(|v| v.to_value()));
+    z_values.extend(x.fields.values().skip(xi).map(|v| v.to_value()));
     z_keys.extend(y.fields.keys[yi..].iter().cloned());
-    z_values.extend(y.fields.values()[yi..].iter().copied());
+    z_values.extend(y.fields.values().skip(yi));
     // Java StarlarkInfo.plus: a StarlarkInfoNoSchema (the provider's message).
     Ok(heap.alloc(StarlarkInfoGen {
         provider: x.provider.to_value(),

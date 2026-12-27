@@ -1142,9 +1142,9 @@ mod schemaful_info_hash_tests {
     #[starlark_value(type = "test_schema_provider")]
     impl<'v> StarlarkValue<'v> for SchemaProvider {
         fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
-            demand.provide_value(ProviderSchema(
-                ["a", "b"].into_iter().map(Arc::<str>::from).collect(),
-            ));
+            static FIELDS: std::sync::LazyLock<[String; 2]> =
+                std::sync::LazyLock::new(|| ["a".to_owned(), "b".to_owned()]);
+            demand.provide_value(ProviderSchema(&FIELDS[..]));
         }
     }
 

@@ -70,7 +70,7 @@ impl RepoMappingPackageMetadata {
 
     /// `Package.Metadata.repositoryMapping()`.
     pub fn repository_mapping(&self) -> &RepositoryMapping {
-        &self.0.repository_mapping
+        &self.0.repository.repository_mapping
     }
 }
 

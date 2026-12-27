@@ -2765,7 +2765,7 @@ impl SkyframeActionExecutor {
                         report_output_tree_artifact_errors(action, &output, &*self.reporter, &e);
                     } else if output.is_symlink() && blaze_vfs::NotASymlinkException::is(&e) {
                         self.reporter.handle(&Event::error_at(
-                            Some(action.get_owner().get_location().clone()),
+                            Some(action.get_owner().get_location()),
                             format!(
                                 "declared output '{}' is not a symlink",
                                 output.pretty_print()
@@ -3458,7 +3458,7 @@ impl SkyframeActionExecutor {
     ) -> bool {
         let message = format!("{} failed: {}", action.describe(), message);
         self.dump_recorded_out_err(
-            Event::error_at(Some(action.get_owner().get_location().clone()), message),
+            Event::error_at(Some(action.get_owner().get_location()), message),
             action_output,
         )
     }
@@ -3737,7 +3737,7 @@ fn report_missing_output_file(
     if is_symlink {
         let msg = format!("{prefix}is a dangling symbolic link");
         reporter.handle(&Event::error_at(
-            Some(action.get_owner().get_location().clone()),
+            Some(action.get_owner().get_location()),
             msg,
         ));
     } else {
@@ -3750,7 +3750,7 @@ fn report_missing_output_file(
             ""
         };
         reporter.handle(&Event::error_at(
-            Some(action.get_owner().get_location().clone()),
+            Some(action.get_owner().get_location()),
             format!("{prefix}was not created{suffix}"),
         ));
     }
@@ -3776,7 +3776,7 @@ fn report_output_tree_artifact_errors(
         )
     };
     reporter.handle(&Event::error_at(
-        Some(action.get_owner().get_location().clone()),
+        Some(action.get_owner().get_location()),
         error_message,
     ));
 }
@@ -3793,11 +3793,7 @@ fn get_event_for_unsound_directory(
         Some(label) => format!("'{}' of {}", artifact.pretty_print(), label),
         None => artifact.pretty_print(),
     };
-    let event = Event::of_at(
-        kind,
-        Some(owner.get_location().clone()),
-        format(&artifact_string),
-    );
+    let event = Event::of_at(kind, Some(owner.get_location()), format(&artifact_string));
     match label {
         Some(label) => event.with_tag(Some(&label.to_string())),
         None => event,

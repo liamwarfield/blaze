@@ -417,7 +417,7 @@ fn try_add_provider_for_query<'v>(
                 exported_name,
             } => format!("{extension_label}%{exported_name}"),
             // BuiltinProvider.Key.toString(): the provider's name.
-            ProviderKey::Builtin { name, .. } => name.clone(),
+            ProviderKey::Builtin { name, .. } => (*name).to_owned(),
         },
         ProviderMapKey::Class(_) => {
             // aClass.getSimpleName(): the class of a native provider is only known from its

@@ -27,7 +27,7 @@ pub use actions::action_lookup::{
 };
 pub use actions::action_owner::{
     ActionOwner, AspectDescriptor, AutoBuildConfigurationInfo, BuildConfigurationEvent,
-    BuildConfigurationInfo,
+    BuildConfigurationInfo, OwnerLocation,
 };
 pub use actions::artifact::{Artifact, ArtifactClass, SpecialArtifactType};
 pub use actions::artifact_root::{ArtifactRoot, RootType};

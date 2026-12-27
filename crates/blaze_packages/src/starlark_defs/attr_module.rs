@@ -1004,8 +1004,9 @@ pub fn get_starlark_provider_identifiers(
                 "Providers should be top-level values in extension files that define them.",
             ));
         }
-        let id =
-            StarlarkProviderIdentifier::for_key(view.key.expect("exported provider has a key"));
+        let id = StarlarkProviderIdentifier::for_key(
+            view.key.expect("exported provider has a key").into_owned(),
+        );
         if !result.contains(&id) {
             result.push(id);
         }

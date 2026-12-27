@@ -60,12 +60,6 @@ impl Location {
         }
     }
 
-    /// [`Location::new`] with a file name that its holder shares.
-    // PORT: no Java counterpart (performance).
-    pub fn with_shared_file(file: ThinStr, line: i32, column: i32) -> Self {
-        Location { file, line, column }
-    }
-
     /// Returns the name of the file containing this location.
     // Java: net/starlark/java/syntax/Location.java:43 Location.file
     pub fn file(&self) -> &str {

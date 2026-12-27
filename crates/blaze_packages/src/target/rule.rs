@@ -302,6 +302,17 @@ impl Rule {
         self.location.to_event_location(&self.package_metadata)
     }
 
+    /// The line and column of this rule in its package's `build_filename`, if it is there.
+    // PORT: no Java counterpart (memory)
+    pub fn get_place_in_build_file(&self) -> Option<(i32, i32)> {
+        match &self.location {
+            CompactLocation::BuildFile { line, column } => {
+                Some((*line as i32, column.get() as i32))
+            }
+            CompactLocation::Other(_) => None,
+        }
+    }
+
     // PORT: no Java counterpart (performance, baab60e9)
     pub(crate) fn compact_location(&self) -> &CompactLocation {
         &self.location
@@ -621,7 +632,10 @@ impl Rule {
         // break if enforced). See https://github.com/bazelbuild/bazel/issues/12669. Ultimately
         // this entire conditional should be removed.
         if self.rule_class.get_name() == "config_setting"
-            && self.package_metadata.config_setting_visibility_policy
+            && self
+                .package_metadata
+                .repository
+                .config_setting_visibility_policy
                 == Some(ConfigSettingVisibilityPolicy::DefaultPublic)
         {
             return RuleVisibility::Public; // Default: //visibility:public.

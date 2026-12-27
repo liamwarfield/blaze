@@ -239,7 +239,7 @@ impl RunfilesConflictReceiver for StoringConflictReceiver<'_> {
     fn nested_runfiles_tree(&mut self, runfiles_tree: &Artifact) {
         self.seen_nested_runfiles_tree = true;
         self.events.push(Event::error_at(
-            Some(self.action.get_owner().get_location().clone()),
+            Some(self.action.get_owner().get_location()),
             format!(
                 "Runfiles must not contain runfiles tree artifacts: {}",
                 runfiles_tree
@@ -254,7 +254,7 @@ impl RunfilesConflictReceiver for StoringConflictReceiver<'_> {
         };
         self.events.push(Event::of_at(
             event_kind,
-            Some(self.action.get_owner().get_location().clone()),
+            Some(self.action.get_owner().get_location()),
             message,
         ));
     }

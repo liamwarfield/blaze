@@ -40,7 +40,7 @@ impl OneMore {
         OneMore(NonZeroU32::MIN.saturating_add(n as u32))
     }
 
-    fn get(self) -> u32 {
+    pub(crate) fn get(self) -> u32 {
         self.0.get() - 1
     }
 }
@@ -87,8 +87,9 @@ impl CompactLocation {
     ) -> blaze_events::Location {
         match self {
             CompactLocation::BuildFile { line, column } => {
-                blaze_events::Location::with_shared_file(
-                    package_metadata.build_file_name().clone(),
+                let path = package_metadata.build_filename.as_path();
+                blaze_events::Location::new(
+                    path.get_path_string(),
                     *line as i32,
                     column.get() as i32,
                 )

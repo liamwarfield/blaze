@@ -335,10 +335,8 @@ pub fn cc_toolchain_features_of(x: Value) -> Option<Arc<CcToolchainFeatures>> {
 // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainFeaturesLib.java:56 CcToolchainFeaturesLib.infoError
 // Java: com/google/devtools/build/lib/packages/StarlarkInfo.java:48 StarlarkInfo.getCreationLocation
 pub fn to_cc_starlark_info(info: &StarlarkInfo) -> CcStarlarkInfo {
-    let printable_name = provider_info(info.provider())
-        .map(|p| p.printable_name)
-        .unwrap_or_else(|| "struct".to_owned());
-    let mut out = CcStarlarkInfo::new(&printable_name, &info.creation_location().to_string());
+    let printable_name = provider_info(info.provider()).map_or("struct", |p| p.printable_name);
+    let mut out = CcStarlarkInfo::new(printable_name, &info.creation_location().to_string());
     for (name, value) in info.fields() {
         out.fields
             .insert(name.to_owned(), to_cc_starlark_info_value(value));

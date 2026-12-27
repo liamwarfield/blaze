@@ -19,8 +19,8 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 /// freed pages promptly). Slabs of several pages: jemalloc keeps a record of 128 bytes for each,
 /// and by default the slabs of the sizes that an analysis has by the million are one page.
 #[unsafe(export_name = "_rjem_malloc_conf")]
-pub static MALLOC_CONF: &[u8] = b"narenas:16,dirty_decay_ms:500,muzzy_decay_ms:500,\
-      slab_sizes:1-16:2|17-32:4|33-128:8|129-512:16|513-4096:16\0";
+pub static MALLOC_CONF: &[u8] = b"narenas:8,dirty_decay_ms:500,muzzy_decay_ms:500,\
+      slab_sizes:1-16:2|17-32:4|33-128:8|129-256:4|257-4096:8\0";
 
 fn trim_jemalloc() {
     // MALLCTL_ARENAS_ALL = 4096: purge dirty/muzzy pages across all arenas immediately.

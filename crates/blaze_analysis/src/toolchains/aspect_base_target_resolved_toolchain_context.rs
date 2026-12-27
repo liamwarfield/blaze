@@ -1,6 +1,7 @@
 //! Port of `analysis/AspectBaseTargetResolvedToolchainContext.java` (with its
 //! `ToolchainAspectsProviders` Starlark value).
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
@@ -235,11 +236,11 @@ impl ToolchainAspectsProviders {
     /// Selects the provider identified by `key`, throwing a Starlark error if the key is not a
     /// provider or not exported.
     // Java: com/google/devtools/build/lib/analysis/AspectBaseTargetResolvedToolchainContext.java:167 AspectBaseTargetResolvedToolchainContext.ToolchainAspectsProviders.selectExportedProvider
-    fn select_exported_provider(
+    fn select_exported_provider<'v>(
         &self,
-        key: Value,
+        key: Value<'v>,
         operation: &str,
-    ) -> starlark::Result<(ProviderKey, String)> {
+    ) -> starlark::Result<(Cow<'v, ProviderKey>, Cow<'v, str>)> {
         let Some(view) = provider_view(key) else {
             return Err(errorf(format!(
                 "This type only supports {operation}ing by object constructors, got {} instead",
@@ -254,12 +255,12 @@ impl ToolchainAspectsProviders {
         }
         let provider_key = view
             .key
-            .or_else(|| builtin_provider_key(key))
+            .or_else(|| builtin_provider_key(key).map(Cow::Owned))
             .expect("exported provider has a key");
         let printable_name = key
             .request_value::<ProviderInfo>()
-            .map(|p| p.printable_name)
-            .unwrap_or_else(|| provider_key.to_string());
+            .map(|p| Cow::Borrowed(p.printable_name))
+            .unwrap_or_else(|| Cow::Owned(provider_key.to_string()));
         Ok((provider_key, printable_name))
     }
 

@@ -22,6 +22,7 @@ use blaze_events::Event;
 use blaze_events::EventHandler;
 use blaze_events::Postable;
 use blaze_starlark::Location;
+use blaze_util::compact::SmallArc;
 use blaze_vfs::Path;
 use blaze_vfs::PathFragment;
 use blaze_vfs::Root;
@@ -62,17 +63,42 @@ pub struct PackageMetadata {
     pub package_identifier: PackageIdentifier,
     pub build_filename: RootedPath,
     pub build_file_label: Label,
+    pub source_root: Root,
+    pub repository: SmallArc<RepositoryMetadata>,
+}
+
+/// The components of [`PackageMetadata`] that the packages of a repository have in common.
+///
+/// PORT: no Java counterpart (memory): Java's record has them itself, as references to strings
+/// that the packages share.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RepositoryMetadata {
     pub workspace_name: String,
     pub repository_mapping: RepositoryMapping,
     pub associated_module_name: Option<String>,
     pub associated_module_version: Option<String>,
     pub config_setting_visibility_policy: Option<ConfigSettingVisibilityPolicy>,
     pub succinct_target_not_found_errors: bool,
-    pub source_root: Root,
-    /// The path string of `build_filename`, for the locations of the package's targets that
-    /// outlive them (action owners).
-    // PORT: no Java counterpart (performance). Java's locations share the parser's file name.
-    build_file_name: blaze_util::thin_str::ThinStr,
+}
+
+impl RepositoryMetadata {
+    /// The one that the thread's last package had, if it is equal.
+    fn shared(self) -> SmallArc<RepositoryMetadata> {
+        thread_local! {
+            static LAST: std::cell::RefCell<std::sync::Weak<RepositoryMetadata>> =
+                const { std::cell::RefCell::new(std::sync::Weak::new()) };
+        }
+        LAST.with_borrow_mut(|last| {
+            if let Some(last) = last.upgrade()
+                && *last == self
+            {
+                return last.into();
+            }
+            let new = Arc::new(self);
+            *last = Arc::downgrade(&new);
+            new.into()
+        })
+    }
 }
 
 impl PartialEq for PackageMetadata {
@@ -81,12 +107,7 @@ impl PartialEq for PackageMetadata {
         self.package_identifier == other.package_identifier
             && self.build_filename == other.build_filename
             && self.build_file_label == other.build_file_label
-            && self.workspace_name == other.workspace_name
-            && self.repository_mapping == other.repository_mapping
-            && self.associated_module_name == other.associated_module_name
-            && self.associated_module_version == other.associated_module_version
-            && self.config_setting_visibility_policy == other.config_setting_visibility_policy
-            && self.succinct_target_not_found_errors == other.succinct_target_not_found_errors
+            && *self.repository == *other.repository
             && self.source_root == other.source_root
     }
 }
@@ -116,24 +137,21 @@ impl PackageMetadata {
         };
         let source_root =
             PackageMetadata::compute_source_root(&package_identifier, &build_filename);
-        let build_file_name = build_filename.as_path().get_path_string().into();
         PackageMetadata {
             package_identifier,
             build_filename,
             build_file_label,
-            workspace_name,
-            repository_mapping,
-            associated_module_name,
-            associated_module_version,
-            config_setting_visibility_policy,
-            succinct_target_not_found_errors,
             source_root,
-            build_file_name,
+            repository: RepositoryMetadata {
+                workspace_name,
+                repository_mapping,
+                associated_module_name,
+                associated_module_version,
+                config_setting_visibility_policy,
+                succinct_target_not_found_errors,
+            }
+            .shared(),
         }
-    }
-
-    pub(crate) fn build_file_name(&self) -> &blaze_util::thin_str::ThinStr {
-        &self.build_file_name
     }
 
     // Java: com/google/devtools/build/lib/packages/Package.java:1495 Package.Metadata.getName
@@ -1064,12 +1082,12 @@ impl Package {
 
     // Java: com/google/devtools/build/lib/packages/Package.java:232 Package.getConfigSettingVisibilityPolicy
     pub fn get_config_setting_visibility_policy(&self) -> Option<ConfigSettingVisibilityPolicy> {
-        self.metadata.config_setting_visibility_policy
+        self.metadata.repository.config_setting_visibility_policy
     }
 
     // Java: com/google/devtools/build/lib/packages/Package.java:237 Package.getWorkspaceName
     pub fn get_workspace_name(&self) -> &str {
-        &self.metadata.workspace_name
+        &self.metadata.repository.workspace_name
     }
 
     // Java: com/google/devtools/build/lib/packages/Package.java:242 Package.getBuildFile
@@ -1154,7 +1172,7 @@ impl Package {
             Err(e) => panic!("IllegalArgumentException: {target_name}: {e}"),
         };
 
-        if self.metadata.succinct_target_not_found_errors {
+        if self.metadata.repository.succinct_target_not_found_errors {
             Err(NoSuchTargetException::with_label(
                 label,
                 &format!(

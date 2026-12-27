@@ -337,7 +337,7 @@ impl fmt::Display for PlatformsProvider {
 impl<'v> StarlarkValue<'v> for PlatformsProvider {
     fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
         demand.provide_value(ProviderInfo {
-            printable_name: "platforms".to_owned(),
+            printable_name: "platforms",
             exported: true,
         });
     }

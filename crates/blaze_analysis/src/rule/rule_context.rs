@@ -4,7 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock};
 
-use blaze_actions::{ActionLookupKeyRef, ActionOwner, ActionRef, Artifact, ArtifactRoot};
+use blaze_actions::{
+    ActionLookupKeyRef, ActionOwner, ActionRef, Artifact, ArtifactRoot, OwnerLocation,
+};
 use blaze_build_config::build_configuration_value::BuildConfigurationValue;
 use blaze_cmdline::{Label, PackageIdentifier, RepositoryName};
 use blaze_collect::NestedSet;
@@ -518,7 +520,7 @@ impl RuleContext {
     /// Returns the workspace name for the rule.
     // Java: com/google/devtools/build/lib/analysis/RuleContext.java:383 RuleContext.getWorkspaceName
     pub fn get_workspace_name(&self) -> &str {
-        &self.rule.get_package_metadata().workspace_name
+        &self.rule.get_package_metadata().repository.workspace_name
     }
 
     /// The configuration conditions that trigger this rule's configurable attributes.
@@ -708,9 +710,17 @@ impl RuleContext {
         exec_properties: IndexMap<String, String>,
         execution_platform: Option<Arc<PlatformInfo>>,
     ) -> ActionOwner {
+        let location = match rule.get_place_in_build_file() {
+            Some((line, column)) => OwnerLocation::InFile {
+                file: rule.get_package_metadata().build_filename.clone(),
+                line,
+                column,
+            },
+            None => OwnerLocation::At(rule.get_event_location()),
+        };
         ActionOwner::create(
             Some(rule.get_label().clone()),
-            rule.get_event_location(),
+            location,
             blaze_packages::target::TargetData::get_target_kind(rule),
             build_configuration_value.clone(),
             execution_platform.map(|p| p as blaze_actions::PlatformInfoRef),
@@ -2479,6 +2489,7 @@ impl RuleContextBuilder {
         let config_setting_visibility_policy = self
             .target
             .get_package_metadata()
+            .repository
             .config_setting_visibility_policy;
         if config_setting_visibility_policy != Some(ConfigSettingVisibilityPolicy::LegacyOff) {
             // Validate config conditions.

@@ -53,7 +53,7 @@ impl PackageGroup {
         let mut errors_found = false;
         for package_specification in package_specifications {
             match PackageSpecification::from_string(
-                &package_metadata.repository_mapping,
+                &package_metadata.repository.repository_mapping,
                 label.get_repository(),
                 package_specification,
                 allow_public_private,

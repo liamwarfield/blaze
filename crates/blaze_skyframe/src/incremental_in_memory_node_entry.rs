@@ -58,6 +58,16 @@ impl ReverseDepList {
         head.extend(keys).expect("reverse deps layout overflow").0
     }
 
+    /// The capacity after a full `capacity`: that of the allocator's next size class (four to
+    /// each power of two, in steps of 16 bytes at least), as a graph has a million lists and what
+    /// they do not use adds up. The head takes the place of two keys.
+    fn grown(capacity: u32) -> u32 {
+        let words = capacity.checked_add(3).filter(|&n| n < DELAYED);
+        let words = words.expect("fewer than 2^30 reverse deps");
+        let step = (words.next_power_of_two() / 8).max(4);
+        words.next_multiple_of(step) - 2
+    }
+
     /// The first key.
     ///
     /// # Safety
@@ -96,14 +106,7 @@ impl ReverseDepListRef {
         unsafe {
             let (len, capacity) = ((*list).len(), (*list).capacity);
             if len == capacity as usize {
-                // By a half: most lists stay short, and a graph has a million of them. A size
-                // of 16-byte steps, with the head's two words, fills the small size classes.
-                let grown = capacity.checked_add(capacity / 2 + 1);
-                let grown = grown
-                    .and_then(|n| n.checked_add(2)?.checked_next_multiple_of(4))
-                    .filter(|&n| n < DELAYED)
-                    .expect("fewer than 2^30 reverse deps")
-                    - 2;
+                let grown = ReverseDepList::grown(capacity);
                 let layout = ReverseDepList::layout(grown as usize);
                 self.0.release();
                 let Some(moved) = NonNull::new(

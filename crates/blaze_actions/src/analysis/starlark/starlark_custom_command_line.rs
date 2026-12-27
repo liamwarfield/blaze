@@ -53,6 +53,7 @@ use blaze_starlark::error::EvalErrorKind;
 use blaze_starlark::eval::{EvalOptions, frozen_into, with_evaluator};
 use blaze_starlark::label::LabelValue;
 use blaze_starlark::thread::{Phase, StarlarkEvents, ThreadContext};
+use blaze_starlark::value_code::ValueCode;
 use blaze_starlark::{EvalError, Location, StarlarkSemantics};
 use blaze_util::compact::{CompactArc, CompactBox};
 use blaze_util::thin_slice::ThinSlice;
@@ -410,9 +411,62 @@ enum Entry {
     Label(Label),
     FileRoot(CompactBox<FileRoot>),
     Starlark(CompactBox<StarlarkObject>),
+    /// Several of the values after a count.
+    Run(StarlarkRun),
     /// Java `SINGLE_FORMATTED_ARG_MARKER`.
     SingleFormattedArgMarker,
     RepositoryMapping(CompactBox<RepositoryMapping>),
+}
+
+/// Starlark values with one owner, which keeps them alive: the header, with the first value.
+///
+/// PORT: no Java counterpart (memory).
+type StarlarkRun = ThinSlice<ValueCode, OwnedFrozenValue>;
+
+/// The entries of the values of a list: a [`StarlarkRun`] for those in a row that have one owner
+/// and codes.
+fn push_values(arguments: &mut Vec<Entry>, list: &[ArgValue]) {
+    let mut i = 0;
+    while let Some(v) = list.get(i) {
+        if let ArgValue::Starlark(first) = v {
+            let codes: Vec<ValueCode> = list[i..]
+                .iter()
+                .map_while(|v| match v {
+                    ArgValue::Starlark(o) if o.value.owner() == first.value.owner() => {
+                        // SAFETY: the run keeps the owner.
+                        ValueCode::new(unsafe { o.value.unchecked_frozen_value() })
+                    }
+                    _ => None,
+                })
+                .collect();
+            if codes.len() > 1 {
+                i += codes.len();
+                arguments.push(Entry::Run(ThinSlice::with_header(
+                    first.value.clone(),
+                    codes,
+                )));
+                continue;
+            }
+        }
+        arguments.push(Entry::from_arg_value(v.clone()));
+        i += 1;
+    }
+}
+
+/// The `count` values whose entries begin at `argi`, which moves behind them.
+fn read_values(arguments: &[Entry], argi: &mut usize, count: usize) -> Vec<ArgValue> {
+    let mut values = Vec::with_capacity(count);
+    while values.len() < count {
+        match &arguments[*argi] {
+            Entry::Run(run) => values.extend(run.as_slice().iter().map(|code| {
+                let value = run.header().map(|_| code.get());
+                ArgValue::Starlark(CompactBox::new(StarlarkObject::new(value)))
+            })),
+            entry => values.push(entry.to_arg_value()),
+        }
+        *argi += 1;
+    }
+    values
 }
 
 const _: () = assert!(size_of::<Entry>() == 8 && size_of::<ArgValue>() == 8);
@@ -896,9 +950,7 @@ impl VectorArg {
                 // A count of 1 is encoded via the HAS_SINGLE_ARG feature.
                 arguments.push(Entry::Count(count as i32));
             }
-            for v in list {
-                arguments.push(Entry::from_arg_value(v.clone()));
-            }
+            push_values(arguments, list);
         }
         if let Some(arg_name) = &arg.arg_name {
             arguments.push(Entry::Str(intern_arg_str(arg_name)));
@@ -962,12 +1014,7 @@ impl VectorArg {
                 argi += 1;
                 c
             };
-            let values = arguments[argi..argi + count]
-                .iter()
-                .map(|e| e.to_arg_value())
-                .collect();
-            argi += count;
-            values
+            read_values(arguments, &mut argi, count)
         };
         let expanded_values =
             self.maybe_expand_directories(input_metadata_provider, original_values, path_mapper)?;
@@ -1182,16 +1229,12 @@ impl VectorArg {
                 argi += 1;
                 c
             };
-            let values: Vec<ArgValue> = arguments[argi..argi + count]
-                .iter()
-                .map(|e| e.to_arg_value())
-                .collect();
+            let values = read_values(arguments, &mut argi, count);
             let maybe_expanded_values = self.maybe_expand_directories(
                 input_metadata_provider,
                 values,
                 for_action_key(output_paths_mode),
             )?;
-            argi += count;
             if let Some(map_each) = map_each {
                 // TODO(b/160181927): If inputMetadataProvider == null (happens in the analysis
                 // phase) but expandDirectories is true, we run the map_each function on directory

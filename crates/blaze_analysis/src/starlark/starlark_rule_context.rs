@@ -2386,6 +2386,7 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
             rc.get_label().get_package_identifier(),
             rc.get_rule()
                 .get_package_metadata()
+                .repository
                 .repository_mapping
                 .clone(),
         );

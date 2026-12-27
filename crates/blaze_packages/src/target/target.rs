@@ -463,7 +463,7 @@ impl Target {
     pub fn get_display_form_label(&self) -> String {
         let label = self.get_label();
         let mapping = if label.get_repository().is_main() {
-            Some(&self.get_package_metadata().repository_mapping)
+            Some(&self.get_package_metadata().repository.repository_mapping)
         } else {
             None
         };
