@@ -117,7 +117,7 @@ impl PathFragment {
             return self;
         }
         PathFragment {
-            normalized_path: ThinStr::shared(&self.normalized_path),
+            normalized_path: self.normalized_path.into_shared(),
         }
     }
 

@@ -2640,3 +2640,47 @@ impl PreprocessedCommandLineBuilder {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use starlark::values::{FrozenHeap, FrozenValue};
+
+    use super::*;
+
+    fn owned(heap: FrozenHeap, values: &[FrozenValue]) -> Vec<ArgValue> {
+        let owner = heap.into_ref();
+        values
+            .iter()
+            // SAFETY: allocated on this heap.
+            .map(|v| unsafe { OwnedFrozenValue::new(owner.clone(), *v) })
+            .map(|v| ArgValue::Starlark(CompactBox::new(StarlarkObject::new(v))))
+            .collect()
+    }
+
+    /// The values of a list come back in order, whichever of them are kept together.
+    #[test]
+    fn a_list_of_values_of_several_heaps_is_read_back() {
+        let (a, b) = (FrozenHeap::new(), FrozenHeap::new());
+        let of_a: Vec<FrozenValue> = (0..5).map(|i| a.alloc((i, "a"))).collect();
+        // The largest number has no code.
+        let of_b = [b.alloc((1, "b")), b.alloc(7), b.alloc(i32::MAX), b.alloc(8)];
+        let mut list = owned(a, &of_a);
+        list.insert(3, ArgValue::from("text"));
+        list.extend(owned(b, &of_b));
+
+        let mut entries = vec![Entry::Count(list.len() as i32)];
+        push_values(&mut entries, &list);
+        entries.push(Entry::Count(-1));
+        // 3 of `a`, the text, 2 of `a`, 2 of `b`, the number without a code, the last.
+        assert_eq!(1 + 6 + 1, entries.len());
+        let expected = list.clone();
+        let arguments = Arguments::new(entries);
+        drop(list);
+
+        let entries = arguments.entries();
+        let mut argi = 1;
+        let count = entries[0].as_count() as usize;
+        assert!(expected == read_values(&entries, &mut argi, count));
+        assert_eq!(-1, entries[argi].as_count());
+    }
+}

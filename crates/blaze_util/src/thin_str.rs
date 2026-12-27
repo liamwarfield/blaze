@@ -41,15 +41,26 @@ impl ThinStr {
     /// A copy of a string that many objects hold (an argument, an attribute value): those that
     /// are not long are shared through a table of fixed size.
     pub fn shared(s: &str) -> ThinStr {
+        Self::shared_or(s, || ThinStr::new(s))
+    }
+
+    /// [`ThinStr::shared`] of a string without a tag that is there already: itself, if the table
+    /// has no equal one.
+    pub fn into_shared(self) -> ThinStr {
+        assert_eq!(0, self.tag(), "the strings of the table have no tag");
+        Self::shared_or(&self, || self.clone())
+    }
+
+    fn shared_or(s: &str, make: impl Fn() -> ThinStr) -> ThinStr {
         static TABLE: SharedTable<ThinStr, 64, 1024> = SharedTable::new();
         if s.len() > 256 {
-            return ThinStr::new(s);
+            return make();
         }
         TABLE.get_or_insert(
             crate::FastFixedState::default().hash_one(s),
             |existing| existing.as_str() == s,
             |existing| existing.header().refs.load(Ordering::Relaxed) as usize,
-            || ThinStr::new(s),
+            make,
         )
     }
 
