@@ -13,8 +13,8 @@
 
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
 
+use blaze_util::compact::SmallArc;
 use blaze_vfs::PathFragment;
 
 /// The parts of `com.google.devtools.build.lib.actions.Artifact` used here.
@@ -47,12 +47,12 @@ pub struct ArtifactRef(Handle);
 enum Handle {
     Real(blaze_actions::Artifact),
     /// Another implementation (tests).
-    Other(Arc<Box<dyn Artifact>>),
+    Other(SmallArc<Box<dyn Artifact>>),
 }
 
 impl ArtifactRef {
     pub fn new<A: Artifact + 'static>(artifact: A) -> ArtifactRef {
-        ArtifactRef(Handle::Other(Arc::new(Box::new(artifact))))
+        ArtifactRef(Handle::Other(SmallArc::new(Box::new(artifact))))
     }
 
     pub fn of(artifact: blaze_actions::Artifact) -> ArtifactRef {
@@ -119,7 +119,7 @@ impl PartialEq for ArtifactRef {
     fn eq(&self, other: &Self) -> bool {
         let same = match (&self.0, &other.0) {
             (Handle::Real(a), Handle::Real(b)) => blaze_actions::Artifact::ptr_eq(a, b),
-            (Handle::Other(a), Handle::Other(b)) => Arc::ptr_eq(a, b),
+            (Handle::Other(a), Handle::Other(b)) => SmallArc::ptr_eq(a, b),
             _ => false,
         };
         same || self.artifact_equals(&**other)

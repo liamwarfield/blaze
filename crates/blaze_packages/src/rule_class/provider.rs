@@ -16,8 +16,8 @@ pub enum ProviderKey {
     // Java: com/google/devtools/build/lib/packages/BuiltinProvider.java:122 BuiltinProvider.Key.Key
     // PORT: skipped, no caller in the Bazel binary: BuiltinProvider.Key.getProviderClass
     Builtin {
-        name: String,
-        provider_class: String,
+        name: &'static str,
+        provider_class: &'static str,
     },
     /// Java `StarlarkProvider.Key(BzlLoadValue.Key, exportedName)`.
     // PORT: the BzlLoadValue.Key is represented by the .bzl label; BzlLoadValue keys of one

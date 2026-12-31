@@ -164,7 +164,7 @@ impl<'a> TransitionApplier<'a> {
             // InterruptedException leaves the step as in Java.
             let Ok(options) = self
                 .transition
-                .apply_arc(self.from_configuration.get_options(), self.event_handler)
+                .apply_arc(&self.from_configuration.get_options(), self.event_handler)
             else {
                 return Err(Interrupted);
             };
@@ -174,7 +174,7 @@ impl<'a> TransitionApplier<'a> {
         let starlark_build_settings = StarlarkTransitionCache::get()
             .get_all_starlark_build_settings(
                 &self.transition,
-                &command_line_flag_aliases(self.from_configuration.get_options()),
+                &command_line_flag_aliases(&self.from_configuration.get_options()),
             );
         if starlark_build_settings.is_empty() {
             // Quick escape if transition doesn't use any Starlark build settings.
@@ -213,7 +213,7 @@ impl<'a> TransitionApplier<'a> {
             return Ok(self.run_after()); // There was an error.
         };
         let transitioned_options = match StarlarkTransitionCache::get().compute_if_absent_arc(
-            self.from_configuration.get_options(),
+            &self.from_configuration.get_options(),
             &self.transition,
             &build_settings_details_value,
             self.event_handler,

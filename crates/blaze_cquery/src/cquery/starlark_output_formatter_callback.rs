@@ -359,9 +359,10 @@ fn to_providers_dict_for_query<'v>(
     let heap = module.heap();
     let mut dict = IndexMap::new();
     for (key, instance) in providers.entries() {
-        let value = match &instance {
-            ProviderInstance::Info(v) | ProviderInstance::Legacy(v) => Some(info_value(module, v)),
-            ProviderInstance::Native(p) => native_provider_value(&**p, heap),
+        let value = match (instance.starlark_value(), &instance) {
+            (Some(v), _) => Some(info_value(module, &v)),
+            (None, ProviderInstance::Native(p)) => native_provider_value(&**p, heap),
+            (None, _) => None,
         };
         try_add_provider_for_query(&mut dict, &key, value);
     }
@@ -416,7 +417,7 @@ fn try_add_provider_for_query<'v>(
                 exported_name,
             } => format!("{extension_label}%{exported_name}"),
             // BuiltinProvider.Key.toString(): the provider's name.
-            ProviderKey::Builtin { name, .. } => name.clone(),
+            ProviderKey::Builtin { name, .. } => (*name).to_owned(),
         },
         ProviderMapKey::Class(_) => {
             // aClass.getSimpleName(): the class of a native provider is only known from its

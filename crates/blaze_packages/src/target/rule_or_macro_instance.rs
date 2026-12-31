@@ -2,6 +2,7 @@
 //! symbolic macro instances ([`AttributeContainer`]) and the abstract base class as the trait
 //! [`RuleOrMacroInstance`].
 
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use blaze_cmdline::Label;
@@ -9,6 +10,7 @@ use blaze_events::EventHandler;
 use blaze_util::compact::CompactBox;
 use blaze_util::compact::CompactOnce;
 use blaze_util::compact::SmallArc;
+use blaze_util::shared_table::SharedTable;
 use blaze_util::thin_slice::ThinSlice;
 use blaze_util::thin_str::ThinStr;
 
@@ -74,6 +76,35 @@ enum FrozenAttr {
 
 const _: () = assert!(std::mem::size_of::<FrozenAttr>() == 8);
 
+/// The attribute values that several targets have in common, which they share.
+///
+/// PORT: no Java counterpart (memory): Java's `Interner`s share labels and strings only.
+type SharedValues<T> = SharedTable<T, 64, 256>;
+
+fn shared_list<T: PartialEq + Hash>(
+    values: &SharedValues<ThinSlice<T>>,
+    list: ThinSlice<T>,
+) -> ThinSlice<T> {
+    values.get_or_insert(
+        blaze_util::FastFixedState::default().hash_one(&list),
+        |other| *other == list,
+        ThinSlice::holders,
+        || list.clone(),
+    )
+}
+
+fn shared_selectors(list: Arc<BuildTypeSelectorList>) -> SmallArc<BuildTypeSelectorList> {
+    static LISTS: SharedValues<SmallArc<BuildTypeSelectorList>> = SharedTable::new();
+    let mut hasher = blaze_util::FastFixedState::default().build_hasher();
+    list.hash_same(&mut hasher);
+    LISTS.get_or_insert(
+        hasher.finish(),
+        |other| other.is_same(&list),
+        |held| Arc::strong_count(&held.as_arc()),
+        || Arc::clone(&list).into(),
+    )
+}
+
 impl FrozenAttr {
     #[inline]
     fn key(&self) -> AttrKey {
@@ -103,6 +134,8 @@ impl FrozenAttr {
     }
 
     fn from_slot(slot: Slot) -> Self {
+        static STRING_LISTS: SharedValues<ThinSlice<ThinStr>> = SharedTable::new();
+        static LABEL_LISTS: SharedValues<ThinSlice<Label>> = SharedTable::new();
         let key = AttrKey(slot.index | if slot.explicit { EXPLICIT } else { 0 });
         let Some(value) = slot.value else {
             return FrozenAttr::Null(key);
@@ -114,11 +147,14 @@ impl FrozenAttr {
             AttrValue::Label(v) => FrozenAttr::Label(key, v),
             AttrValue::String(v) => FrozenAttr::String(key, ThinStr::shared(&v)),
             AttrValue::StringList(v) => {
-                FrozenAttr::StringList(key, v.iter().map(|s| ThinStr::shared(s)).collect())
+                let list = v.iter().map(|s| ThinStr::shared(s)).collect();
+                FrozenAttr::StringList(key, shared_list(&STRING_LISTS, list))
             }
             AttrValue::IntList(v) => FrozenAttr::IntList(key, ThinSlice::new(v)),
-            AttrValue::LabelList(v) => FrozenAttr::LabelList(key, ThinSlice::new(v)),
-            AttrValue::SelectorList(v) => FrozenAttr::SelectorList(key, v.into()),
+            AttrValue::LabelList(v) => {
+                FrozenAttr::LabelList(key, shared_list(&LABEL_LISTS, ThinSlice::new(v)))
+            }
+            AttrValue::SelectorList(v) => FrozenAttr::SelectorList(key, shared_selectors(v)),
             other => FrozenAttr::Other(key, CompactBox::new(other)),
         }
     }

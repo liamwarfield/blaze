@@ -621,12 +621,20 @@ impl PackageLookupFunction {
             == CrossRepositoryLabelViolationStrategy::Error
         {
             // Is this path part of a local repository?
-            let current_path = RootedPath::to_rooted_path(
-                package_path_entry.clone(),
-                &build_file_fragment
-                    .get_parent_directory()
-                    .expect("a build file has a parent directory"),
-            );
+            // PORT: the parent of the build file's path; the package's own fragment where it is
+            // that one, which is kept once then (memory).
+            let current_path = match build_file_name {
+                BuildFileName::Build | BuildFileName::BuildDotBazel => RootedPath::to_rooted_path(
+                    package_path_entry.clone(),
+                    package_identifier.get_package_fragment(),
+                ),
+                _ => RootedPath::to_rooted_path(
+                    package_path_entry.clone(),
+                    &build_file_fragment
+                        .get_parent_directory()
+                        .expect("a build file has a parent directory"),
+                ),
+            };
             let repository_lookup_key = LocalRepositoryLookupKey::key(current_path.clone());
 
             let local_repository = match env

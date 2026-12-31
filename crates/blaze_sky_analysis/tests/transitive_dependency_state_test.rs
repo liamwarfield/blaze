@@ -123,6 +123,30 @@ fn aspect_packages_are_sorted() {
     }
 }
 
+/// Targets with equal packages have the same set only if it is of one package: a builder takes a
+/// set once, and the structure of the result is in the keys of the repo mapping manifest actions,
+/// which are those of Bazel.
+///
+/// PORT: no Java counterpart (the sharing is Blaze's).
+#[test]
+fn equal_sets_of_several_packages_stay_apart() {
+    let packages = create_fake_package_metadata_list(2, &new_rng());
+    let set_of = |packages: &[Arc<PackageMetadata>]| {
+        let mut state = new_transitive_state();
+        for pkg in packages {
+            state.update_transitive_packages(pkg);
+        }
+        state.transitive_packages().unwrap()
+    };
+    assert_eq!(
+        set_of(&packages[..1]).identity(),
+        set_of(&packages[..1]).identity()
+    );
+    let (a, b) = (set_of(&packages), set_of(&packages));
+    assert_eq!(a.to_list(), b.to_list());
+    assert_ne!(a.identity(), b.identity());
+}
+
 /// The expected list: each metadata as the state stores it (see the module comment).
 fn wrap_all(packages: &[Arc<PackageMetadata>]) -> Vec<RepoMappingPackageMetadata> {
     packages

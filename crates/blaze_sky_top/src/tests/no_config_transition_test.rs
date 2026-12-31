@@ -212,8 +212,8 @@ transition_features_rule(
     let key1 = parent1
         .get_configuration_key()
         .expect("NullPointerException: no configuration key");
-    let core_options = key1
-        .get_options()
+    let options = key1.get_options();
+    let core_options = options
         .get::<CoreOptions>()
         .expect("NullPointerException: no CoreOptions");
     let _default_features: &Vec<String> = &core_options.default_features;

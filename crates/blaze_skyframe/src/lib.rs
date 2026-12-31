@@ -251,6 +251,7 @@ mod in_memory_graph;
 mod in_memory_node_entry;
 mod incremental_in_memory_node_entry;
 mod invalidation;
+mod key_or_list;
 mod node_entry;
 mod node_entry_visitor;
 mod non_incremental_in_memory_node_entry;
@@ -474,19 +475,33 @@ impl<K: Key> DynKey for K {
 
 #[repr(C)]
 struct ThinKeyHeader {
+    /// The first word: see `key_or_list`.
     refcount: std::sync::atomic::AtomicU32,
     /// The hash of the key ([`SkyKey`]'s `Hash`), computed once.
     ///
     /// PORT: performance; Java caches it per key class (`AbstractSkyKey.WithCachedHashCode`,
     /// `ActionLookupKey`'s key classes). With a 32-bit count it takes no space.
     hash: u32,
-    vtable: &'static KeyVTable,
+    /// Of four bytes, so that a key that is one word itself fits into 16 with the header.
+    vtable: Compact<KeyVTable>,
 }
 
+impl ThinKeyHeader {
+    #[inline]
+    fn vtable(&self) -> &'static KeyVTable {
+        // SAFETY: made from a `&'static KeyVTable` in `SkyKey::new`, and never released.
+        unsafe { self.vtable.get().as_ref() }
+    }
+}
+
+/// Aligned as [`Compact`] wants the addresses.
+#[repr(align(16))]
 struct KeyVTable {
     drop_fn: unsafe fn(std::ptr::NonNull<ThinKeyHeader>),
     as_dyn: unsafe fn(std::ptr::NonNull<ThinKeyHeader>) -> *const dyn DynKey,
 }
+
+const _: () = assert!(size_of::<ThinKeyHeader>() == 12);
 
 #[repr(C)]
 struct ThinKeyInner<K> {
@@ -518,6 +533,7 @@ unsafe fn thin_key_as_dyn<K: Key>(ptr: std::ptr::NonNull<ThinKeyHeader>) -> *con
 /// key is an object reference; here the refcount, a vtable of the key type's equality, hashing
 /// and formatting, and the key share one allocation behind a thin pointer. Keys compare by value
 /// (`Key` impls), as Java's `equals`.
+#[repr(transparent)]
 pub struct SkyKey(Compact<ThinKeyHeader>);
 
 // SAFETY: Every stored `K: Key` is `Send + Sync + 'static`, and the allocation is immutable.
@@ -548,7 +564,7 @@ impl Drop for SkyKey {
             return;
         }
         std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
-        let drop_fn = self.header().vtable.drop_fn;
+        let drop_fn = self.header().vtable().drop_fn;
         // SAFETY: this was the last holder of the allocation.
         unsafe {
             let allocation = self.0.get();
@@ -559,6 +575,29 @@ impl Drop for SkyKey {
 }
 
 impl SkyKey {
+    /// The pointer to the key's allocation, whose first word is the count of holders; this
+    /// holder is not given up.
+    pub(crate) fn into_compact(self) -> Compact<std::sync::atomic::AtomicU32> {
+        std::mem::ManuallyDrop::new(self).0.cast()
+    }
+
+    /// The inverse of [`Self::into_compact`].
+    ///
+    /// # Safety
+    /// The pointer came from there, and its holder is taken back once.
+    pub(crate) unsafe fn from_compact(ptr: Compact<std::sync::atomic::AtomicU32>) -> SkyKey {
+        SkyKey(ptr.cast())
+    }
+
+    /// [`Self::from_compact`], with the holder left where it is.
+    ///
+    /// # Safety
+    /// The pointer came from [`Self::into_compact`].
+    pub(crate) unsafe fn from_compact_ref(ptr: &Compact<std::sync::atomic::AtomicU32>) -> &SkyKey {
+        // SAFETY: a `Compact` is one word whatever it points to, and a `SkyKey` is a `Compact`.
+        unsafe { &*std::ptr::from_ref(ptr).cast() }
+    }
+
     #[inline]
     fn header(&self) -> &ThinKeyHeader {
         // SAFETY: the allocation lives while a holder does.
@@ -591,7 +630,7 @@ impl SkyKey {
             header: ThinKeyHeader {
                 refcount: std::sync::atomic::AtomicU32::new(1),
                 hash: (hash ^ (hash >> 32)) as u32,
-                vtable,
+                vtable: Compact::new(vtable.into()),
             },
             key,
         });
@@ -610,7 +649,7 @@ impl SkyKey {
     #[inline]
     fn as_dyn(&self) -> &dyn DynKey {
         // SAFETY: `self.0` points to a live `ThinKeyInner<K>` while `self` is borrowed.
-        unsafe { &*(self.header().vtable.as_dyn)(self.0.get()) }
+        unsafe { &*(self.header().vtable().as_dyn)(self.0.get()) }
     }
 
     // Java: com/google/devtools/build/skyframe/SkyKey.java:42 SkyKey.functionName

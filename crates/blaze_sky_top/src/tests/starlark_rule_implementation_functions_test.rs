@@ -1136,8 +1136,8 @@ fn runfiles_artifact_strings(v: starlark::values::Value<'_>) -> Vec<String> {
 /// `DefaultInfo.PROVIDER.getKey()`.
 fn default_info_key() -> blaze_packages::rule_class::provider::ProviderKey {
     blaze_packages::rule_class::provider::ProviderKey::Builtin {
-        name: "DefaultInfo".to_string(),
-        provider_class: "DefaultInfo".to_string(),
+        name: "DefaultInfo",
+        provider_class: "DefaultInfo",
     }
 }
 

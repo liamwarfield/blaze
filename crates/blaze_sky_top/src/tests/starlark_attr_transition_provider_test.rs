@@ -182,7 +182,7 @@ fn with_key_dummy_test_options<R>(
     let key = target
         .get_configuration_key()
         .expect("NullPointerException: no configuration key");
-    f(dummy_test_options_of(key.get_options()))
+    f(dummy_test_options_of(&key.get_options()))
 }
 
 /// `options.get(DummyTestOptions.class)`.

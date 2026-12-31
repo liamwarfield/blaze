@@ -5,23 +5,32 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use blaze_util::compact::{BorrowedArc, SmallArc};
+
 use crate::build_options::BuildOptions;
 
 // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKey.java:29 BuildConfigurationKey
 /// `SkyKey` for `BuildConfigurationValue`.
 #[derive(Clone)]
 pub struct BuildConfigurationKey {
-    options: Arc<BuildOptions>,
+    options: SmallArc<BuildOptions>,
 }
 
 impl BuildConfigurationKey {
     // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKey.java:39 BuildConfigurationKey.create
     pub fn create(options: Arc<BuildOptions>) -> Self {
-        BuildConfigurationKey { options }
+        BuildConfigurationKey {
+            options: options.into(),
+        }
     }
 
     // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKey.java:49 BuildConfigurationKey.getOptions
-    pub fn get_options(&self) -> &Arc<BuildOptions> {
+    pub fn get_options(&self) -> BorrowedArc<'_, BuildOptions> {
+        self.options.as_arc()
+    }
+
+    /// [`Self::get_options`], borrowed from the key itself.
+    pub fn options(&self) -> &BuildOptions {
         &self.options
     }
 

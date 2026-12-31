@@ -272,7 +272,7 @@ fn mkdir_for_tree_artifact(
             e
         );
         env.listener().handle(&Event::error_at(
-            Some(action_for_failure.get_owner().get_location().clone()),
+            Some(action_for_failure.get_owner().get_location()),
             error_message.clone(),
         ));
         // We could throw this as an IOException and expect our callers to catch and reprocess

@@ -1605,8 +1605,8 @@ mod mapping_cache_tests {
         let options = Arc::new(BuildOptions::builder().add_fragment_options(&po).build());
         let k1 = mapping.map_arc(&options).expect("map_arc");
         let k2 = mapping.map_arc(&options).expect("map_arc cached");
-        assert!(Arc::ptr_eq(k1.get_options(), &options));
-        assert!(Arc::ptr_eq(k2.get_options(), &options));
+        assert!(Arc::ptr_eq(&k1.get_options(), &options));
+        assert!(Arc::ptr_eq(&k2.get_options(), &options));
         assert_eq!(k1, k2);
 
         // When `platforms` is empty, map_arc computes default platform once and caches the key.
@@ -1619,10 +1619,10 @@ mod mapping_cache_tests {
         let d2 = mapping
             .map_arc(&default_options)
             .expect("map_arc default cached");
-        assert!(Arc::ptr_eq(d1.get_options(), d2.get_options()));
+        assert!(Arc::ptr_eq(&d1.get_options(), &d2.get_options()));
 
         mapping.clear_mapping_cache();
         let k3 = mapping.map_arc(&options).expect("map_arc after clear");
-        assert!(Arc::ptr_eq(k3.get_options(), &options));
+        assert!(Arc::ptr_eq(&k3.get_options(), &options));
     }
 }

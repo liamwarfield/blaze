@@ -371,6 +371,7 @@ impl<'a> LocationExpander<'a> {
             rule_context
                 .get_rule()
                 .get_package_metadata()
+                .repository
                 .repository_mapping
                 .clone(),
             rule_context.get_workspace_name().to_owned(),
@@ -529,6 +530,7 @@ impl LocationTemplateContext {
             repository_mapping: rule_context
                 .get_rule()
                 .get_package_metadata()
+                .repository
                 .repository_mapping
                 .clone(),
             windows_path,

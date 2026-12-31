@@ -5,7 +5,7 @@ use std::sync::Arc;
 use blaze_starlark::Location;
 use blaze_starlark::error::StackEntry;
 use indexmap::IndexMap;
-use starlark::values::FrozenHeap;
+use starlark::values::Heap;
 use starlark::values::Value;
 
 use crate::package::NameConflictException;
@@ -119,40 +119,38 @@ pub fn create_rule<'v>(
 
     // Add the generator_name attribute.
     let generator_name = get_generator_name(target_definition_context, attribute_values, callstack);
-    // PORT: Java puts a java.lang.String into the attribute map; a Starlark value needs a heap.
-    // The rule copies the string (`AttrValue::String`), so the heap lives for this call only
-    // (declared before the map that holds the value, so it is dropped after it).
-    let generator_name_heap = FrozenHeap::new();
-    // Don't bother copying anything if nothing changed.
-    let processed_attributes_owned;
-    let processed_attributes = match generator_name {
-        Some(generator_name) => {
-            // Java: ImmutableMap.Builder.buildKeepingLast (the key is new, see getGeneratorName).
-            let mut values = attribute_values.attribute_values.clone();
-            values.insert(
-                "generator_name".to_owned(),
-                generator_name_heap
-                    .alloc_str(&generator_name)
-                    .to_frozen_value()
-                    .to_value(),
-            );
-            processed_attributes_owned = BuildLangTypedAttributeValuesMap::new(values);
-            &processed_attributes_owned
-        }
-        None => attribute_values,
-    };
-
     // The raw stack is of the form [<toplevel>@BUILD:1, macro@lib.bzl:1, cc_library@<builtin>].
     // Pop the innermost frame for the rule, since it's obvious.
     let callstack = &callstack[..callstack.len() - 1]; // pop
 
-    match rule_class.create_rule(
-        target_definition_context,
-        label,
-        processed_attributes,
-        fail_on_unknown_attributes,
-        callstack,
-    ) {
+    let create_rule = |processed_attributes: &BuildLangTypedAttributeValuesMap<'v>| {
+        rule_class.create_rule(
+            target_definition_context,
+            label,
+            processed_attributes,
+            fail_on_unknown_attributes,
+            callstack,
+        )
+    };
+    let created = match generator_name {
+        // PORT: Java puts a java.lang.String into the attribute map; a Starlark value needs a
+        // heap. The rule copies the string (`AttrValue::String`), so the heap lives for this
+        // call only.
+        Some(generator_name) => Heap::temp(|heap| {
+            let value = heap.alloc_str(&generator_name).to_value();
+            // SAFETY: only the lifetime changes. The value is in `processed_attributes` only,
+            // which is dropped before the heap; `create_rule` keeps no value of the map (what it
+            // returns has no lifetime).
+            let value = unsafe { std::mem::transmute::<Value<'_>, Value<'v>>(value) };
+            // Java: ImmutableMap.Builder.buildKeepingLast (the key is new, see getGeneratorName).
+            let mut values = attribute_values.attribute_values.clone();
+            values.insert("generator_name".to_owned(), value);
+            create_rule(&BuildLangTypedAttributeValuesMap::new(values))
+        }),
+        // Don't bother copying anything if nothing changed.
+        None => create_rule(attribute_values),
+    };
+    match created {
         Ok(rule) => Ok(rule),
         // Java: InterruptedException is not caught (RuleFactory.createRule throws it).
         Err(crate::rule_class::RuleClassCreateRuleError::Interrupted) => {

@@ -6,6 +6,8 @@ use std::sync::{Arc, LazyLock};
 
 use blaze_collect::{NestedSet, NestedSetBuilder, Order};
 use blaze_packages::target::{PackageGroupContents, PackageSpecification};
+use blaze_util::compact::SmallArc;
+use parking_lot::RwLock;
 
 use crate::provider_map::TransitiveInfoProvider;
 
@@ -63,6 +65,16 @@ pub struct VisibilityProviderData {
 }
 
 impl VisibilityProviderData {
+    /// The data of `visibility`, shared by the targets that have that set.
+    // PORT: no Java counterpart (performance): in Java the target has the set itself.
+    pub fn shared(visibility: Visibility) -> SmallArc<VisibilityProviderData> {
+        static LAST: [LastShared<VisibilityProviderData>; PLACES] =
+            [const { RwLock::new(None) }; PLACES];
+        shared(&LAST, visibility, 0, |visibility| {
+            VisibilityProviderData::new(visibility)
+        })
+    }
+
     pub fn new(visibility: Visibility) -> VisibilityProviderData {
         VisibilityProviderData { visibility }
     }
@@ -98,6 +110,32 @@ pub fn private_visibility() -> Visibility {
     PRIVATE_VISIBILITY.clone()
 }
 
+const PLACES: usize = 64;
+
+/// The object last made for one of the sets, or `variant`s of a set, that have this place.
+type LastShared<T> = RwLock<Option<(Visibility, u8, SmallArc<T>)>>;
+
+/// The object of `visibility` that `places` has, else a new one, which takes its place. Most
+/// targets have the public or the private set, or that of the target before them.
+fn shared<T>(
+    places: &'static [LastShared<T>; PLACES],
+    visibility: Visibility,
+    variant: u8,
+    make: impl FnOnce(Visibility) -> T,
+) -> SmallArc<T> {
+    let place = &places[(visibility.identity() as usize ^ usize::from(variant) << 5) % PLACES];
+    if let Some((set, of_variant, object)) = &*place.read()
+        && *of_variant == variant
+        && *set == visibility
+    {
+        return object.clone();
+    }
+    let object = SmallArc::new(make(visibility.clone()));
+    // The object that was here is dropped after the lock.
+    let _old = place.write().replace((visibility, variant, object.clone()));
+    object
+}
+
 /// Provider class for configured targets that have a visibility.
 // Java: com/google/devtools/build/lib/analysis/VisibilityProvider.java:30 VisibilityProvider
 // Java: com/google/devtools/build/lib/analysis/VisibilityProviderImpl.java:24 VisibilityProviderImpl
@@ -117,6 +155,22 @@ impl VisibilityProvider {
             visibility,
             is_created_in_symbolic_macro,
         }
+    }
+
+    /// The provider of a target of its own class, shared by the targets it is the same for.
+    // PORT: no Java counterpart (performance): in Java the target is its provider.
+    pub fn shared(
+        visibility: Visibility,
+        is_created_in_symbolic_macro: bool,
+    ) -> SmallArc<VisibilityProvider> {
+        static LAST: [LastShared<VisibilityProvider>; PLACES] =
+            [const { RwLock::new(None) }; PLACES];
+        shared(
+            &LAST,
+            visibility,
+            u8::from(is_created_in_symbolic_macro),
+            |visibility| VisibilityProvider::new(visibility, is_created_in_symbolic_macro),
+        )
     }
 
     /// Returns the visibility specification, as determined by the `visibility` attribute and the
@@ -155,5 +209,27 @@ mod tests {
         assert!(private_visibility().is_empty());
         // Java constants are singletons.
         assert!(public_visibility() == public_visibility());
+    }
+
+    #[test]
+    fn targets_share_the_objects_of_a_visibility() {
+        for in_macro in [false, true] {
+            let a = VisibilityProvider::shared(public_visibility(), in_macro);
+            assert!(a.get_visibility() == &public_visibility());
+            assert_eq!(a.is_created_in_symbolic_macro(), in_macro);
+        }
+        let set = || {
+            NestedSetBuilder::create(
+                Order::STABLE_ORDER,
+                [PackageGroupContentsRef::new(PackageGroupContents::create(
+                    &[],
+                ))],
+            )
+        };
+        for set in (0..3 * PLACES).map(|_| set()) {
+            let provider = VisibilityProvider::shared(set.clone(), false);
+            assert!(provider.get_visibility() == &set);
+            assert!(VisibilityProviderData::shared(set.clone()).visibility == set);
+        }
     }
 }

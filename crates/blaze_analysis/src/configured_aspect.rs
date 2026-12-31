@@ -20,7 +20,7 @@ use crate::info::info_provider_key;
 use crate::provider_map::{
     TransitiveInfoProvider, TransitiveInfoProviderMap, TransitiveInfoProviderMapBuilder,
 };
-use crate::providers::output_group_info::{self, OutputGroupInfo};
+use crate::providers::output_group_info::OutputGroupInfo;
 use crate::providers::required_config_fragments_provider::RequiredConfigFragmentsProvider;
 use crate::rule::actions_util::{self, AssignOwnersError};
 use crate::rule::config_util;
@@ -279,7 +279,7 @@ impl<'a> ConfiguredAspectBuilder<'a> {
                 );
             }
             let info = OutputGroupInfo::from_builders(&self.output_group_builders);
-            self.add_declared_provider(output_group_info::freeze(info));
+            self.providers.put_output_groups(info);
         }
 
         // Only add {@link ExtraActionProvider} if extra action listeners are applied

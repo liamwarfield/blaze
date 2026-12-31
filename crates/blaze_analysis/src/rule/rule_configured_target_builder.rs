@@ -250,7 +250,7 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
 
         if !self.output_group_builders.is_empty() {
             let info = OutputGroupInfo::from_builders(&self.output_group_builders);
-            self.add_native_declared_provider(output_group_info::freeze(info));
+            self.providers_builder.put_output_groups(info);
         }
 
         if config_util::evaluating_for_analysis_test(&configuration) {
@@ -504,11 +504,11 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
                 && !attribute.is_implicit()
                 && attribute.get_type().get_label_class() == LabelClass::Dependency
             {
-                for output_group in
-                    rule_context.get_prerequisites_infos(&attribute_name, &OUTPUT_GROUP_INFO.key())
-                {
-                    let info =
-                        downcast_info::<OutputGroupInfo>(&output_group).expect("OutputGroupInfo");
+                for prerequisite in rule_context.get_prerequisites(&attribute_name) {
+                    let Some(info) = crate::configuredtargets::get_output_groups(&prerequisite)
+                    else {
+                        continue;
+                    };
                     let validation_artifacts = info.get_output_group(output_group_info::VALIDATION);
                     if !validation_artifacts.is_empty() {
                         consumer(validation_artifacts);
@@ -601,12 +601,10 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
         }
         let instrumented_files = self
             .providers_builder
-            .get_info(&INSTRUMENTED_FILES_INFO.key())
-            .cloned();
+            .get_info(&INSTRUMENTED_FILES_INFO.key());
         let execution_info = self
             .providers_builder
-            .get_info(&crate::test::execution_info::EXECUTION_INFO.key())
-            .cloned();
+            .get_info(&crate::test::execution_info::EXECUTION_INFO.key());
         let mut test_action_builder = TestActionBuilder::new(rule_context);
         test_action_builder.set_instrumented_files(instrumented_files);
         test_action_builder
@@ -779,11 +777,11 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
 pub fn rule_configured_target_base(rule_context: &RuleContext) -> ConfiguredTargetBase {
     ConfiguredTargetBase {
         lookup_key: rule_context.get_owner().clone(),
-        visibility: Some(blaze_util::compact::SmallArc::new(
-            crate::providers::visibility::VisibilityProviderData::new(
+        visibility: Some(
+            crate::providers::visibility::VisibilityProviderData::shared(
                 rule_context.get_visibility().clone(),
             ),
-        )),
+        ),
     }
 }
 

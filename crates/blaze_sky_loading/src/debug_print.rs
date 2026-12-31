@@ -972,7 +972,7 @@ fn java_optional_string(o: &Option<String>) -> String {
 fn package_metadata_to_string(m: &blaze_packages::package::PackageMetadata) -> String {
     use blaze_packages::package::ConfigSettingVisibilityPolicy as P;
     // Enum.toString, or null.
-    let policy = match m.config_setting_visibility_policy {
+    let policy = match m.repository.config_setting_visibility_policy {
         None => "null",
         Some(P::LegacyOff) => "LEGACY_OFF",
         Some(P::DefaultPublic) => "DEFAULT_PUBLIC",
@@ -985,12 +985,12 @@ fn package_metadata_to_string(m: &blaze_packages::package::PackageMetadata) -> S
         m.package_identifier,
         m.build_filename,
         m.build_file_label,
-        m.workspace_name,
-        m.repository_mapping,
-        java_optional_string(&m.associated_module_name),
-        java_optional_string(&m.associated_module_version),
+        m.repository.workspace_name,
+        m.repository.repository_mapping,
+        java_optional_string(&m.repository.associated_module_name),
+        java_optional_string(&m.repository.associated_module_version),
         policy,
-        m.succinct_target_not_found_errors,
+        m.repository.succinct_target_not_found_errors,
         m.source_root
     )
 }

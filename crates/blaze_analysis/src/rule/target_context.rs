@@ -87,6 +87,7 @@ impl TargetContext {
             self.get_label().get_package_identifier(),
             self.target
                 .get_package_metadata()
+                .repository
                 .repository_mapping
                 .clone(),
         )

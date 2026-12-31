@@ -203,7 +203,7 @@ impl TargetDefinitionContext {
     ) -> TargetDefinitionContext {
         let label_converter = Arc::new(LabelConverter::new(
             &metadata.package_identifier,
-            metadata.repository_mapping.clone(),
+            metadata.repository.repository_mapping.clone(),
         ));
         let mut context = TargetDefinitionContext {
             metadata: metadata.clone(),
@@ -420,12 +420,15 @@ impl TargetDefinitionContext {
 
     // Java: com/google/devtools/build/lib/packages/TargetDefinitionContext.java:443 TargetDefinitionContext.getAssociatedModuleName
     pub fn get_associated_module_name(&self) -> Option<&str> {
-        self.metadata.associated_module_name.as_deref()
+        self.metadata.repository.associated_module_name.as_deref()
     }
 
     // Java: com/google/devtools/build/lib/packages/TargetDefinitionContext.java:452 TargetDefinitionContext.getAssociatedModuleVersion
     pub fn get_associated_module_version(&self) -> Option<&str> {
-        self.metadata.associated_module_version.as_deref()
+        self.metadata
+            .repository
+            .associated_module_version
+            .as_deref()
     }
 
     // Java: com/google/devtools/build/lib/packages/TargetDefinitionContext.java:456 TargetDefinitionContext.getLabelConverter

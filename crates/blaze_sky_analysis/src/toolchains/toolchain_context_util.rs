@@ -213,7 +213,7 @@ fn get_per_exec_group_execution_platform_constraints(
     let metadata = rule.get_package_metadata();
     let package_context = LabelPackageContext::of(
         &metadata.package_identifier,
-        metadata.repository_mapping.clone(),
+        metadata.repository.repository_mapping.clone(),
     );
     let display_form_label = display_form_label(rule);
     let declared_exec_groups = rule.get_rule_class_object().get_declared_exec_groups();
@@ -255,7 +255,7 @@ fn get_per_exec_group_execution_platform_constraints(
                     for t in toolchain_types {
                         let s = t
                             .toolchain_type
-                            .get_display_form(Some(&metadata.repository_mapping));
+                            .get_display_form(Some(&metadata.repository.repository_mapping));
                         if !suggested_labels.contains(&s) {
                             suggested_labels.push(s);
                         }
@@ -292,7 +292,7 @@ fn get_per_exec_group_execution_platform_constraints(
 fn display_form_label(rule: &Rule) -> String {
     let label = rule.get_label();
     let mapping = if label.get_repository().is_main() {
-        Some(&rule.get_package_metadata().repository_mapping)
+        Some(&rule.get_package_metadata().repository.repository_mapping)
     } else {
         None
     };

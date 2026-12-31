@@ -92,6 +92,7 @@ impl RuleConfiguredTargetFactory for GenQuery {
                 rule_context
                     .get_rule()
                     .get_package_metadata()
+                    .repository
                     .repository_mapping
                     .clone(),
             ))
@@ -369,7 +370,10 @@ fn do_query(
     let target_parser = TargetPatternParser::new(
         PathFragment::empty_fragment(),
         rule_context.get_repository().clone(),
-        rule.get_package_metadata().repository_mapping.clone(),
+        rule.get_package_metadata()
+            .repository
+            .repository_mapping
+            .clone(),
     );
     let label_filter = LabelFilter::Predicate(package_provider.get_valid_target_predicate());
     let event_handler = get_event_handler(rule_context);

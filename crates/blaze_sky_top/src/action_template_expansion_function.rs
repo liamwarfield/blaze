@@ -135,7 +135,7 @@ impl ActionTemplateExpansionFunction {
             Ok(a) => actions = a,
             Err(ExpansionError::ActionExecution(e)) => {
                 env.listener().handle(&Event::error_at(
-                    Some(action_template.get_owner().get_location().clone()),
+                    Some(action_template.get_owner().get_location()),
                     format!("{} failed: {}", action_template.describe(), e.get_message()),
                 ));
                 return Err(action_template_expansion_function_exception(

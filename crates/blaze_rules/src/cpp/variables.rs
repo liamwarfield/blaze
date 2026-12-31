@@ -91,11 +91,11 @@ pub fn to_variable_object<'v>(v: Value<'v>, heap: Heap<'v>) -> starlark::Result<
         )));
     }
     // Java: `default -> (VariableValue) o`.
-    Ok(VariableObject::Value(Box::new(VariableValue::Custom(
-        Arc::new(UnwrappableValue {
+    Ok(VariableObject::Value(blaze_util::compact::CompactBox::new(
+        VariableValue::Custom(Arc::new(UnwrappableValue {
             java_type: v.get_type().to_owned(),
-        }),
-    ))))
+        })),
+    )))
 }
 
 fn iterable<'v>(

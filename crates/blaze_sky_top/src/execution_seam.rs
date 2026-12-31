@@ -27,7 +27,6 @@ use blaze_analysis::configured_target::ConfiguredTarget;
 use blaze_analysis::configured_target_key::{CONFIGURED_TARGET, ConfiguredTargetKey};
 use blaze_analysis::configured_target_value::ConfiguredTargetValue;
 use blaze_analysis::configuredtargets::{get_files_to_run_provider, get_rule_class_string};
-use blaze_analysis::info::downcast_info;
 use blaze_analysis::providers::file_provider::FileProvider;
 use blaze_analysis::providers::output_group_info::{
     self, DEFAULT, HIDDEN_OUTPUT_GROUP_PREFIX, OutputGroupInfo, ValidationMode,
@@ -40,7 +39,7 @@ use blaze_cmdline::{Label, RepositoryMapping, TargetPatternParser, TargetPattern
 use blaze_collect::{NestedSet, NestedSetBuilder};
 use blaze_events::{Event, ExtendedEventHandler};
 use blaze_optdefs::command::build_request_options::BuildRequestOptions;
-use blaze_packages::starlark_defs::builtin_providers::{DEFAULT_INFO, OUTPUT_GROUP_INFO};
+use blaze_packages::starlark_defs::builtin_providers::DEFAULT_INFO;
 use blaze_packages::target::target_utils;
 use blaze_packages::target::{InputFile, OutputFile, Target};
 use blaze_sky_exec::analysis_seam::{
@@ -1098,12 +1097,9 @@ pub fn get_all_artifacts_to_build(
     target: &ConfiguredTarget,
 ) -> IndexMap<String, NestedSet<Artifact>> {
     // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:173 OutputGroupInfo.get
-    let output_group_info_value = target.get(&OUTPUT_GROUP_INFO.key());
-    let output_group_info: Option<&OutputGroupInfo> = output_group_info_value
-        .as_ref()
-        .map(|v| downcast_info::<OutputGroupInfo>(v).expect("OutputGroupInfo"));
+    let output_group_info = blaze_analysis::configuredtargets::get_output_groups(target);
     let files_to_build = get_files_to_build(target);
-    get_all_artifacts_to_build_of(output_group_info, files_to_build.as_ref())
+    get_all_artifacts_to_build_of(output_group_info.as_ref(), files_to_build.as_ref())
 }
 
 /// [`get_all_artifacts_to_build`] of an aspect (`TopLevelArtifactHelper.getAllArtifactsToBuild`
@@ -1115,10 +1111,8 @@ pub fn get_all_artifacts_to_build_of_aspect(
 ) -> IndexMap<String, NestedSet<Artifact>> {
     let providers = aspect.get_providers();
     // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:173 OutputGroupInfo.get
-    let output_group_info = providers.get(&OUTPUT_GROUP_INFO.key());
-    let output_group_info: Option<&OutputGroupInfo> = output_group_info
-        .as_ref()
-        .map(|v| downcast_info::<OutputGroupInfo>(v).expect("OutputGroupInfo"));
+    let output_group_info = providers.output_groups();
+    let output_group_info: Option<&OutputGroupInfo> = output_group_info.as_ref();
     // Java: com/google/devtools/build/lib/analysis/TopLevelArtifactHelper.java:247 TopLevelArtifactHelper.getFilesToBuild
     let files_to_build: Option<NestedSet<Artifact>> = if let Some(file_provider) =
         providers.get_provider::<FileProvider>()

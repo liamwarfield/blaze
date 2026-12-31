@@ -308,7 +308,7 @@ fn package_metadata_to_string(m: &blaze_packages::package::PackageMetadata) -> S
         None => "Optional.empty".to_owned(),
     };
     // Java: com/google/devtools/build/lib/packages/Package.java:113 Package.ConfigSettingVisibilityPolicy
-    let policy = match m.config_setting_visibility_policy {
+    let policy = match m.repository.config_setting_visibility_policy {
         None => "null",
         Some(ConfigSettingVisibilityPolicy::LegacyOff) => "LEGACY_OFF",
         Some(ConfigSettingVisibilityPolicy::DefaultPublic) => "DEFAULT_PUBLIC",
@@ -321,11 +321,11 @@ fn package_metadata_to_string(m: &blaze_packages::package::PackageMetadata) -> S
         m.package_identifier,
         m.build_filename,
         m.build_file_label,
-        m.workspace_name,
-        m.repository_mapping,
-        optional(&m.associated_module_name),
-        optional(&m.associated_module_version),
-        m.succinct_target_not_found_errors,
+        m.repository.workspace_name,
+        m.repository.repository_mapping,
+        optional(&m.repository.associated_module_name),
+        optional(&m.repository.associated_module_version),
+        m.repository.succinct_target_not_found_errors,
         m.source_root
     )
 }

@@ -409,7 +409,7 @@ impl MacroClass {
             .with_file_label(metadata.build_file_label.clone())
             .with_label_repo_context(LabelRepoContextImpl::of(
                 metadata.build_file_label.get_repository().clone(),
-                metadata.repository_mapping.clone(),
+                metadata.repository.repository_mapping.clone(),
             ))
             .with_main_repo_mapping(
                 target_definition_context

@@ -467,7 +467,7 @@ impl ConfigurationTransition {
 
     /// The objects [`Self::cache_key`] and [`Self::build_settings_cache_key`] name by address:
     /// this transition, its Starlark transitions without the attribute values they see. A cache
-    /// entry keeps this and not the transition: the key holds a digest of the attribute values,
+    /// keeps this and not the transition: the key holds a digest of the attribute values,
     /// and the values are those of a whole target, one set for each edge with a transition.
     // PORT: no Java counterpart (performance): Java's key holds the transition, in a cache with
     // soft values.

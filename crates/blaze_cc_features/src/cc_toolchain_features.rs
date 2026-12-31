@@ -264,7 +264,7 @@ impl FlagGroup {
                     Some(variables.clone()),
                     iterate_over_variable,
                     match variable_value {
-                        Some(v) => VariableObject::Value(Box::new(v)),
+                        Some(v) => VariableObject::Value(blaze_util::compact::CompactBox::new(v)),
                         None => VariableObject::Null,
                     },
                 );

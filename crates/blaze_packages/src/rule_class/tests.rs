@@ -1317,8 +1317,8 @@ fn test_order_independent_attribute() {
 
 fn id_native() -> StarlarkProviderIdentifier {
     StarlarkProviderIdentifier::for_key(ProviderKey::Builtin {
-        name: "p_native".to_owned(),
-        provider_class: "p_native".to_owned(),
+        name: "p_native",
+        provider_class: "p_native",
     })
 }
 

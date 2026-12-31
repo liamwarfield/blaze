@@ -261,6 +261,18 @@ pub struct StarlarkComputedDefaultTemplate {
     /// Java `StarlarkCallbackHelper.starlarkSemantics`: the semantics of the thread that defined
     /// the callback.
     semantics: Arc<StarlarkSemantics>,
+    /// See [`Self::shared`].
+    last: LastDefaults,
+}
+
+/// The computed defaults last made from a template.
+#[derive(Debug, Default)]
+struct LastDefaults(parking_lot::RwLock<std::collections::VecDeque<Arc<ComputedDefault>>>);
+
+impl Clone for LastDefaults {
+    fn clone(&self) -> Self {
+        LastDefaults::default()
+    }
 }
 
 impl StarlarkComputedDefaultTemplate {
@@ -281,7 +293,37 @@ impl StarlarkComputedDefaultTemplate {
             callback,
             dependencies: Arc::from(dependencies),
             semantics,
+            last: LastDefaults::default(),
         }
+    }
+
+    /// `default`, made from this template, or an equal one made for another rule: most rules
+    /// have the same values for the dependencies.
+    ///
+    /// PORT: no Java counterpart (memory). A `ComputedDefault` is compared by identity, which
+    /// is only done with the attribute's default (the template).
+    pub fn shared(&self, default: ComputedDefault) -> Arc<ComputedDefault> {
+        const KEPT: usize = 8;
+        let same = |other: &Arc<ComputedDefault>| match (&other.kind, &default.kind) {
+            (ComputedDefaultKind::Starlark(a), ComputedDefaultKind::Starlark(b)) => {
+                a.dependency_types == b.dependency_types && a.lookup_table == b.lookup_table
+            }
+            _ => false,
+        };
+        if let Some(existing) = self.last.0.read().iter().find(|d| same(d)) {
+            return existing.clone();
+        }
+        let default = Arc::new(default);
+        let mut last = self.last.0.write();
+        let old = if last.len() == KEPT {
+            last.pop_back()
+        } else {
+            None
+        };
+        last.push_front(default.clone());
+        drop(last);
+        drop(old);
+        default
     }
 
     pub fn get_type(&self) -> Type {

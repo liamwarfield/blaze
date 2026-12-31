@@ -8,13 +8,19 @@ use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
+use blaze_actions::Artifact;
+use blaze_collect::NestedSet;
 use blaze_packages::rule_class::ProviderKey;
-use blaze_util::compact::{Compact, SmallArc, SmallDyn};
+use blaze_packages::starlark_defs::builtin_providers::OUTPUT_GROUP_INFO;
+use blaze_util::compact::{Compact, CompactArc, SmallArc, SmallDyn};
 use blaze_util::thin_slice::ThinSlice;
 use indexmap::IndexMap;
 use starlark::values::{FrozenValue, OwnedFrozenValue};
 
-use crate::info::info_provider_key;
+use crate::info::{downcast_info, info_provider_key};
+use crate::providers::file_provider::{FileProvider, FilesToRunProvider};
+use crate::providers::output_group_info::{self, OutputGroupInfo};
+use crate::providers::visibility::VisibilityProvider;
 
 /// A native-only provider (Java `TransitiveInfoProvider` implementations that are not `Info`:
 /// `FileProvider`, `FilesToRunProvider`, `RunfilesProvider`, `VisibilityProvider`,
@@ -96,10 +102,23 @@ impl ProviderMapKey {
 pub enum ProviderInstance {
     /// An `Info` (frozen Starlark value; see `crate::info`).
     Info(OwnedFrozenValue),
-    /// A native `TransitiveInfoProvider`.
+    /// A native `TransitiveInfoProvider`, or under an `Info` key the [`OutputGroupsEntry`].
     Native(Arc<dyn TransitiveInfoProvider>),
     /// A legacy struct field value (frozen Starlark value).
     Legacy(OwnedFrozenValue),
+}
+
+impl ProviderInstance {
+    /// The Starlark value of an info or a legacy field.
+    pub fn starlark_value(&self) -> Option<OwnedFrozenValue> {
+        match self {
+            ProviderInstance::Info(v) | ProviderInstance::Legacy(v) => Some(v.clone()),
+            ProviderInstance::Native(p) => {
+                let entry = p.as_any().downcast_ref::<OutputGroupsEntry>()?;
+                Some(output_group_info::freeze(entry.0.clone()))
+            }
+        }
+    }
 }
 
 impl fmt::Debug for ProviderInstance {
@@ -118,7 +137,7 @@ impl fmt::Debug for ProviderInstance {
 // PORT: no Java counterpart (performance, baab60e9): the compact entry of
 // `TransitiveInfoProviderMap`.
 enum ProviderEntry {
-    /// A native provider, or a [`LegacyEntry`].
+    /// A native provider, a [`LegacyEntry`] or an [`OutputGroupsEntry`].
     Native(SmallDyn<dyn TransitiveInfoProvider>),
     Info(InfoEntry),
 }
@@ -137,6 +156,29 @@ impl TransitiveInfoProvider for LegacyEntry {
     fn as_any(&self) -> &dyn Any {
         self
     }
+}
+
+/// The `OutputGroupInfo` of a target, which is an `Info`. Nearly every target has one that native
+/// code made: it is kept without a heap, and a Starlark reader gets a value on its own heap.
+///
+/// PORT: no Java counterpart (memory). `OutputGroupInfo` has no identity in Starlark: its `==`
+/// and hash are those of its groups.
+#[derive(Debug)]
+struct OutputGroupsEntry(OutputGroupInfo);
+
+impl TransitiveInfoProvider for OutputGroupsEntry {
+    fn java_class_name(&self) -> &'static str {
+        "OutputGroupInfo"
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+pub(crate) fn output_groups_key() -> &'static Arc<ProviderKey> {
+    static KEY: std::sync::LazyLock<Arc<ProviderKey>> =
+        std::sync::LazyLock::new(|| intern_provider_key(OUTPUT_GROUP_INFO.key()));
+    &KEY
 }
 
 /// An `Info` with its key: an [`OwnedFrozenValue`] whose reference to its heap takes four bytes.
@@ -158,21 +200,23 @@ impl InfoEntry {
     }
 
     fn get(&self) -> BorrowedValue<'_> {
+        BorrowedValue::Kept(self.value(), PhantomData)
+    }
+
+    /// The value, whose reference to the heap is this holder's.
+    fn value(&self) -> ManuallyDrop<OwnedFrozenValue> {
         let heap = self
             .heap
             .map_or(std::ptr::null(), |heap| heap.get().as_ptr().cast_const());
         // SAFETY: the parts are those of `new`. This holder keeps the reference to the heap
-        // while the borrow lasts, which does not give it up.
-        BorrowedValue(
-            ManuallyDrop::new(unsafe { OwnedFrozenValue::from_raw_parts(heap, self.value) }),
-            PhantomData,
-        )
+        // while the result is used (`get` borrows it), which does not give it up.
+        ManuallyDrop::new(unsafe { OwnedFrozenValue::from_raw_parts(heap, self.value) })
     }
 }
 
 impl Drop for InfoEntry {
     fn drop(&mut self) {
-        let mut value = self.get().0;
+        let mut value = self.value();
         // SAFETY: the reference to the heap and its word are given up once, here.
         unsafe {
             if let Some(heap) = self.heap {
@@ -184,13 +228,21 @@ impl Drop for InfoEntry {
 }
 
 /// The value of a provider in a [`TransitiveInfoProviderMap`].
-pub struct BorrowedValue<'a>(ManuallyDrop<OwnedFrozenValue>, PhantomData<&'a ()>);
+pub enum BorrowedValue<'a> {
+    /// The value of the map.
+    Kept(ManuallyDrop<OwnedFrozenValue>, PhantomData<&'a ()>),
+    /// One made for the reader (see [`OutputGroupsEntry`]).
+    Made(OwnedFrozenValue),
+}
 
 impl std::ops::Deref for BorrowedValue<'_> {
     type Target = OwnedFrozenValue;
 
     fn deref(&self) -> &OwnedFrozenValue {
-        &self.0
+        match self {
+            BorrowedValue::Kept(value, _) => value,
+            BorrowedValue::Made(value) => value,
+        }
     }
 }
 
@@ -215,6 +267,11 @@ impl ProviderEntry {
             (ProviderMapKey::Info(k), ProviderInstance::Info(v)) => {
                 ProviderEntry::Info(InfoEntry::new(k, v))
             }
+            (ProviderMapKey::Info(_), ProviderInstance::Native(p))
+                if p.as_any().is::<OutputGroupsEntry>() =>
+            {
+                ProviderEntry::Native(p.into())
+            }
             (ProviderMapKey::Legacy(k), ProviderInstance::Legacy(v)) => {
                 let entry: Arc<dyn TransitiveInfoProvider> = Arc::new(LegacyEntry(k, v));
                 ProviderEntry::Native(entry.into())
@@ -233,8 +290,22 @@ impl ProviderEntry {
         }
     }
 
+    fn output_groups(&self) -> Option<&OutputGroupInfo> {
+        match self {
+            ProviderEntry::Native(p) => p
+                .as_any()
+                .downcast_ref::<OutputGroupsEntry>()
+                .map(|entry| &entry.0),
+            ProviderEntry::Info(..) => None,
+        }
+    }
+
     fn to_pair(&self) -> (ProviderMapKey, ProviderInstance) {
         match self {
+            ProviderEntry::Native(p) if self.output_groups().is_some() => (
+                ProviderMapKey::Info(Arc::clone(output_groups_key())),
+                ProviderInstance::Native(p.to_arc()),
+            ),
             ProviderEntry::Native(p) => match self.legacy() {
                 Some(entry) => (
                     ProviderMapKey::Legacy(Arc::clone(&entry.0)),
@@ -256,6 +327,9 @@ impl ProviderEntry {
         match (self, key) {
             (ProviderEntry::Native(p), ProviderMapKey::Class(t)) => p.as_any().type_id() == *t,
             (ProviderEntry::Info(e), ProviderMapKey::Info(k)) => *e.key == **k,
+            (ProviderEntry::Native(_), ProviderMapKey::Info(k)) => {
+                self.output_groups().is_some() && k == output_groups_key()
+            }
             (_, ProviderMapKey::Legacy(k)) => self.legacy().is_some_and(|entry| entry.0 == *k),
             _ => false,
         }
@@ -277,11 +351,51 @@ impl ProviderEntry {
 // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapImpl.java:40 TransitiveInfoProviderMapImpl
 // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMap.java:23 TransitiveInfoProviderMap
 #[derive(Clone, Debug)]
-pub struct TransitiveInfoProviderMap {
+pub struct TransitiveInfoProviderMap(Entries);
+
+/// The entries of a map, which its copies share.
+#[derive(Clone, Debug)]
+enum Entries {
     /// Exact-sized flat slice in insertion order (typically 3–10 entries per target): avoids
     /// per-target `IndexMap` hash table + over-allocated bucket storage, and merges key+value into
-    /// a single compact enum. The copies of a map share it.
-    entries: ThinSlice<ProviderEntry>,
+    /// a single compact enum.
+    List(ThinSlice<ProviderEntry>),
+    File(CompactArc<FileProviders>),
+}
+
+/// The providers of a file target that has no others, in one small object.
+///
+/// PORT: no Java counterpart (performance): Java's file targets make them for each question.
+#[derive(Debug)]
+struct FileProviders {
+    visibility: SmallArc<VisibilityProvider>,
+    file: FileProvider,
+    files_to_run: FilesToRunProvider,
+}
+
+// One for each source file.
+const _: () = assert!(std::mem::size_of::<FileProviders>() <= 28);
+
+impl FileProviders {
+    fn list(&self) -> [&dyn TransitiveInfoProvider; 3] {
+        [&*self.visibility, &self.file, &self.files_to_run]
+    }
+
+    fn entries(&self) -> [(ProviderMapKey, ProviderInstance); 3] {
+        fn entry<P: TransitiveInfoProvider>(
+            provider: Arc<P>,
+        ) -> (ProviderMapKey, ProviderInstance) {
+            (
+                ProviderMapKey::Class(TypeId::of::<P>()),
+                ProviderInstance::Native(provider),
+            )
+        }
+        [
+            entry(self.visibility.to_arc()),
+            entry(Arc::new(self.file.clone())),
+            entry(Arc::new(self.files_to_run.clone())),
+        ]
+    }
 }
 
 impl Default for TransitiveInfoProviderMap {
@@ -300,10 +414,16 @@ impl TransitiveInfoProviderMap {
     /// Java `getProvider(Class)`.
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapImpl.java:70 TransitiveInfoProviderMapImpl.getProvider
     pub fn get_provider<P: TransitiveInfoProvider>(&self) -> Option<&P> {
-        self.slice().iter().find_map(|entry| match entry {
-            ProviderEntry::Native(p) => p.as_any().downcast_ref::<P>(),
-            _ => None,
-        })
+        match &self.0 {
+            Entries::List(entries) => entries.iter().find_map(|entry| match entry {
+                ProviderEntry::Native(p) => p.as_any().downcast_ref::<P>(),
+                _ => None,
+            }),
+            Entries::File(file) => {
+                let mut providers = file.list().into_iter();
+                providers.find_map(|p| p.as_any().downcast_ref::<P>())
+            }
+        }
     }
 
     /// Java `get(Provider.Key)`.
@@ -311,7 +431,34 @@ impl TransitiveInfoProviderMap {
     pub fn get(&self, key: &ProviderKey) -> Option<BorrowedValue<'_>> {
         self.slice().iter().find_map(|entry| match entry {
             ProviderEntry::Info(e) if *e.key == *key => Some(e.get()),
-            _ => None,
+            ProviderEntry::Info(_) => None,
+            ProviderEntry::Native(_) => entry
+                .output_groups()
+                .filter(|_| *key == **output_groups_key())
+                .map(|info| BorrowedValue::Made(output_group_info::freeze(info.clone()))),
+        })
+    }
+
+    /// Whether [`Self::get`] has a value.
+    pub fn contains_info(&self, key: &ProviderKey) -> bool {
+        self.slice().iter().any(|entry| match entry {
+            ProviderEntry::Info(e) => *e.key == *key,
+            ProviderEntry::Native(_) => {
+                entry.output_groups().is_some() && *key == **output_groups_key()
+            }
+        })
+    }
+
+    /// `get(OutputGroupInfo.STARLARK_CONSTRUCTOR)`, for native code.
+    pub fn output_groups(&self) -> Option<OutputGroupInfo> {
+        self.slice().iter().find_map(|entry| match entry {
+            ProviderEntry::Info(e) if *e.key == **output_groups_key() => {
+                let info = e.get();
+                let info = downcast_info::<OutputGroupInfo>(&info);
+                Some(info.expect("ClassCastException: OutputGroupInfo").clone())
+            }
+            ProviderEntry::Info(_) => None,
+            ProviderEntry::Native(_) => entry.output_groups().cloned(),
         })
     }
 
@@ -322,25 +469,55 @@ impl TransitiveInfoProviderMap {
         entries.find(|entry| &*entry.0 == key).map(|entry| &entry.1)
     }
 
+    /// The entries but those of [`Entries::File`], which are native providers.
     fn slice(&self) -> &[ProviderEntry] {
-        self.entries.as_slice()
+        match &self.0 {
+            Entries::List(entries) => entries.as_slice(),
+            Entries::File(_) => &[],
+        }
+    }
+
+    fn file(&self) -> Option<&FileProviders> {
+        match &self.0 {
+            Entries::List(_) => None,
+            Entries::File(file) => Some(file),
+        }
+    }
+
+    /// The map of a file target: `VisibilityProvider`, `FileProvider` and `FilesToRunProvider`
+    /// (Java `FileConfiguredTarget.getProvidersDictForQuery`'s order).
+    pub(crate) fn of_file(
+        visibility: SmallArc<VisibilityProvider>,
+        single_file: NestedSet<Artifact>,
+    ) -> TransitiveInfoProviderMap {
+        TransitiveInfoProviderMap(Entries::File(CompactArc::new(FileProviders {
+            visibility,
+            file: FileProvider::of_single_file(single_file.clone()),
+            files_to_run: FilesToRunProvider::of_single_file(single_file),
+        })))
     }
 
     /// Java `getProviderCount()`.
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapImpl.java:91 TransitiveInfoProviderMapImpl.getProviderCount
     pub fn get_provider_count(&self) -> usize {
-        self.slice().len()
+        self.slice().len() + self.file().map_or(0, |file| file.list().len())
     }
 
     /// Java `getProviderKeyAt(i)` / `getProviderInstanceAt(i)`.
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapImpl.java:96 TransitiveInfoProviderMapImpl.getProviderKeyAt
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapImpl.java:101 TransitiveInfoProviderMapImpl.getProviderInstanceAt
     pub fn entries(&self) -> impl Iterator<Item = (ProviderMapKey, ProviderInstance)> + '_ {
-        self.slice().iter().map(ProviderEntry::to_pair)
+        let file = self.file().map(FileProviders::entries);
+        let file = file.into_iter().flatten();
+        file.chain(self.slice().iter().map(ProviderEntry::to_pair))
     }
 
     pub fn contains(&self, key: &ProviderMapKey) -> bool {
         self.slice().iter().any(|entry| entry.matches_key(key))
+            || self.file().is_some_and(|file| {
+                let mut providers = file.list().into_iter();
+                providers.any(|p| *key == ProviderMapKey::Class(p.as_any().type_id()))
+            })
     }
 }
 
@@ -379,6 +556,15 @@ impl TransitiveInfoProviderMapBuilder {
             .unwrap_or_else(|| panic!("IllegalArgumentException: not an Info: {}", info.value()));
         self.map
             .insert(ProviderMapKey::info(key), ProviderInstance::Info(info));
+        self
+    }
+
+    /// [`Self::put_info`] for an `OutputGroupInfo` made by native code.
+    pub fn put_output_groups(&mut self, info: OutputGroupInfo) -> &mut Self {
+        self.map.insert(
+            ProviderMapKey::Info(Arc::clone(output_groups_key())),
+            ProviderInstance::Native(Arc::new(OutputGroupsEntry(info))),
+        );
         self
     }
 
@@ -438,15 +624,12 @@ impl TransitiveInfoProviderMapBuilder {
 
     /// Java `getProvider(Provider.Key)`.
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapBuilder.java:100 TransitiveInfoProviderMapBuilder.getProvider
-    pub fn get_info(&self, key: &ProviderKey) -> Option<&OwnedFrozenValue> {
+    pub fn get_info(&self, key: &ProviderKey) -> Option<OwnedFrozenValue> {
         let (_, inst) = self
             .map
             .iter()
             .find(|(k, _)| matches!(k, ProviderMapKey::Info(pk) if pk.as_ref() == key))?;
-        match inst {
-            ProviderInstance::Info(v) => Some(v),
-            _ => None,
-        }
+        inst.starlark_value()
     }
 
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapBuilder.java:104 TransitiveInfoProviderMapBuilder.build
@@ -457,8 +640,47 @@ impl TransitiveInfoProviderMapBuilder {
             .iter()
             .map(|(k, v)| ProviderEntry::from_pair(k.clone(), v.clone()))
             .collect();
-        TransitiveInfoProviderMap {
-            entries: ThinSlice::new(entries),
+        TransitiveInfoProviderMap(Entries::List(ThinSlice::new(entries)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use blaze_collect::{NestedSetBuilder, Order};
+
+    use super::*;
+
+    /// The groups of a target are an `Info` for every reader, whoever made them.
+    #[test]
+    fn output_groups_are_an_info() {
+        let key = OUTPUT_GROUP_INFO.key();
+        let files = NestedSetBuilder::empty_set(Order::STABLE_ORDER);
+        let info = OutputGroupInfo::single_group("group", files);
+        let native = TransitiveInfoProviderMap::builder()
+            .put_output_groups(info.clone())
+            .build();
+        let starlark = TransitiveInfoProviderMap::builder()
+            .put_info(output_group_info::freeze(info))
+            .build();
+        let copy = TransitiveInfoProviderMap::builder()
+            .add_all(&native)
+            .build();
+        for map in [native, starlark, copy] {
+            assert_eq!(map.output_groups().unwrap().groups(), ["group"]);
+            let value = map.get(&key).unwrap();
+            assert!(info_provider_key(value.value()) == Some(key.clone()));
+            assert!(map.contains(&ProviderMapKey::info(key.clone())) && map.contains_info(&key));
+            assert_eq!(map.get_provider_count(), 1);
+            let (entry_key, instance) = map.entries().next().unwrap();
+            assert_eq!(entry_key, ProviderMapKey::info(key.clone()));
+            let value = instance.starlark_value().unwrap();
+            assert!(downcast_info::<OutputGroupInfo>(&value).is_some());
+            let mut builder = TransitiveInfoProviderMap::builder();
+            builder.add_all(&map);
+            assert!(builder.contains_info(&key) && builder.get_info(&key).is_some());
         }
+        let empty = TransitiveInfoProviderMap::default();
+        assert!(empty.output_groups().is_none() && empty.get(&key).is_none());
+        assert!(!empty.contains_info(&key));
     }
 }

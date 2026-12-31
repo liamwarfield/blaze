@@ -13,6 +13,8 @@
 //! Native code that creates an info allocates it with [`freeze_native_info`] (a fresh frozen
 //! heap) or on the frozen heap of the rule's module.
 
+use std::borrow::Cow;
+
 use blaze_packages::rule_class::ProviderKey;
 use blaze_packages::starlark_defs::builtin_providers::builtin_provider_key;
 use blaze_packages::starlark_defs::provider::provider_view;
@@ -43,7 +45,7 @@ pub fn info_provider_key(v: Value) -> Option<ProviderKey> {
     if let Some(info) = StarlarkInfo::from_value(v) {
         let provider = info.provider();
         if let Some(view) = provider_view(provider) {
-            return view.key;
+            return view.key.map(Cow::into_owned);
         }
         return builtin_provider_key(provider);
     }

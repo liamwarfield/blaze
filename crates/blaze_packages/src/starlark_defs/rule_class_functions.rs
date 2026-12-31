@@ -223,10 +223,10 @@ fn materializer_rule_real_deps_allowlist_checker() -> AllowlistChecker {
 }
 
 /// A builtin provider key (Java `BuiltinProvider.Key`).
-fn builtin_provider_id(name: &str) -> StarlarkProviderIdentifier {
+fn builtin_provider_id(name: &'static str) -> StarlarkProviderIdentifier {
     StarlarkProviderIdentifier::for_key(ProviderKey::Builtin {
-        name: name.to_owned(),
-        provider_class: name.to_owned(),
+        name,
+        provider_class: name,
     })
 }
 

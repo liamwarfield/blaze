@@ -212,16 +212,8 @@ impl Rule {
     /// The output file targets of this rule, implicit ones first.
     // Java: com/google/devtools/build/lib/packages/Rule.java:240 Rule.getOutputFiles
     pub fn get_output_files(self: &Arc<Self>) -> Vec<Arc<OutputFile>> {
-        self.get_output_entries()
-            .iter()
-            .map(|o| {
-                Arc::new(OutputFile::new(
-                    o.label.clone(),
-                    self.clone(),
-                    o.output_key.clone(),
-                    o.implicit,
-                ))
-            })
+        (0..self.get_output_entries().len())
+            .map(|entry| Arc::new(OutputFile::new(self.clone(), entry)))
             .collect()
     }
 
@@ -300,6 +292,17 @@ impl Rule {
     // PORT: no Java counterpart (performance, baab60e9)
     pub fn get_event_location(&self) -> blaze_events::Location {
         self.location.to_event_location(&self.package_metadata)
+    }
+
+    /// The line and column of this rule in its package's `build_filename`, if it is there.
+    // PORT: no Java counterpart (memory)
+    pub fn get_place_in_build_file(&self) -> Option<(i32, i32)> {
+        match &self.location {
+            CompactLocation::BuildFile { line, column } => {
+                Some((*line as i32, column.get() as i32))
+            }
+            CompactLocation::Other(_) => None,
+        }
     }
 
     // PORT: no Java counterpart (performance, baab60e9)
@@ -621,7 +624,10 @@ impl Rule {
         // break if enforced). See https://github.com/bazelbuild/bazel/issues/12669. Ultimately
         // this entire conditional should be removed.
         if self.rule_class.get_name() == "config_setting"
-            && self.package_metadata.config_setting_visibility_policy
+            && self
+                .package_metadata
+                .repository
+                .config_setting_visibility_policy
                 == Some(ConfigSettingVisibilityPolicy::DefaultPublic)
         {
             return RuleVisibility::Public; // Default: //visibility:public.

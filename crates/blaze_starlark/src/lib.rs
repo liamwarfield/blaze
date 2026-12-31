@@ -38,6 +38,7 @@ pub mod syntax;
 pub mod thread;
 pub mod type_checker;
 pub mod types;
+pub mod value_code;
 
 pub use error::EvalError;
 pub use error::Location;

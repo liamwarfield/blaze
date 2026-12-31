@@ -289,7 +289,10 @@ impl StructureBuilder {
 
 pub fn create_structure_variables(name: &str, value: StructureBuilder) -> CcToolchainVariablesRef {
     let mut b = CcToolchainVariables::builder();
-    b.add_variable(name, VariableObject::Value(Box::new(value.build())));
+    b.add_variable(
+        name,
+        VariableObject::Value(blaze_util::compact::CompactBox::new(value.build())),
+    );
     b.build()
 }
 
@@ -303,7 +306,7 @@ pub fn create_structure_sequence_variables(
         VariableObject::list(
             values
                 .into_iter()
-                .map(|v| VariableObject::Value(Box::new(v)))
+                .map(|v| VariableObject::Value(blaze_util::compact::CompactBox::new(v)))
                 .collect(),
         ),
     );

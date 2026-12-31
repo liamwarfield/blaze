@@ -11,6 +11,7 @@
 //! aspects) is built on each access (`get_default_info`), and its heap lives only as long as
 //! something refers to it.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::hash::Hash;
 
@@ -34,8 +35,10 @@ use starlark_map::StarlarkHasher;
 
 use crate::configured_target::ConfiguredTarget;
 use crate::configuredtargets::{
-    get_default_info_on_heap, get_info, get_legacy, get_rule_class_string,
+    get_default_info_on_heap, get_info, get_legacy, get_output_groups, get_rule_class_string,
+    has_info,
 };
+use crate::provider_map::output_groups_key;
 use crate::providers::default_info::DefaultInfo;
 use crate::rule::depsets::artifacts_depset_value;
 use crate::starlark::starlark_action::actions_to_starlark;
@@ -126,11 +129,14 @@ impl StarlarkTarget {
 
     /// Returns the key and printable name of an exported provider, or Java's error.
     // Java: com/google/devtools/build/lib/analysis/configuredtargets/AbstractConfiguredTarget.java:244 AbstractConfiguredTarget.selectExportedProvider
-    fn select_exported_provider(
+    fn select_exported_provider<'v>(
         &self,
-        key: Value,
+        key: Value<'v>,
         operation: &str,
-    ) -> starlark::Result<(blaze_packages::rule_class::ProviderKey, String)> {
+    ) -> starlark::Result<(
+        Cow<'v, blaze_packages::rule_class::ProviderKey>,
+        Cow<'v, str>,
+    )> {
         let Some(view) = provider_view(key) else {
             return Err(errorf(format!(
                 "Type Target only supports {operation}ing by object constructors, got {} instead",
@@ -146,12 +152,12 @@ impl StarlarkTarget {
         }
         let provider_key = view
             .key
-            .or_else(|| builtin_provider_key(key))
+            .or_else(|| builtin_provider_key(key).map(Cow::Owned))
             .expect("exported provider has a key");
         let printable_name = key
             .request_value::<ProviderInfo>()
-            .map(|p| p.printable_name)
-            .unwrap_or_else(|| provider_key.to_string());
+            .map(|p| Cow::Borrowed(p.printable_name))
+            .unwrap_or_else(|| Cow::Owned(provider_key.to_string()));
         Ok((provider_key, printable_name))
     }
 
@@ -250,8 +256,7 @@ impl StarlarkTarget {
                 let info = DefaultInfo::from_value(d)?;
                 Some(info.files_to_run_value(heap))
             }
-            OUTPUT_GROUPS_FIELD => get_info(&self.target, &OUTPUT_GROUP_INFO.key())
-                .map(|v| Self::owned_to_value(&v, heap)),
+            OUTPUT_GROUPS_FIELD => get_output_groups(&self.target).map(|info| heap.alloc(info)),
             _ => get_legacy(&self.target, name).map(|v| Self::owned_to_value(&v, heap)),
         }
     }
@@ -296,7 +301,7 @@ impl StarlarkTarget {
             FILES_FIELD.to_owned(),
             FILES_TO_RUN_FIELD.to_owned(),
         ];
-        if get_info(&target, &OUTPUT_GROUP_INFO.key()).is_some() {
+        if has_info(&target, &OUTPUT_GROUP_INFO.key()) {
             result.push(OUTPUT_GROUPS_FIELD.to_owned());
         }
         // Java: addExtraStarlarkKeys.
@@ -384,8 +389,14 @@ impl<'v> StarlarkValue<'v> for StarlarkTarget {
             .at(index, heap);
         }
         let (key, printable_name) = self.select_exported_provider(index, "index")?;
-        if key == DEFAULT_INFO.key() {
+        if *key == DEFAULT_INFO.key() {
             return Ok(get_default_info_on_heap(&self.target, heap));
+        }
+        // PORT: on the reader's heap, which then needs no reference to another one (memory).
+        if *key == **output_groups_key()
+            && let Some(info) = get_output_groups(&self.target)
+        {
+            return Ok(heap.alloc(info));
         }
         if let Some(declared_provider) = get_info(&self.target, &key) {
             return Ok(Self::owned_to_value(&declared_provider, heap));
@@ -410,10 +421,10 @@ impl<'v> StarlarkValue<'v> for StarlarkTarget {
             .is_in(other);
         }
         let (key, _) = self.select_exported_provider(other, "query")?;
-        if key == DEFAULT_INFO.key() {
+        if *key == DEFAULT_INFO.key() {
             return Ok(true);
         }
-        Ok(get_info(&self.target, &key).is_some())
+        Ok(has_info(&self.target, &key))
     }
 
     /// Rust callers without an evaluator: Java's `getValue(semantics, name)` with the semantics

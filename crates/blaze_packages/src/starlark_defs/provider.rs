@@ -13,6 +13,7 @@
 //! stores the set fields of schemaful instances like schemaless ones (sorted by name), which is
 //! what `getFieldNames`/`getValue`/`repr` observe.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::hash::Hash;
 use std::sync::OnceLock;
@@ -72,24 +73,24 @@ use crate::starlark_defs::util::trim_doc_string;
 
 /// Java `x instanceof Provider` with `isExported()` and `getKey()` (`None` when unexported).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProviderView {
+pub struct ProviderView<'v> {
     pub exported: bool,
-    pub key: Option<ProviderKey>,
+    pub key: Option<Cow<'v, ProviderKey>>,
 }
 
 /// The provider view of `v`, or `None` if `v` is not a provider: Starlark-defined providers and
 /// every builtin provider (including `struct`).
-pub fn provider_view(v: Value) -> Option<ProviderView> {
+pub fn provider_view<'v>(v: Value<'v>) -> Option<ProviderView<'v>> {
     if let Some(p) = StarlarkProvider::from_value(v) {
         return Some(ProviderView {
             exported: p.is_exported(),
-            key: p.key.get().cloned(),
+            key: p.key.get().map(Cow::Borrowed),
         });
     }
     // Java: BuiltinProvider.isExported is always true.
     builtin_provider_key(v).map(|key| ProviderView {
         exported: true,
-        key: Some(key),
+        key: Some(Cow::Owned(key)),
     })
 }
 
@@ -178,6 +179,10 @@ pub struct StarlarkProviderGen<V: ValueLifetimeless> {
     #[trace(unsafe_ignore)]
     #[allocative(skip)]
     key: OnceLock<ProviderKey>,
+    /// The result of `java_hash_code` once exported.
+    #[trace(unsafe_ignore)]
+    #[allocative(skip)]
+    hash_code: OnceLock<Option<i32>>,
 }
 
 starlark_complex_value!(pub StarlarkProvider);
@@ -197,6 +202,7 @@ impl<'v> Freeze for StarlarkProvider<'v> {
             init: self.init.freeze(freezer)?,
             identity_token: self.identity_token,
             key: self.key,
+            hash_code: self.hash_code,
         })
     }
 }
@@ -313,6 +319,7 @@ impl<V: ValueLifetimeless> StarlarkProviderBuilder<V> {
             init: self.init,
             identity_token,
             key,
+            hash_code: OnceLock::new(),
         }
     }
 }
@@ -356,17 +363,17 @@ impl<V: ValueLifetimeless> StarlarkProviderGen<V> {
     }
 
     // Java: com/google/devtools/build/lib/packages/StarlarkProvider.java:432 StarlarkProvider.getName
-    pub fn get_name(&self) -> String {
+    pub fn get_name(&self) -> &str {
         match self.key.get() {
-            Some(ProviderKey::Starlark { exported_name, .. }) => exported_name.clone(),
+            Some(ProviderKey::Starlark { exported_name, .. }) => exported_name,
             // PORT: a Starlark provider's key is always a StarlarkProvider.Key.
-            Some(k) => k.to_string(),
-            None => "<no name>".to_owned(),
+            Some(ProviderKey::Builtin { name, .. }) => name,
+            None => "<no name>",
         }
     }
 
     // Java: com/google/devtools/build/lib/packages/StarlarkProvider.java:440 StarlarkProvider.getPrintableName
-    pub fn get_printable_name(&self) -> String {
+    pub fn get_printable_name(&self) -> &str {
         self.get_name()
     }
 
@@ -389,7 +396,7 @@ impl<V: ValueLifetimeless> StarlarkProviderGen<V> {
             if self.is_exported() {
                 self.get_name()
             } else {
-                "struct".to_owned()
+                "struct"
             },
             name
         )
@@ -428,13 +435,13 @@ impl<V: ValueLifetimeless> StarlarkProviderGen<V> {
     // Java: com/google/devtools/build/lib/packages/StarlarkProvider.java:260 StarlarkProvider.newStarlarkInfoFactory
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:108 StarlarkInfoNoSchema.newStarlarkInfoFactory
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithSchema.java:67 StarlarkInfoWithSchema.newStarlarkInfoFactory
-    fn new_starlark_info_factory<'v>(&self, provider: Value<'v>) -> StarlarkInfoFactory<'v> {
+    fn new_starlark_info_factory<'v>(&self, provider: Value<'v>) -> StarlarkInfoFactory<'v, '_> {
         let printable_name = self.get_printable_name();
         match &self.fields {
             Some(fields) => StarlarkInfoFactory::WithSchema {
                 provider,
                 printable_name,
-                fields: fields.clone(),
+                fields,
                 value_table: vec![None; fields.len()],
                 unexpected: None,
             },
@@ -540,12 +547,12 @@ where
                 self.new_starlark_info_factory(me)
                     .create_from_map(map, eval)
             }
-            None => raw_call(me, self, &self.get_name(), args, eval),
+            None => raw_call(me, self, self.get_name(), args, eval),
         }
     }
 
     fn name_for_call_stack(&self, _me: Value<'v>) -> String {
-        self.get_name()
+        self.get_name().to_owned()
     }
 
     /// starlark-rust patch 0096: Java's processor of the call. With `init`,
@@ -554,20 +561,17 @@ where
     // Java: com/google/devtools/build/lib/packages/StarlarkProvider.java:248 StarlarkProvider.requestArgumentProcessor
     fn java_argument_processor(
         &self,
-        _me: Value<'v>,
+        me: Value<'v>,
     ) -> Option<starlark::values::function::JavaArgumentProcessor<'v>> {
         match self.init {
             // Java: com/google/devtools/build/lib/packages/StarlarkProvider.java:266 StarlarkProvider.ArgumentProcessorWithInit
             Some(init) => Some(starlark::values::function::JavaArgumentProcessor::Delegate(
                 init.to_value(),
             )),
-            None => Some(reject_positional_processor(
-                self.get_name(),
-                self.definition_span
-                    .is_some()
-                    .then(|| self.location.clone()),
-                format!("{}: unexpected positional arguments", self.get_name()),
-            )),
+            None => Some(reject_positional_processor(move || {
+                let provider = StarlarkProvider::from_value(me).expect("this provider");
+                (provider.get_name().to_owned(), provider)
+            })),
         }
     }
 
@@ -643,12 +647,7 @@ where
         });
         // `getFields()` for crates below this one (the order is `build`'s sort of the schema).
         if let Some(fields) = self.get_fields() {
-            demand.provide_value(ProviderSchema(
-                fields
-                    .iter()
-                    .map(|f| std::sync::Arc::<str>::from(f.as_str()))
-                    .collect(),
-            ));
+            demand.provide_value(ProviderSchema(fields));
         }
         // Java: StarlarkProvider.isImmutable is isExported().
         // Java: com/google/devtools/build/lib/packages/StarlarkProvider.java:522 StarlarkProvider.isImmutable
@@ -657,7 +656,9 @@ where
         }
         // `hashCode()` for the transition printer (blaze_config), which mixes a provider's hash
         // into the hash of each of its instances without a schema (StructImpl.hashCode).
-        if let Some(hash_code) = self.java_hash_code() {
+        if self.is_exported()
+            && let Some(hash_code) = *self.hash_code.get_or_init(|| self.java_hash_code())
+        {
             demand.provide_value(blaze_starlark::java_object::JavaHashCode(hash_code));
         }
     }
@@ -701,13 +702,15 @@ fn push_callable_and_throw<V: ValueLifetimeless>(
 /// frame is pushed, and shows it twice (`P(1)`).
 // Java: com/google/devtools/build/lib/packages/StarlarkProvider.java:322 StarlarkProvider.RawArgumentProcessor.addPositionalArg
 // Java: net/starlark/java/eval/StarlarkCallable.java:146 StarlarkCallable.ArgumentProcessor.pushCallableAndThrow
+///
+/// `callable` gives the callable's name and its provider.
 fn reject_positional_processor<'v>(
-    name: String,
-    location: Option<Location>,
-    message: String,
+    callable: impl Fn() -> (String, &'v StarlarkProvider<'v>) + 'v,
 ) -> starlark::values::function::JavaArgumentProcessor<'v> {
     starlark::values::function::JavaArgumentProcessor::RejectPositional(Box::new(
         move |eval: &Evaluator<'v, '_, '_>| {
+            let (name, provider) = callable();
+            let message = format!("{name}: unexpected positional arguments");
             // The caller's frame at its current position (Blaze's call stack gives a frame's
             // position only once it calls a builtin; the arguments are being added).
             let mut callstack = crate::starlark_defs::util::call_stack(eval);
@@ -726,16 +729,16 @@ fn reject_positional_processor<'v>(
                     source_line: None,
                 }),
             }
-            if let Some(location) = &location {
+            if provider.definition_span.is_some() {
                 callstack.push(blaze_starlark::error::StackEntry {
-                    name: name.clone(),
-                    location: Some(location.clone()),
+                    name,
+                    location: Some(provider.location.clone()),
                     source_line: None,
                 });
             }
             let mut ex = blaze_starlark::EvalError {
                 kind: blaze_starlark::error::EvalErrorKind::Eval,
-                message: message.clone(),
+                message,
                 callstack,
                 include_stack: true,
             };
@@ -774,24 +777,24 @@ fn raw_call<'v, V: ValueLifetimeless>(
 }
 
 /// Java `StarlarkInfoNoSchema.StarlarkInfoFactory` / `StarlarkInfoWithSchema.StarlarkInfoFactory`.
-enum StarlarkInfoFactory<'v> {
+enum StarlarkInfoFactory<'v, 'p> {
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:118 StarlarkInfoNoSchema.StarlarkInfoFactory
     NoSchema {
         provider: Value<'v>,
-        printable_name: String,
+        printable_name: &'p str,
         named_arg_map: Vec<(String, Value<'v>)>,
     },
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithSchema.java:77 StarlarkInfoWithSchema.StarlarkInfoFactory
     WithSchema {
         provider: Value<'v>,
-        printable_name: String,
-        fields: Vec<String>,
+        printable_name: &'p str,
+        fields: &'p [String],
         value_table: Vec<Option<Value<'v>>>,
         unexpected: Option<Vec<String>>,
     },
 }
 
-impl<'v> StarlarkInfoFactory<'v> {
+impl<'v> StarlarkInfoFactory<'v, '_> {
     fn add_named_arg(&mut self, name: &str, value: Value<'v>) -> starlark::Result<()> {
         match self {
             // Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:127 StarlarkInfoNoSchema.StarlarkInfoFactory.addNamedArg
@@ -882,16 +885,18 @@ impl<'v> StarlarkInfoFactory<'v> {
                         printable_name
                     )));
                 }
-                let set: Vec<(String, Value<'v>)> = fields
-                    .into_iter()
+                let set = fields
+                    .iter()
                     .zip(value_table)
-                    .filter_map(|(k, v)| v.map(|v| (k, v)))
+                    .filter_map(|(k, v)| {
+                        v.map(|v| (blaze_starlark::structs::intern_field_name(k), v))
+                    })
                     .collect();
                 let location = blaze_starlark::env::caller_location_arc(eval)
                     .unwrap_or_else(blaze_starlark::Location::builtin_arc);
-                Ok(eval
-                    .heap()
-                    .alloc(StarlarkInfo::new(provider, set).with_creation_location_arc(location)))
+                Ok(eval.heap().alloc(
+                    StarlarkInfo::new_interned(provider, set).with_creation_location_arc(location),
+                ))
             }
         }
     }
@@ -958,7 +963,7 @@ impl<'v, V: ValueLike<'v>> RawConstructorGen<V> {
         let mut name = String::from("<raw constructor");
         if provider.is_exported() {
             name.push_str(" for ");
-            name.push_str(&provider.get_name());
+            name.push_str(provider.get_name());
         }
         name.push('>');
         name
@@ -1013,18 +1018,12 @@ where
     // Java: com/google/devtools/build/lib/packages/StarlarkProvider.java:370 StarlarkProvider.RawConstructor.requestArgumentProcessor
     fn java_argument_processor(
         &self,
-        _me: Value<'v>,
+        me: Value<'v>,
     ) -> Option<starlark::values::function::JavaArgumentProcessor<'v>> {
-        let provider = self.provider();
-        let name = self.get_name();
-        Some(reject_positional_processor(
-            name.clone(),
-            provider
-                .definition_span
-                .is_some()
-                .then(|| provider.location.clone()),
-            format!("{name}: unexpected positional arguments"),
-        ))
+        Some(reject_positional_processor(move || {
+            let constructor = RawConstructor::from_value(me).expect("this constructor");
+            (constructor.get_name(), constructor.provider())
+        }))
     }
 
     // Java: com/google/devtools/build/lib/packages/StarlarkProvider.java:385 StarlarkProvider.RawConstructor.getLocation
@@ -1876,16 +1875,16 @@ result = "|".join([
             provider_view(p.value()),
             Some(ProviderView {
                 exported: true,
-                key: Some(key("//pkg:provider_test_view.bzl", "P")),
+                key: Some(Cow::Owned(key("//pkg:provider_test_view.bzl", "P"))),
             })
         );
         let d = m.get("D").unwrap();
         assert_eq!(
             provider_view(d.value()).unwrap().key,
-            Some(ProviderKey::Builtin {
-                name: "DefaultInfo".to_owned(),
-                provider_class: "DefaultInfo".to_owned(),
-            })
+            Some(Cow::Owned(ProviderKey::Builtin {
+                name: "DefaultInfo",
+                provider_class: "DefaultInfo",
+            }))
         );
         let s = m.get("S").unwrap();
         assert_eq!(
@@ -2145,10 +2144,10 @@ result = "|".join([
         assert!(view.exported);
         assert_eq!(
             view.key,
-            Some(ProviderKey::Builtin {
-                name: "struct".to_owned(),
-                provider_class: "StarlarkInfo".to_owned(),
-            })
+            Some(Cow::Owned(ProviderKey::Builtin {
+                name: "struct",
+                provider_class: "StarlarkInfo",
+            }))
         );
     }
 

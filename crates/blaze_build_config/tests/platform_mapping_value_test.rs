@@ -121,7 +121,7 @@ fn map_no_mappings() {
     let mapping_value = builder().build();
     let mapped = mapping_value.map(&create_build_options(&[])).unwrap();
     assert_eq!(
-        platforms(mapped.get_options()),
+        platforms(&mapped.get_options()),
         vec![default_target_platform()]
     );
 }
@@ -158,7 +158,7 @@ fn map_flags_to_platform() {
     let modified_options =
         create_build_options(&["--platform_suffix=one", "--compilation_mode=dbg"]);
     let mapped = mapping_value.map(&modified_options).unwrap();
-    assert_eq!(platforms(mapped.get_options()), vec![platform_one()]);
+    assert_eq!(platforms(&mapped.get_options()), vec![platform_one()]);
 }
 
 #[test]
@@ -172,7 +172,7 @@ fn map_flags_to_platform_check_priority() {
         .build();
     let modified_options = create_build_options(&["--platform_suffix=two"]);
     let mapped = mapping_value.map(&modified_options).unwrap();
-    assert_eq!(platforms(mapped.get_options()), vec![platform_two()]);
+    assert_eq!(platforms(&mapped.get_options()), vec![platform_two()]);
 }
 
 #[test]
@@ -186,7 +186,7 @@ fn map_flags_to_platform_none_matching() {
     let modified_options = create_build_options(&["--platform_suffix=bar"]);
     let mapped = mapping_value.map(&modified_options).unwrap();
     assert_eq!(
-        platforms(mapped.get_options()),
+        platforms(&mapped.get_options()),
         vec![default_target_platform()]
     );
 }

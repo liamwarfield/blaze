@@ -411,10 +411,10 @@ mod tests {
 
     /// Java `new BuiltinProvider<>(name, StructImpl.class) {}.getKey()`: each anonymous subclass
     /// is its own provider class.
-    fn provider_key(name: &str) -> ProviderKey {
+    fn provider_key(name: &'static str) -> ProviderKey {
         ProviderKey::Builtin {
-            name: name.to_owned(),
-            provider_class: format!("AspectCollectionTest${name}"),
+            name,
+            provider_class: name,
         }
     }
 
@@ -458,7 +458,11 @@ mod tests {
 
     /// Creates an aspect with a class named `class_name` advertizing a provider `class_name` that
     /// requires any of providers `required_aspects`.
-    fn create_aspect(test: &str, class_name: &str, required_aspects: &[&str]) -> Aspect {
+    fn create_aspect(
+        test: &str,
+        class_name: &'static str,
+        required_aspects: &[&'static str],
+    ) -> Aspect {
         let class: Arc<dyn NativeAspectClass> = Arc::new(TestAspectClass {
             name: format!("{test}:{class_name}"),
             class_name: provider_key(class_name),

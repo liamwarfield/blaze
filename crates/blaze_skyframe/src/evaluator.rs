@@ -6661,7 +6661,7 @@ impl<'e> Run<'e> {
         // How the node registered with each dep it deferred and did not complete: whether the dep
         // was done then (and signalled the node then), and under which claim of the dep
         // (`NodeState::claim_generation`). A dep with a `Pending` entry is one of these.
-        let registrations: HashMap<&SkyKey, (bool, u32)> = st
+        let registrations: HashMap<&SkyKey, (bool, u16)> = st
             .deferred
             .iter()
             .map(|d| (&d.key, (d.registered_done, d.generation)))
@@ -8032,7 +8032,7 @@ impl<'e> Run<'e> {
                 self.graph_node_for_registration(requester, dep, DepRegistration::ReturnedNull)
             })
             .collect();
-        let mut registered_done: Vec<(bool, u32)> = vec![(false, 0); deps.len()];
+        let mut registered_done: Vec<(bool, u16)> = vec![(false, 0); deps.len()];
         let deps_of_last_evaluation = requester
             .node
             .lock()

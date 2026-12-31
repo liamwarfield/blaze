@@ -7,6 +7,7 @@
 //! `dyn SyscallCache` (`readdir` and `statIfFound(path)`, which follows symlinks).
 
 use blaze_util::FastHashMap as HashMap;
+use blaze_util::compact::CompactArc;
 use std::io;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
@@ -425,64 +426,60 @@ impl SortedDirents {
     }
 }
 
-/// An entry of a [`LoadingCache`]: `Computing` while the syscall is in flight (concurrent
-/// lookups of the key wait on the same `OnceLock`), then the value inline.
-///
-/// PORT: no Java counterpart (performance, baab60e9): a finished entry holds its value without
-/// the `Arc<OnceLock>` wrapper of the computation, so a full cache keeps one allocation less per
-/// entry. It changes no answer: each key is computed once and keeps its first value until
-/// `clear()`, as in Caffeine.
-enum CacheEntry<V> {
-    Computing(Arc<OnceLock<V>>),
-    Ready(V),
-}
-
 /// A Caffeine `LoadingCache` as `DefaultSyscallCache.Builder.build` makes it at the pin: no
 /// maximum size (Bazel never calls `setMaxStats`/`setMaxReaddirs`), so an entry stays until
 /// `clear()`.
+///
+/// PORT: no Java counterpart (performance, baab60e9): a finished entry holds its value without
+/// the `Arc<OnceLock>` wrapper of the computation, which is in a map of its own while it runs. It
+/// changes no answer: each key is computed once and keeps its first value until `clear()`, as in
+/// Caffeine.
 // Java: com/google/devtools/build/lib/skyframe/DefaultSyscallCache.java:135 DefaultSyscallCache.Builder.build
 struct LoadingCache<K, V> {
-    map: HashMap<K, CacheEntry<V>>,
+    ready: HashMap<K, V>,
+    /// The keys being computed; none of them is in `ready`.
+    computing: HashMap<K, Arc<OnceLock<V>>>,
 }
 
 impl<K: Eq + std::hash::Hash + Clone, V: Clone> LoadingCache<K, V> {
     fn new() -> Self {
         Self {
-            map: HashMap::default(),
+            ready: HashMap::default(),
+            computing: HashMap::default(),
         }
     }
 
     /// `getIfPresent(key)`: `None` while the key is still being computed.
     fn get_if_present(&self, key: &K) -> Option<V> {
-        match self.map.get(key)? {
-            CacheEntry::Ready(v) => Some(v.clone()),
-            CacheEntry::Computing(lock) => lock.get().cloned(),
-        }
+        let ready = self.ready.get(key).cloned();
+        ready.or_else(|| self.computing.get(key)?.get().cloned())
     }
 
     /// The first half of `get(key)`: the value, or the computation to wait on (`true` when
     /// this caller started it and must [`finish`](Self::finish) it).
     fn start_or_get(&mut self, key: &K) -> Result<V, (Arc<OnceLock<V>>, bool)> {
-        if let Some(entry) = self.map.get(key) {
-            return match entry {
-                CacheEntry::Ready(v) => Ok(v.clone()),
-                CacheEntry::Computing(lock) => Err((Arc::clone(lock), false)),
-            };
+        if let Some(v) = self.ready.get(key) {
+            return Ok(v.clone());
+        }
+        if let Some(lock) = self.computing.get(key) {
+            return Err((Arc::clone(lock), false));
         }
         let lock = Arc::new(OnceLock::new());
-        self.map
-            .insert(key.clone(), CacheEntry::Computing(Arc::clone(&lock)));
+        self.computing.insert(key.clone(), Arc::clone(&lock));
         Err((lock, true))
     }
 
-    /// Stores the computed value inline, in the entry of this computation only: after a
-    /// `clear()` (Java replaces the cache, and a load still running finishes into the old one)
-    /// the key is absent or belongs to a newer computation, which keeps its own value.
+    /// Makes the computed value ready, for this computation only: after a `clear()` (Java
+    /// replaces the cache, and a load still running finishes into the old one) the key is absent
+    /// or belongs to a newer computation, which keeps its own value.
     fn finish(&mut self, key: &K, lock: &Arc<OnceLock<V>>, value: V) {
-        if let Some(slot) = self.map.get_mut(key)
-            && matches!(slot, CacheEntry::Computing(l) if Arc::ptr_eq(l, lock))
+        if self
+            .computing
+            .get(key)
+            .is_some_and(|l| Arc::ptr_eq(l, lock))
         {
-            *slot = CacheEntry::Ready(value);
+            self.computing.remove(key);
+            self.ready.insert(key.clone(), value);
         }
     }
 }
@@ -521,7 +518,11 @@ where
         let maps: Vec<_> = self
             .0
             .iter()
-            .map(|shard| std::mem::take(&mut shard.lock().unwrap().map))
+            .map(|shard| {
+                let mut shard = shard.lock().unwrap();
+                shard.computing.clear();
+                std::mem::take(&mut shard.ready)
+            })
             .collect();
         if maps.iter().map(HashMap::len).sum::<usize>() < 4096 {
             return;
@@ -565,16 +566,19 @@ impl StatKey {
 #[derive(Clone)]
 enum CachedStat {
     Absent,
-    Present(Arc<FileStatus>),
-    Failed(Arc<io::Error>),
+    Present(CompactArc<FileStatus>),
+    Failed(CompactArc<Arc<io::Error>>),
 }
+
+// There is one for every file and every file looked for.
+const _: () = assert!(std::mem::size_of::<CachedStat>() == 8);
 
 impl CachedStat {
     fn new(result: StatResult) -> CachedStat {
         match result {
             Ok(None) => CachedStat::Absent,
-            Ok(Some(status)) => CachedStat::Present(Arc::new(status)),
-            Err(e) => CachedStat::Failed(e),
+            Ok(Some(status)) => CachedStat::Present(CompactArc::new(status)),
+            Err(e) => CachedStat::Failed(CompactArc::new(e)),
         }
     }
 
@@ -582,7 +586,7 @@ impl CachedStat {
         match self {
             CachedStat::Absent => Ok(None),
             CachedStat::Present(status) => Ok(Some(*status)),
-            CachedStat::Failed(e) => Err(e),
+            CachedStat::Failed(e) => Err(Arc::clone(&e)),
         }
     }
 }

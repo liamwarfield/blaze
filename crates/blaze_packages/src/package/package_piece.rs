@@ -391,7 +391,7 @@ impl PackagePiece {
             Ok(l) => l,
             Err(e) => panic!("IllegalArgumentException: {target_name}: {e}"),
         };
-        if self.metadata.succinct_target_not_found_errors {
+        if self.metadata.repository.succinct_target_not_found_errors {
             NoSuchTargetException::with_label(
                 label,
                 &format!(

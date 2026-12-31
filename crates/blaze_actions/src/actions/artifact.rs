@@ -203,7 +203,8 @@ impl Artifact {
             .map_or(0, encode_generating_action);
         Artifact(CompactArc::new(ArtifactInner {
             root,
-            exec_path,
+            // The strings of command lines that are this path share it (memory).
+            exec_path: exec_path.shared(),
             kind: ArtifactKind::Derived(DerivedData {
                 owner_key,
                 generating_action: AtomicU32::new(raw),

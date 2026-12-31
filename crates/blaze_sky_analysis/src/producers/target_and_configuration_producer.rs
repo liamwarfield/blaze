@@ -435,7 +435,7 @@ pub fn apply_rule_transition(
                     options.get::<CoreOptions>().expect("CoreOptions"),
                     Some(&pc),
                     pre_rule_transition_key.get_execution_platform_label(),
-                    compute_toolchain_configuration_key(options, event_handler),
+                    compute_toolchain_configuration_key(&options, event_handler),
                 );
             platform_configuration = Some(pc);
             match result {

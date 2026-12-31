@@ -9,6 +9,7 @@
 //! `NestedSet<Cause>` and `Cause` is defined in this crate.
 
 use std::fmt;
+use std::hash::BuildHasher;
 use std::sync::Arc;
 
 use blaze_analysis::aspect_key_creator::AspectKey;
@@ -21,6 +22,7 @@ use blaze_analysis::rule::action_conflict_exception::ActionConflictException;
 use blaze_build_config::build_configuration_key::BuildConfigurationKey;
 use blaze_build_config::build_configuration_value::BuildConfigurationValue;
 use blaze_cmdline::Label;
+use blaze_collect::nestedset::NestedSetKind;
 use blaze_collect::{NestedSet, NestedSetBuilder, Order};
 use blaze_events::{Event, ExtendedEventHandler};
 use blaze_packages::exceptions::{
@@ -32,6 +34,7 @@ use blaze_packages::target::target_utils::{
     format_missing_edge_with_attribute, get_location_maybe,
 };
 use blaze_starlark::Location;
+use blaze_util::shared_table::SharedTable;
 
 /// `blaze_starlark::Location` → event location.
 pub fn event_location(location: Option<&Location>) -> Option<blaze_events::Location> {
@@ -743,6 +746,30 @@ fn configured_target_key_ordering(
         })
 }
 
+/// `set`, or if it is of one package the equal set of another target: the files of a package have
+/// the package alone.
+///
+/// Not a set of several: a builder takes one that it is given twice once, but each of two equal
+/// ones, and the key of the repo mapping manifest action shows the difference. Equal sets of one
+/// element count once in both cases.
+///
+/// PORT: no Java counterpart (memory).
+fn shared_packages(
+    set: NestedSet<RepoMappingPackageMetadata>,
+) -> NestedSet<RepoMappingPackageMetadata> {
+    static SETS: SharedTable<NestedSet<RepoMappingPackageMetadata>, 64, 64> = SharedTable::new();
+    if !matches!(set.children_kind(), NestedSetKind::Leaf(_)) {
+        return set;
+    }
+    let hash = blaze_util::FastFixedState::default().hash_one(set.shallow_hash_code());
+    SETS.get_or_insert(
+        hash,
+        |other| set.shallow_equals(Some(other)),
+        |_| 0,
+        || set.clone(),
+    )
+}
+
 impl PackageCollector {
     /// Constructs the deterministically ordered result. It's safe to call this multiple times.
     // Java: com/google/devtools/build/lib/analysis/TransitiveDependencyState.java:182 TransitiveDependencyState.PackageCollector.buildSet
@@ -761,7 +788,7 @@ impl PackageCollector {
         for (_, package_set) in &self.aspect_packages {
             result.add_transitive(package_set);
         }
-        result.build()
+        shared_packages(result.build())
     }
 }
 

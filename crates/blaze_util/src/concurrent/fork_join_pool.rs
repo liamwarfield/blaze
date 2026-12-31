@@ -1277,6 +1277,29 @@ pub fn managed_block_parked_with<B, T>(
     f(&handle, b)
 }
 
+fn pop_oldest(tasks: &mut VecDeque<Task>) -> Option<Task> {
+    let task = tasks.pop_front();
+    give_back_room(tasks);
+    task
+}
+
+fn pop_newest(tasks: &mut VecDeque<Task>) -> Option<Task> {
+    let task = tasks.pop_back();
+    give_back_room(tasks);
+    task
+}
+
+/// Frees most of the room of a queue that is nearly empty again: an evaluation queues up to
+/// millions of tasks at its start.
+///
+/// PORT: no Java counterpart (memory).
+fn give_back_room(tasks: &mut VecDeque<Task>) {
+    let capacity = tasks.capacity();
+    if capacity > 4096 && tasks.len() < capacity / 8 {
+        tasks.shrink_to(capacity / 4);
+    }
+}
+
 impl Inner {
     fn push_own(self: &Arc<Inner>, queue: &Arc<WorkQueue>, task: Task) {
         queue.tasks.lock().push_back(task);
@@ -1976,10 +1999,10 @@ impl Inner {
     /// submission, else the oldest task of another deque.
     fn take(&self, st: &mut State, stack: &StackState, steal_from: &mut usize) -> Option<Task> {
         let own = Arc::clone(&stack.own.lock());
-        let task = own.tasks.lock().pop_back();
+        let task = pop_newest(&mut own.tasks.lock());
         let task = task
             .or_else(|| self.take_parked(st, stack.worker))
-            .or_else(|| self.submissions.lock().pop_front())
+            .or_else(|| pop_oldest(&mut self.submissions.lock()))
             .or_else(|| {
                 let workers = self.workers.read();
                 let n = workers.len();
@@ -1988,7 +2011,7 @@ impl Inner {
                     if Arc::ptr_eq(victim, &own) {
                         return None;
                     }
-                    let stolen = victim.tasks.lock().pop_front();
+                    let stolen = pop_oldest(&mut victim.tasks.lock());
                     if stolen.is_some() {
                         *steal_from = (*steal_from + i + 1) % n;
                     }
@@ -2016,7 +2039,7 @@ impl Inner {
                 .iter()
                 .rev()
                 .filter(|r| r.continuer == Some(worker))
-                .find_map(|r| r.deque.tasks.lock().pop_back())
+                .find_map(|r| pop_newest(&mut r.deque.tasks.lock()))
         };
         if let Some(task) = newest_continued(&*st) {
             return Some(task);

@@ -8,8 +8,11 @@ use std::sync::Arc;
 use blaze_cmdline::Label;
 use blaze_events::location::Location;
 use blaze_protos::build_event_stream;
+use blaze_util::build_arena;
 use blaze_util::compact::{CompactArc, CompactBox, SmallArc, SmallDyn};
+use blaze_util::shared_table::SharedTable;
 use blaze_util::thin_str::ThinStr;
+use blaze_vfs::RootedPath;
 use indexmap::IndexMap;
 
 use super::command_line_limits::CommandLineLimits;
@@ -203,25 +206,122 @@ fn intern_exec_properties(map: IndexMap<String, String>) -> Arc<IndexMap<String,
     arc
 }
 
-struct ActionOwnerInner {
-    label: Option<Label>,
-    location: Location,
+/// The location of an [`ActionOwner`].
+///
+/// PORT: no Java counterpart (memory). Java's locations share the parser's string of the file's
+/// path; most owners are the targets of a BUILD file, whose [`RootedPath`] others hold anyway, so
+/// the string is made when the location is asked for.
+#[derive(Clone, Debug)]
+pub enum OwnerLocation {
+    At(Location),
+    InFile {
+        file: RootedPath,
+        line: i32,
+        column: i32,
+    },
+}
+
+impl From<Location> for OwnerLocation {
+    fn from(location: Location) -> OwnerLocation {
+        OwnerLocation::At(location)
+    }
+}
+
+impl OwnerLocation {
+    fn get(&self) -> Location {
+        match self {
+            OwnerLocation::At(location) => location.clone(),
+            OwnerLocation::InFile { file, line, column } => {
+                Location::new(file.as_path().get_path_string(), *line, *column)
+            }
+        }
+    }
+}
+
+/// The parts of an [`ActionOwner`] that a build has few different ones of.
+///
+/// PORT: no Java counterpart (memory): Java's owner has a field for each.
+struct OwnerContext {
     target_kind: ThinStr,
     build_configuration_info: SmallDyn<dyn BuildConfigurationInfo>,
     execution_platform: Option<SmallDyn<dyn PlatformInfo>>,
-    aspect_descriptors: Option<CompactBox<Vec<AspectDescriptor>>>,
     exec_properties: SmallArc<IndexMap<String, String>>,
 }
 
-// One for each configured target with actions.
-const _: () = assert!(std::mem::size_of::<ActionOwnerInner>() == 44);
+/// The contexts of the running command: they hold configurations, which must not outlive it here.
+struct OwnerContexts(SharedTable<CompactArc<OwnerContext>, 16, 64>);
+
+impl Default for OwnerContexts {
+    fn default() -> Self {
+        OwnerContexts(SharedTable::new())
+    }
+}
+
+impl build_arena::ArenaSlot for OwnerContexts {
+    const RELEASE_ORDER: build_arena::ReleaseOrder = build_arena::ReleaseOrder::State;
+    const PER_COMMAND: bool = true;
+}
+
+impl OwnerContext {
+    /// The context of these parts; one with the same objects if it is still known.
+    fn shared(
+        target_kind: ThinStr,
+        configuration: Arc<dyn BuildConfigurationInfo>,
+        platform: Option<PlatformInfoRef>,
+        exec_properties: Arc<IndexMap<String, String>>,
+    ) -> CompactArc<OwnerContext> {
+        let platform_address = |p: Option<&dyn PlatformInfo>| p.map(|p| (&raw const *p).addr());
+        let configuration_address = (&raw const *configuration).addr();
+        let key = (
+            target_kind.as_str(),
+            configuration_address,
+            platform_address(platform.as_deref()),
+            Arc::as_ptr(&exec_properties).addr(),
+        );
+        let hash = blaze_util::fast_hash_one(&key);
+        // The objects of a context in the table are alive, so an address is the object's own.
+        let is = |c: &CompactArc<OwnerContext>| {
+            let c_key = (
+                c.target_kind.as_str(),
+                (&raw const *c.build_configuration_info).addr(),
+                platform_address(c.execution_platform.as_deref()),
+                (&raw const *c.exec_properties).addr(),
+            );
+            c_key == key
+        };
+        build_arena::slot::<OwnerContexts>().0.get_or_insert(
+            hash,
+            is,
+            CompactArc::strong_count,
+            || {
+                CompactArc::new(OwnerContext {
+                    target_kind: target_kind.clone(),
+                    build_configuration_info: configuration.clone().into(),
+                    execution_platform: platform.clone().map(SmallDyn::from),
+                    exec_properties: exec_properties.clone().into(),
+                })
+            },
+        )
+    }
+}
+
+struct ActionOwnerInner {
+    label: Option<Label>,
+    location: OwnerLocation,
+    context: CompactArc<OwnerContext>,
+    aspect_descriptors: Option<CompactBox<Vec<AspectDescriptor>>>,
+}
+
+// One for each configured target with actions; with its count of holders, a size class of the
+// allocator.
+const _: () = assert!(std::mem::size_of::<ActionOwnerInner>() == 28);
 
 impl ActionOwner {
     /// Creates a new `ActionOwner`.
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:56 ActionOwner.create
     pub fn create(
         label: Option<Label>,
-        location: Location,
+        location: impl Into<OwnerLocation>,
         target_kind: impl Into<String>,
         build_configuration_info: Arc<dyn BuildConfigurationInfo>,
         execution_platform: Option<PlatformInfoRef>,
@@ -234,15 +334,17 @@ impl ActionOwner {
         } else {
             Some(CompactBox::new(aspect_descriptors))
         };
-        let exec_properties = intern_exec_properties(exec_properties).into();
+        let context = OwnerContext::shared(
+            target_kind,
+            build_configuration_info,
+            execution_platform,
+            intern_exec_properties(exec_properties),
+        );
         ActionOwner(CompactArc::new(ActionOwnerInner {
             label,
-            location,
-            target_kind,
-            build_configuration_info: build_configuration_info.into(),
-            execution_platform: execution_platform.map(SmallDyn::from),
+            location: location.into(),
+            context,
             aspect_descriptors,
-            exec_properties,
         }))
     }
 
@@ -280,7 +382,7 @@ impl ActionOwner {
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:106 ActionOwner.getDescription
     pub fn get_description(&self) -> Option<String> {
         let label = self.0.label.as_ref()?;
-        let target_description = format!("{} target {}", self.0.target_kind, label);
+        let target_description = format!("{} target {}", self.0.context.target_kind, label);
         let aspects = self.get_aspect_descriptors();
         if aspects.is_empty() {
             return Some(target_description);
@@ -302,48 +404,55 @@ impl ActionOwner {
 
     /// Returns the location for this `ActionOwner`.
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:133 ActionOwner.getLocation
-    pub fn get_location(&self) -> &Location {
-        &self.0.location
+    pub fn get_location(&self) -> Location {
+        self.0.location.get()
     }
 
     /// Returns the target kind (rule class name) for this `ActionOwner`.
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:111 ActionOwner.getTargetKind
     pub fn get_target_kind(&self) -> &str {
-        &self.0.target_kind
+        &self.0.context.target_kind
     }
 
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:139 ActionOwner.getBuildConfigurationInfo
     pub fn get_build_configuration_info(&self) -> &dyn BuildConfigurationInfo {
-        &*self.0.build_configuration_info
+        &*self.0.context.build_configuration_info
     }
 
     /// Returns the mnemonic for the configuration for this `ActionOwner`.
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:142 ActionOwner.getBuildConfigurationMnemonic
     pub fn get_build_configuration_mnemonic(&self) -> &str {
-        self.0.build_configuration_info.get_mnemonic()
+        self.0.context.build_configuration_info.get_mnemonic()
     }
 
     /// Returns the short cache key for the configuration of this `ActionOwner`.
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:152 ActionOwner.getConfigurationChecksum
     pub fn get_configuration_checksum(&self) -> &str {
-        self.0.build_configuration_info.checksum()
+        self.0.context.build_configuration_info.checksum()
     }
 
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:161 ActionOwner.getBuildConfigurationEvent
     pub fn get_build_configuration_event(&self) -> Option<&BuildConfigurationEvent> {
-        self.0.build_configuration_info.to_build_event()
+        self.0.context.build_configuration_info.to_build_event()
     }
 
     /// Returns whether the configuration for this `ActionOwner` is a tool configuration.
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:169 ActionOwner.isBuildConfigurationForTool
     pub fn is_build_configuration_for_tool(&self) -> bool {
-        self.0.build_configuration_info.is_tool_configuration()
+        self.0
+            .context
+            .build_configuration_info
+            .is_tool_configuration()
     }
 
     /// Returns the execution platform for this `ActionOwner`, if any.
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:178 ActionOwner.getExecutionPlatform
     pub fn get_execution_platform(&self) -> Option<PlatformInfoRef> {
-        self.0.execution_platform.as_ref().map(SmallDyn::to_arc)
+        self.0
+            .context
+            .execution_platform
+            .as_ref()
+            .map(SmallDyn::to_arc)
     }
 
     /// Returns the aspect descriptors, outermost first.
@@ -358,7 +467,7 @@ impl ActionOwner {
     /// Returns the execution properties of this owner (from the exec group / target).
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:189 ActionOwner.getExecProperties
     pub fn get_exec_properties(&self) -> &IndexMap<String, String> {
-        &self.0.exec_properties
+        &self.0.context.exec_properties
     }
 }
 
@@ -367,18 +476,22 @@ impl fmt::Debug for ActionOwner {
         f.debug_struct("ActionOwner")
             .field("label", &self.0.label)
             .field("location", &self.0.location)
-            .field("target_kind", &self.0.target_kind)
-            .field("build_configuration_info", &self.0.build_configuration_info)
+            .field("target_kind", &self.0.context.target_kind)
+            .field(
+                "build_configuration_info",
+                &self.0.context.build_configuration_info,
+            )
             .field(
                 "execution_platform",
                 &self
                     .0
+                    .context
                     .execution_platform
                     .as_ref()
                     .map(|p| p.label().clone()),
             )
             .field("aspect_descriptors", &self.0.aspect_descriptors)
-            .field("exec_properties", &self.0.exec_properties)
+            .field("exec_properties", &self.0.context.exec_properties)
             .finish()
     }
 }
@@ -428,8 +541,8 @@ mod tests {
         // The same entries in the same order are still shared.
         let third = owner(props(&[("r1_zed_7f3a", "1"), ("r1_alpha_7f3a", "2")]));
         assert!(SmallArc::ptr_eq(
-            &first.0.exec_properties,
-            &third.0.exec_properties
+            &first.0.context.exec_properties,
+            &third.0.context.exec_properties
         ));
     }
 }

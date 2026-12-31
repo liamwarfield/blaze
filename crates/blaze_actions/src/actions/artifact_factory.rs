@@ -49,39 +49,13 @@ impl Entry {
 // PORT: Java's ConcurrentSkipListMap with its case-insensitive comparator holds an Entry or a list
 // of Entries per equivalence class of the comparator; a map from the hash of the class's key
 // ([`case_insensitive_key`]) to the entries with it has the same lookups (each entry's own path
-// is compared: two classes may have one hash). There is an entry for every source file.
+// is compared: two classes may have one hash). There is an entry for every source file, so the
+// hash is one of 32 bits and the entries of a hash after its first are apart.
 struct SourceArtifactCache {
-    path_to_source_artifact: blaze_util::FastHashMap<u64, Entries>,
+    path_to_source_artifact: blaze_util::FastHashMap<u32, Entry>,
+    /// The entries of a hash after the one in `path_to_source_artifact`, in the order they came.
+    further: blaze_util::FastHashMap<u32, Vec<Entry>>,
     build_id: i32,
-}
-
-/// The entries of the paths with one hash.
-enum Entries {
-    One(Entry),
-    More(Vec<Entry>),
-}
-
-impl Entries {
-    fn as_slice(&self) -> &[Entry] {
-        match self {
-            Entries::One(e) => std::slice::from_ref(e),
-            Entries::More(v) => v,
-        }
-    }
-
-    fn as_mut_slice(&mut self) -> &mut [Entry] {
-        match self {
-            Entries::One(e) => std::slice::from_mut(e),
-            Entries::More(v) => v,
-        }
-    }
-
-    fn push(&mut self, entry: Entry) {
-        match self {
-            Entries::One(e) => *self = Entries::More(vec![e.clone(), entry]),
-            Entries::More(v) => v.push(entry),
-        }
-    }
 }
 
 /// The key of `exec_path`'s equivalence class under the map's comparator,
@@ -102,11 +76,12 @@ fn case_insensitive_key(exec_path: &PathFragment) -> String {
 }
 
 /// The hash of `exec_path`'s [`case_insensitive_key`].
-fn case_insensitive_hash(exec_path: &PathFragment) -> u64 {
-    std::hash::BuildHasher::hash_one(
+fn case_insensitive_hash(exec_path: &PathFragment) -> u32 {
+    let hash = std::hash::BuildHasher::hash_one(
         &blaze_util::FastFixedState::default(),
         case_insensitive_key(exec_path).as_str(),
-    )
+    );
+    (hash >> 32) as u32
 }
 
 /// `Character.toLowerCase(Character.toUpperCase(c))` for one UTF-16 unit of
@@ -140,16 +115,22 @@ impl SourceArtifactCache {
     fn new() -> Self {
         SourceArtifactCache {
             path_to_source_artifact: blaze_util::FastHashMap::default(),
+            further: blaze_util::FastHashMap::default(),
             build_id: -1,
         }
     }
 
+    /// The entries whose key has the hash, in the order they came.
+    fn entries(&self, hash: u32) -> impl Iterator<Item = &Entry> {
+        let first = self.path_to_source_artifact.get(&hash);
+        // The first entry stays the first: entries are replaced, and only `clear` removes them.
+        let further = first.and_then(|_| self.further.get(&hash));
+        first.into_iter().chain(further.into_iter().flatten())
+    }
+
     // Java: com/google/devtools/build/lib/actions/ArtifactFactory.java:111 SourceArtifactCache.getEntry
     fn get_entry(&self, exec_path: &PathFragment) -> Option<&Entry> {
-        self.path_to_source_artifact
-            .get(&case_insensitive_hash(exec_path))?
-            .as_slice()
-            .iter()
+        self.entries(case_insensitive_hash(exec_path))
             .find(|e| e.artifact.get_exec_path() == exec_path)
     }
 
@@ -161,26 +142,21 @@ impl SourceArtifactCache {
         f: impl FnOnce(Option<&Entry>, i32) -> Entry,
     ) -> Entry {
         let build_id = self.build_id;
-        match self
-            .path_to_source_artifact
-            .entry(case_insensitive_hash(exec_path))
-        {
+        let hash = case_insensitive_hash(exec_path);
+        match self.path_to_source_artifact.entry(hash) {
             std::collections::hash_map::Entry::Vacant(place) => {
-                let new_entry = f(None, build_id);
-                place.insert(Entries::One(new_entry.clone()));
-                new_entry
+                place.insert(f(None, build_id)).clone()
             }
-            std::collections::hash_map::Entry::Occupied(mut place) => {
-                let entries = place.get_mut();
-                for e in entries.as_mut_slice() {
-                    if e.artifact.get_exec_path() == exec_path {
-                        let new_entry = f(Some(e), build_id);
-                        *e = new_entry.clone();
-                        return new_entry;
-                    }
+            std::collections::hash_map::Entry::Occupied(first) => {
+                let further = self.further.get_mut(&hash).into_iter().flatten();
+                let mut entries = std::iter::once(first.into_mut()).chain(further);
+                if let Some(e) = entries.find(|e| e.artifact.get_exec_path() == exec_path) {
+                    *e = f(Some(e), build_id);
+                    return e.clone();
                 }
                 let new_entry = f(None, build_id);
-                entries.push(new_entry.clone());
+                let further = self.further.entry(hash).or_default();
+                further.push(new_entry.clone());
                 new_entry
             }
         }
@@ -202,10 +178,7 @@ impl SourceArtifactCache {
     // Java: com/google/devtools/build/lib/actions/ArtifactFactory.java:187 SourceArtifactCache.getEntriesWithAsciiCaseInsensitivePath
     fn get_entries_with_ascii_case_insensitive_path(&self, exec_path: &PathFragment) -> Vec<Entry> {
         let key = case_insensitive_key(exec_path);
-        self.path_to_source_artifact
-            .get(&case_insensitive_hash(exec_path))
-            .map_or(&[][..], Entries::as_slice)
-            .iter()
+        self.entries(case_insensitive_hash(exec_path))
             .filter(|e| case_insensitive_key(e.artifact.get_exec_path()) == key)
             .cloned()
             .collect()
@@ -242,6 +215,7 @@ impl SourceArtifactCache {
     // Java: com/google/devtools/build/lib/actions/ArtifactFactory.java:236 SourceArtifactCache.clear
     fn clear(&mut self) {
         self.path_to_source_artifact.clear();
+        self.further.clear();
         self.build_id = -1;
     }
 }

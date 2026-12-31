@@ -4,7 +4,6 @@ use crate::SkyKey;
 use crate::abstract_in_memory_node_entry::AbstractInMemoryNodeEntry;
 use crate::incremental_in_memory_node_entry::IncrementalInMemoryNodeEntry;
 use blaze_util::check_state;
-use blaze_util::compact::CompactBox;
 use indexmap::IndexSet;
 use std::collections::HashSet;
 use std::fmt;
@@ -187,10 +186,7 @@ impl ReverseDepsUtility {
             ));
         }
         let key_to_consolidate = KeyToConsolidate::create(reverse_dep, op, entry);
-        let consolidations = entry
-            .reverse_deps_data_to_consolidate
-            .as_mut()
-            .expect("set above");
+        let consolidations = entry.reverse_deps.operations_mut().expect("set above");
         consolidations.push(key_to_consolidate);
         // TODO(janakr): Should we consolidate more aggressively? This threshold can be
         // customized.
@@ -212,7 +208,7 @@ impl ReverseDepsUtility {
             return;
         }
         // PORT: Java switches between bare key, array and ArrayList by size (memory format).
-        entry.reverse_deps.push(new_reverse_dep);
+        entry.reverse_deps.reverse_deps_mut().push(new_reverse_dep);
     }
 
     /// See `addReverseDep` method.
@@ -418,10 +414,9 @@ impl ReverseDepsUtility {
 
     // Java: com/google/devtools/build/skyframe/ReverseDepsUtility.java:288 ReverseDepsUtility.consolidateData
     pub(crate) fn consolidate_data(entry: &mut IncrementalInMemoryNodeEntry) {
-        let Some(data_to_consolidate) = entry.reverse_deps_data_to_consolidate.take() else {
+        let Some(data_to_consolidate) = entry.reverse_deps.take_operations() else {
             return;
         };
-        let data_to_consolidate = CompactBox::into_inner(data_to_consolidate);
         if entry.get_reverse_deps_raw_for_reverse_deps_util().len() == 1 {
             let raw = entry.get_reverse_deps_raw_for_reverse_deps_util()[0].clone();
             check_state!(

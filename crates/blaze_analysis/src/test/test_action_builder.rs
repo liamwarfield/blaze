@@ -207,6 +207,7 @@ impl<'a> TestActionBuilder<'a> {
                     .rule_context
                     .get_rule()
                     .get_package_metadata()
+                    .repository
                     .repository_mapping,
             )
         } else {

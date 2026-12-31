@@ -575,7 +575,7 @@ impl GlobalsVisitor for DocumentationExtractor<'_, '_> {
         };
         // Record the origin provider key for cross references.
         provider_info.origin_key = Some(OriginKey {
-            name: provider.get_name(),
+            name: provider.get_name().to_owned(),
             file: self.context.label_renderer.render(
                 provider
                     .get_key()

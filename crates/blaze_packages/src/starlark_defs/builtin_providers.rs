@@ -69,8 +69,8 @@ impl BuiltinProviderId {
     // Java: com/google/devtools/build/lib/packages/BuiltinProvider.java:80 BuiltinProvider.getKey
     pub fn key(&self) -> ProviderKey {
         ProviderKey::Builtin {
-            name: self.name.to_owned(),
-            provider_class: self.value_class.to_owned(),
+            name: self.name,
+            provider_class: self.value_class,
         }
     }
 
@@ -414,7 +414,7 @@ impl BuiltinProviderData {
     pub fn provide<'v>(&self, demand: &mut Demand<'_, 'v>) {
         demand.provide_value(self.id);
         demand.provide_value(ProviderInfo {
-            printable_name: self.id.name.to_owned(),
+            printable_name: self.id.name,
             exported: true,
         });
         // Java's toString: BuiltinProvider has no toString, so Object.toString, whose hash is
@@ -1019,8 +1019,8 @@ result = ",".join([
         assert_eq!(
             DEFAULT_INFO.key(),
             ProviderKey::Builtin {
-                name: "DefaultInfo".to_owned(),
-                provider_class: "DefaultInfo".to_owned()
+                name: "DefaultInfo",
+                provider_class: "DefaultInfo"
             }
         );
         assert_eq!(DEFAULT_INFO.key().to_string(), "DefaultInfo");

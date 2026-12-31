@@ -109,6 +109,18 @@ impl PathFragment {
         Self::make_path_fragment(&normalized_path, drive_str_length)
     }
 
+    /// This path, as the object that was made for an equal one lately, if it is relative
+    /// ([`ThinStr::shared`]).
+    // PORT: no Java counterpart (memory)
+    pub fn shared(self) -> PathFragment {
+        if self.normalized_path.tag() != 0 {
+            return self;
+        }
+        PathFragment {
+            normalized_path: self.normalized_path.into_shared(),
+        }
+    }
+
     // Java: com/google/devtools/build/lib/vfs/PathFragment.java:146 PathFragment.makePathFragment
     // PORT: skipped (rust-idiom): the subclasses are the `drive_str_length` field (0 RelativePathFragment, 1 UnixStyleAbsolutePathFragment, 3 WindowsStyleAbsolutePathFragment): PathFragment.RelativePathFragment.getDriveStrLength, PathFragment.UnixStyleAbsolutePathFragment.getDriveStrLength, PathFragment.WindowsStyleAbsolutePathFragment.getDriveStrLength
     fn make_path_fragment(normalized_path: &str, drive_str_length: usize) -> PathFragment {
