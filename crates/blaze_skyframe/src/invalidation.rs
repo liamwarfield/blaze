@@ -13,7 +13,6 @@ use crate::in_memory_graph::{InMemoryGraphImpl, NodeRef};
 use crate::node_entry::{DirtyType, NodeEntry};
 use crate::progress::{DirtyAndInflightTrackingProgressReceiver, EvaluationProgressReceiver};
 use crate::reverse_deps_utility::java_list;
-use blaze_util::check_state;
 #[cfg(test)]
 use blaze_util::concurrent::count_down_latch::CountDownLatch;
 use blaze_util::concurrent::error_classifier::{ErrorClassification, ErrorClassifier};
@@ -23,9 +22,11 @@ use blaze_util::concurrent::named_fork_join_pool::new_named_pool_with_stack_size
 use blaze_util::concurrent::quiescing_executor::QuiescingExecutor;
 use blaze_util::concurrent::throwable::Throwable;
 use blaze_util::thread_interrupt::{self, InterruptedException};
-use indexmap::IndexSet;
+use blaze_util::{FastBuildHasher, FastHashSet, check_state};
 use parking_lot::{Condvar, Mutex};
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasher, Hash};
 use std::marker::PhantomData;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -174,9 +175,95 @@ impl Drop for WaitDrained<'_> {
 /// when all its parents have been invalidated, we ensure that no information is lost when an
 /// interrupt comes in.
 // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:170 InvalidatingNodeVisitor.InvalidationState
+/// Concurrent sharded hash set standing in for Java's `ConcurrentHashMap.newKeySet()` in the
+/// invalidation visitors. Avoids both O(N^2) ordered-set removals (`IndexSet::shift_remove`)
+/// and single-mutex contention across worker threads during large graph invalidations.
+const SET_SHARDS: usize = 64;
+
+struct ShardedSet<T> {
+    shards: Box<[Mutex<FastHashSet<T>>]>,
+    hasher: FastBuildHasher,
+}
+
+impl<T: Eq + Hash> ShardedSet<T> {
+    fn new() -> Self {
+        let shards = (0..SET_SHARDS)
+            .map(|_| Mutex::new(FastHashSet::default()))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        ShardedSet {
+            shards,
+            hasher: FastBuildHasher::default(),
+        }
+    }
+
+    #[inline]
+    fn shard(&self, item: &T) -> &Mutex<FastHashSet<T>> {
+        let idx = (self.hasher.hash_one(item) as usize) & (SET_SHARDS - 1);
+        &self.shards[idx]
+    }
+
+    #[inline]
+    fn insert(&self, item: T) -> bool {
+        self.shard(&item).lock().insert(item)
+    }
+
+    #[inline]
+    fn remove(&self, item: &T) -> bool {
+        self.shard(item).lock().remove(item)
+    }
+
+    #[inline]
+    fn contains(&self, item: &T) -> bool {
+        self.shard(item).lock().contains(item)
+    }
+
+    fn extend(&self, items: impl IntoIterator<Item = T>) {
+        for item in items {
+            self.insert(item);
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.shards.iter().all(|s| s.lock().is_empty())
+    }
+
+    fn len(&self) -> usize {
+        self.shards.iter().map(|s| s.lock().len()).sum()
+    }
+
+    fn clear(&self) {
+        for shard in &self.shards {
+            *shard.lock() = FastHashSet::default();
+        }
+    }
+
+    fn snapshot_vec(&self) -> Vec<T>
+    where
+        T: Clone,
+    {
+        let mut out = Vec::with_capacity(self.len());
+        for shard in &self.shards {
+            out.extend(shard.lock().iter().cloned());
+        }
+        out
+    }
+
+    fn snapshot_hash_set(&self) -> HashSet<T>
+    where
+        T: Clone,
+    {
+        let mut out = HashSet::with_capacity(self.len());
+        for shard in &self.shards {
+            out.extend(shard.lock().iter().cloned());
+        }
+        out
+    }
+}
+
 pub(crate) struct InvalidationState {
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:171 InvalidationState.pendingValues
-    pending_values: Mutex<IndexSet<(SkyKey, InvalidationType)>>,
+    pending_values: ShardedSet<(SkyKey, InvalidationType)>,
     default_update_type: InvalidationType,
 }
 
@@ -184,7 +271,7 @@ impl InvalidationState {
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:176 InvalidationState.<init>
     fn new(default_update_type: InvalidationType) -> Self {
         InvalidationState {
-            pending_values: Mutex::new(IndexSet::new()),
+            pending_values: ShardedSet::new(),
             default_update_type,
         }
     }
@@ -192,20 +279,18 @@ impl InvalidationState {
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:180 InvalidationState.update
     pub(crate) fn update(&mut self, diff: impl IntoIterator<Item = SkyKey>) {
         let t = self.default_update_type;
-        self.pending_values
-            .get_mut()
-            .extend(diff.into_iter().map(|k| (k, t)));
+        self.pending_values.extend(diff.into_iter().map(|k| (k, t)));
     }
 
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:186 InvalidationState.isEmpty
     pub(crate) fn is_empty(&self) -> bool {
-        self.pending_values.lock().is_empty()
+        self.pending_values.is_empty()
     }
 
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:191 InvalidationState.getInvalidationsForTesting
     #[cfg(test)]
     pub(crate) fn get_invalidations_for_testing(&self) -> HashSet<(SkyKey, InvalidationType)> {
-        self.pending_values.lock().iter().cloned().collect()
+        self.pending_values.snapshot_hash_set()
     }
 
     /// Java: `new DirtyingInvalidationState()`.
@@ -219,9 +304,9 @@ impl InvalidationState {
 pub(crate) struct DeletingInvalidationState {
     base: InvalidationState,
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:212 DeletingInvalidationState.doneKeysWithRdepsToRemove
-    done_keys_with_rdeps_to_remove: Mutex<IndexSet<SkyKey>>,
+    done_keys_with_rdeps_to_remove: ShardedSet<SkyKey>,
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:214 DeletingInvalidationState.visitedKeysAcrossInterruptions
-    visited_keys_across_interruptions: Mutex<IndexSet<SkyKey>>,
+    visited_keys_across_interruptions: ShardedSet<SkyKey>,
 }
 
 impl DeletingInvalidationState {
@@ -229,8 +314,8 @@ impl DeletingInvalidationState {
     pub(crate) fn new() -> Self {
         DeletingInvalidationState {
             base: InvalidationState::new(InvalidationType::Deleted),
-            done_keys_with_rdeps_to_remove: Mutex::new(IndexSet::new()),
-            visited_keys_across_interruptions: Mutex::new(IndexSet::new()),
+            done_keys_with_rdeps_to_remove: ShardedSet::new(),
+            visited_keys_across_interruptions: ShardedSet::new(),
         }
     }
 
@@ -240,7 +325,7 @@ impl DeletingInvalidationState {
 
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:219 DeletingInvalidationState.isEmpty
     pub(crate) fn is_empty(&self) -> bool {
-        self.base.is_empty() && self.done_keys_with_rdeps_to_remove.lock().is_empty()
+        self.base.is_empty() && self.done_keys_with_rdeps_to_remove.is_empty()
     }
 
     #[cfg(test)]
@@ -250,8 +335,8 @@ impl DeletingInvalidationState {
 
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:223 DeletingInvalidationState.clear
     fn clear(&self) {
-        *self.done_keys_with_rdeps_to_remove.lock() = IndexSet::new();
-        *self.visited_keys_across_interruptions.lock() = IndexSet::new();
+        self.done_keys_with_rdeps_to_remove.clear();
+        self.visited_keys_across_interruptions.clear();
     }
 }
 
@@ -276,7 +361,7 @@ struct DeletingCore {
     progress_receiver: Erased<DirtyAndInflightTrackingProgressReceiver>,
     state: Erased<DeletingInvalidationState>,
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:230 DeletingNodeVisitor.visited
-    visited: Mutex<HashSet<SkyKey>>,
+    visited: ShardedSet<SkyKey>,
     traverse_graph: bool,
     executor: ForkJoinQuiescingExecutor,
     drain: Arc<Drain>,
@@ -295,7 +380,7 @@ impl<'a> DeletingNodeVisitor<'a> {
                 graph: Erased::new(graph),
                 progress_receiver: Erased::new(progress_receiver),
                 state: Erased::new(&*state),
-                visited: Mutex::new(HashSet::new()),
+                visited: ShardedSet::new(),
                 traverse_graph,
                 executor: new_executor("deleting node visitor"),
                 drain: Arc::new(Drain::default()),
@@ -312,21 +397,22 @@ impl<'a> DeletingNodeVisitor<'a> {
             let _logged = LoggedInvalidation::start(
                 VISITOR_CLASS,
                 "run",
-                format!("invalidation of {} nodes", pending.lock().len()),
+                format!("invalidation of {} nodes", pending.len()),
             );
             // Make a copy to avoid concurrent modification confusing us as to which nodes were
             // passed by the caller, and which are added by other threads during the run. Since no
             // tasks have been started yet, this is thread-safe.
-            let pending_list: Vec<(SkyKey, InvalidationType)> =
-                pending.lock().iter().cloned().collect();
+            let pending_list = pending.snapshot_vec();
             DeletingCore::run_internal(&self.core, pending_list)?;
         }
-        let pending = pending.lock();
-        check_state!(
-            pending.is_empty(),
-            "All dirty nodes should have been processed: {}",
-            java_list(pending.iter().map(PairDebug))
-        );
+        if !pending.is_empty() {
+            let remaining = pending.snapshot_vec();
+            check_state!(
+                remaining.is_empty(),
+                "All dirty nodes should have been processed: {}",
+                java_list(remaining.iter().map(PairDebug))
+            );
+        }
         Ok(())
     }
 
@@ -381,18 +467,8 @@ impl DeletingCore {
         }
         core.drain.wait_until_drained();
         let state = core.state.get();
-        let deleted_keys: HashSet<SkyKey> = state
-            .visited_keys_across_interruptions
-            .lock()
-            .iter()
-            .cloned()
-            .collect();
-        let done_keys: Vec<SkyKey> = state
-            .done_keys_with_rdeps_to_remove
-            .lock()
-            .iter()
-            .cloned()
-            .collect();
+        let deleted_keys = state.visited_keys_across_interruptions.snapshot_hash_set();
+        let done_keys = state.done_keys_with_rdeps_to_remove.snapshot_vec();
         // TODO(b/150299871) of the Java: this is uninterruptible.
         {
             let _logged = LoggedInvalidation::start(
@@ -404,15 +480,23 @@ impl DeletingCore {
                     done_keys.len()
                 ),
             );
-            // PORT: Java's `forEachEntry` with a parallelism threshold of 1024 splits the map over
-            // the common pool; here the entries are visited in turn. Each removal touches only its
-            // own entry, so the order is not observable.
+            // Matches Java's `forEachEntry(1024, ...)`: each removal touches only its own entry.
             let graph = core.graph.get();
-            for key in &done_keys {
-                if let Some(node) = graph.get_if_present(key) {
-                    node.lock()
-                        .entry
-                        .remove_reverse_deps_from_done_entry_due_to_deletion(&deleted_keys);
+            if done_keys.len() >= 1024 {
+                done_keys.par_iter().for_each(|key| {
+                    if let Some(node) = graph.get_if_present(key) {
+                        node.lock()
+                            .entry
+                            .remove_reverse_deps_from_done_entry_due_to_deletion(&deleted_keys);
+                    }
+                });
+            } else {
+                for key in &done_keys {
+                    if let Some(node) = graph.get_if_present(key) {
+                        node.lock()
+                            .entry
+                            .remove_reverse_deps_from_done_entry_due_to_deletion(&deleted_keys);
+                    }
                 }
             }
             state.clear();
@@ -423,17 +507,13 @@ impl DeletingCore {
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:300 DeletingNodeVisitor.visit
     fn visit(self: &Arc<DeletingCore>, keys: Vec<SkyKey>) {
         let graph = self.graph.get();
-        let unvisited_keys: Vec<SkyKey> = {
-            let mut visited = self.visited.lock();
-            keys.into_iter()
-                .filter(|key| visited.insert(key.clone()))
-                .collect()
-        };
-        {
-            let mut pending = self.state.get().base.pending_values.lock();
-            for key in &unvisited_keys {
-                pending.insert((key.clone(), InvalidationType::Deleted));
-            }
+        let unvisited_keys: Vec<SkyKey> = keys
+            .into_iter()
+            .filter(|key| self.visited.insert(key.clone()))
+            .collect();
+        let pending = &self.state.get().base.pending_values;
+        for key in &unvisited_keys {
+            pending.insert((key.clone(), InvalidationType::Deleted));
         }
         // graph.getBatch(null, Reason.INVALIDATION, unvisitedKeys): Java's notifying graph of
         // tests tells its listener GET_BATCH for every key first.
@@ -469,11 +549,7 @@ impl DeletingCore {
         let state = self.state.get();
         let invalidation_pair = (key.clone(), InvalidationType::Deleted);
         let Some(node) = graph.get_if_present(&key) else {
-            state
-                .base
-                .pending_values
-                .lock()
-                .shift_remove(&invalidation_pair);
+            state.base.pending_values.remove(&invalidation_pair);
             return;
         };
 
@@ -522,17 +598,16 @@ impl DeletingCore {
 
             // No need to do reverse dep surgery on nodes that are deleted/about to be deleted
             // anyway.
-            let filtered: Vec<SkyKey> = {
-                let visited_across = state.visited_keys_across_interruptions.lock();
-                let pending = state.base.pending_values.lock();
-                direct_deps
-                    .into_iter()
-                    .filter(|k| {
-                        !visited_across.contains(k)
-                            && !pending.contains(&(k.clone(), InvalidationType::Deleted))
-                    })
-                    .collect()
-            };
+            let filtered: Vec<SkyKey> = direct_deps
+                .into_iter()
+                .filter(|k| {
+                    !state.visited_keys_across_interruptions.contains(k)
+                        && !state
+                            .base
+                            .pending_values
+                            .contains(&(k.clone(), InvalidationType::Deleted))
+                })
+                .collect();
             // graph.getBatchMap(key, Reason.INVALIDATION, ...), through the notifying graph of
             // tests.
             // Java: src/test/java/com/google/devtools/build/skyframe/NotifyingHelper.java:138 NotifyingHelper.NotifyingProcessableGraph.getBatchMap
@@ -549,7 +624,7 @@ impl DeletingCore {
             }
             for (dep_key, dep) in graph.get_batch_map(&filtered) {
                 if dep.lock().entry.is_done() {
-                    state.done_keys_with_rdeps_to_remove.lock().insert(dep_key);
+                    state.done_keys_with_rdeps_to_remove.insert(dep_key);
                     continue;
                 }
                 // Java: src/test/java/com/google/devtools/build/skyframe/NotifyingHelper.java:269 NotifyingHelper.NotifyingNodeEntry.removeReverseDep
@@ -585,15 +660,8 @@ impl DeletingCore {
         graph.remove(&key);
 
         // Remove the node from the set and add it to global visited as the last operation.
-        state
-            .visited_keys_across_interruptions
-            .lock()
-            .insert(key.clone());
-        state
-            .base
-            .pending_values
-            .lock()
-            .shift_remove(&invalidation_pair);
+        state.visited_keys_across_interruptions.insert(key);
+        state.base.pending_values.remove(&invalidation_pair);
     }
 }
 
@@ -611,9 +679,9 @@ struct DirtyingCore {
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:92 InvalidatingNodeVisitor.pendingVisitations
     pending_visitations: Erased<InvalidationState>,
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:405 DirtyingNodeVisitor.changed
-    changed: Mutex<HashSet<SkyKey>>,
+    changed: ShardedSet<SkyKey>,
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:408 DirtyingNodeVisitor.dirtied
-    dirtied: Mutex<HashSet<SkyKey>>,
+    dirtied: ShardedSet<SkyKey>,
     executor: ForkJoinQuiescingExecutor,
     drain: Arc<Drain>,
 }
@@ -636,8 +704,8 @@ impl<'a> DirtyingNodeVisitor<'a> {
                 graph: Erased::new(graph),
                 progress_receiver: Erased::new(progress_receiver),
                 pending_visitations: Erased::new(&*state),
-                changed: Mutex::new(HashSet::new()),
-                dirtied: Mutex::new(HashSet::new()),
+                changed: ShardedSet::new(),
+                dirtied: ShardedSet::new(),
                 executor: new_executor("dirty node visitor"),
                 drain: Arc::new(Drain::default()),
             }),
@@ -653,21 +721,22 @@ impl<'a> DirtyingNodeVisitor<'a> {
             let _logged = LoggedInvalidation::start(
                 VISITOR_CLASS,
                 "run",
-                format!("invalidation of {} nodes", pending.lock().len()),
+                format!("invalidation of {} nodes", pending.len()),
             );
             // Make a copy to avoid concurrent modification confusing us as to which nodes were
             // passed by the caller, and which are added by other threads during the run. Since no
             // tasks have been started yet, this is thread-safe.
-            let pending_list: Vec<(SkyKey, InvalidationType)> =
-                pending.lock().iter().cloned().collect();
+            let pending_list = pending.snapshot_vec();
             DirtyingCore::run_internal(&self.core, pending_list)?;
         }
-        let pending = pending.lock();
-        check_state!(
-            pending.is_empty(),
-            "All dirty nodes should have been processed: {}",
-            java_list(pending.iter().map(PairDebug))
-        );
+        if !pending.is_empty() {
+            let remaining = pending.snapshot_vec();
+            check_state!(
+                remaining.is_empty(),
+                "All dirty nodes should have been processed: {}",
+                java_list(remaining.iter().map(PairDebug))
+            );
+        }
         Ok(())
     }
 
@@ -784,33 +853,28 @@ impl DirtyingCore {
         let graph = self.graph.get();
         let is_changed = invalidation_type == InvalidationType::Changed;
         let mut keys_to_get: Vec<SkyKey> = Vec::with_capacity(keys.len());
-        {
-            let mut set_to_check = if is_changed {
-                self.changed.lock()
-            } else {
-                self.dirtied.lock()
-            };
-            for key in keys {
-                if set_to_check.insert(key.clone()) {
-                    if is_changed && key.hermeticity() == FunctionHermeticity::Hermetic {
-                        drop(set_to_check);
-                        panic!(
-                            "IllegalStateException: Nodes with hermetic functions cannot be \
-                             marked 'changed': {:?} function:{} hermeticity:{}",
-                            key,
-                            key.function_name(),
-                            hermeticity_name(key.hermeticity())
-                        );
-                    }
-                    keys_to_get.push(key);
+        let set_to_check = if is_changed {
+            &self.changed
+        } else {
+            &self.dirtied
+        };
+        for key in keys {
+            if set_to_check.insert(key.clone()) {
+                if is_changed && key.hermeticity() == FunctionHermeticity::Hermetic {
+                    panic!(
+                        "IllegalStateException: Nodes with hermetic functions cannot be \
+                         marked 'changed': {:?} function:{} hermeticity:{}",
+                        key,
+                        key.function_name(),
+                        hermeticity_name(key.hermeticity())
+                    );
                 }
+                keys_to_get.push(key);
             }
         }
-        {
-            let mut pending = self.pending_visitations.get().pending_values.lock();
-            for key in &keys_to_get {
-                pending.insert((key.clone(), invalidation_type));
-            }
+        let pending = &self.pending_visitations.get().pending_values;
+        for key in &keys_to_get {
+            pending.insert((key.clone(), invalidation_type));
         }
         // graph.getBatchMap(null, Reason.INVALIDATION, keysToGet), through the notifying graph of
         // tests.
@@ -890,7 +954,7 @@ impl DirtyingCore {
         let pending = &self.pending_visitations.get().pending_values;
         let pair = (key.clone(), invalidation_type);
         let Some(node) = entries.get(&key) else {
-            pending.lock().shift_remove(&pair);
+            pending.remove(&pair);
             return;
         };
 
@@ -919,7 +983,7 @@ impl DirtyingCore {
         if already_marked {
             // If this node is already marked changed, or we are only marking this node dirty,
             // and it already is, move along.
-            pending.lock().shift_remove(&pair);
+            pending.remove(&pair);
             return;
         }
 
@@ -957,12 +1021,12 @@ impl DirtyingCore {
         );
         let Some(marked_dirty_result) = marked_dirty_result else {
             // Another thread has already dirtied this node. Don't do anything in this thread.
-            pending.lock().shift_remove(&pair);
+            pending.remove(&pair);
             return;
         };
 
         self.progress_receiver.get().dirtied(&key, dirty_type);
-        pending.lock().shift_remove(&pair);
+        pending.remove(&pair);
 
         // Propagate dirtiness upwards and mark this node dirty/changed. Reverse deps should only
         // be marked dirty (because only a dependency of theirs has changed).
@@ -1155,5 +1219,69 @@ impl Drop for LoggedInvalidation {
                 self.description
             ),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ShardedSet;
+    use std::sync::Arc;
+    use std::thread;
+
+    #[test]
+    fn sharded_set_basic_operations() {
+        let set = ShardedSet::new();
+        assert!(set.is_empty());
+        assert_eq!(set.len(), 0);
+
+        assert!(set.insert(1));
+        assert!(!set.insert(1));
+        assert!(set.contains(&1));
+        assert!(!set.contains(&2));
+        assert!(!set.is_empty());
+        assert_eq!(set.len(), 1);
+
+        set.extend([2, 3, 4, 2]);
+        assert_eq!(set.len(), 4);
+        assert_eq!(set.snapshot_vec().len(), 4);
+        assert_eq!(set.snapshot_hash_set(), [1, 2, 3, 4].into_iter().collect());
+
+        assert!(set.remove(&2));
+        assert!(!set.remove(&2));
+        assert!(!set.contains(&2));
+        assert_eq!(set.len(), 3);
+
+        set.clear();
+        assert!(set.is_empty());
+        assert_eq!(set.len(), 0);
+    }
+
+    #[test]
+    fn sharded_set_concurrent_insert_and_remove() {
+        let set = Arc::new(ShardedSet::new());
+        let threads = 8usize;
+        let per_thread = 1000usize;
+
+        let handles: Vec<_> = (0..threads)
+            .map(|t| {
+                let set = Arc::clone(&set);
+                thread::spawn(move || {
+                    let base = t * per_thread;
+                    for i in base..base + per_thread {
+                        assert!(set.insert(i));
+                    }
+                    for i in base..base + per_thread {
+                        assert!(set.contains(&i));
+                        assert!(set.remove(&i));
+                    }
+                })
+            })
+            .collect();
+
+        for h in handles {
+            h.join().expect("worker panicked");
+        }
+        assert!(set.is_empty());
+        assert_eq!(set.len(), 0);
     }
 }
