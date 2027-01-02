@@ -381,18 +381,17 @@ impl RegularRunnableExtension {
 
     // Java: com/google/devtools/build/lib/bazel/bzlmod/RegularRunnableExtension.java:203 RegularRunnableExtension.getEvalFactors
     pub fn get_eval_factors(&self) -> ModuleExtensionEvalFactors {
-        // OS.getCurrent().toString() and the JVM's os.arch, for Blaze's only host platform
-        // (Linux x86-64).
+        // OS.getCurrent().toString() and the JVM's os.arch for the host platform.
         ModuleExtensionEvalFactors::create(
             if self.extension.os_dependent {
-                "linux"
+                crate::starlark::os::java_os_name_lower_case()
             } else {
-                ""
+                String::new()
             },
             if self.extension.arch_dependent {
-                "amd64"
+                crate::starlark::os::java_os_arch_lower_case()
             } else {
-                ""
+                String::new()
             },
         )
     }

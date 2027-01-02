@@ -122,16 +122,19 @@ fn short_backtrace(backtrace: &str) -> String {
     };
     let machinery = |f: &String| {
         let s = symbol(f);
+        // On aarch64 (and inherent impls in v0 mangling), `std::backtrace::Backtrace::create`
+        // demangles as `<std::backtrace::Backtrace>::create`.
+        let path = s.strip_prefix('<').unwrap_or(&s);
         s.contains("install_panic_hook")
             || s.contains("PanicHookInfo")
             || s.contains("__rust_end_short_backtrace")
             || s.contains("rust_begin_unwind")
-            || s.starts_with("std::backtrace")
-            || s.starts_with("std::sys::backtrace")
-            || s.starts_with("core::panicking::")
-            || s.starts_with("std::panicking::")
-            || s.starts_with("core::option::expect_failed")
-            || s.starts_with("core::result::unwrap_failed")
+            || path.starts_with("std::backtrace")
+            || path.starts_with("std::sys::backtrace")
+            || path.starts_with("core::panicking::")
+            || path.starts_with("std::panicking::")
+            || path.starts_with("core::option::expect_failed")
+            || path.starts_with("core::result::unwrap_failed")
     };
     let start = frames
         .iter()
@@ -1227,22 +1230,24 @@ mod tests {
 
     #[test]
     fn short_backtrace_drops_panic_machinery_and_runtime_frames() {
-        let bt = "   0: blaze_runtime::bugreport::install_panic_hook::{closure#0}\n\
+        let bt = "   0: <std::backtrace::Backtrace>::create\n\
+                  \x20            at library/std/src/backtrace.rs:331:13\n\
+                  \x20  1: blaze_runtime::bugreport::install_panic_hook::{closure#0}\n\
                   \x20            at src/bugreport.rs:1:1\n\
-                  \x20  1: std::panicking::panic_with_hook\n\
-                  \x20  2: core::panicking::panic_fmt\n\
-                  \x20  3: my_crate::f\n\
+                  \x20  2: std::panicking::panic_with_hook\n\
+                  \x20  3: core::panicking::panic_fmt\n\
+                  \x20  4: my_crate::f\n\
                   \x20            at src/f.rs:2:3\n\
-                  \x20  4: std::panicking::catch_unwind::<x>\n\
-                  \x20  5: my_crate::main\n\
-                  \x20  6: std::sys::backtrace::__rust_begin_short_backtrace::<x>\n\
-                  \x20  7: std::rt::lang_start\n";
+                  \x20  5: std::panicking::catch_unwind::<x>\n\
+                  \x20  6: my_crate::main\n\
+                  \x20  7: std::sys::backtrace::__rust_begin_short_backtrace::<x>\n\
+                  \x20  8: std::rt::lang_start\n";
         assert_eq!(
             short_backtrace(bt),
-            "   3: my_crate::f\n\
+            "   4: my_crate::f\n\
              \x20            at src/f.rs:2:3\n\
-             \x20  4: std::panicking::catch_unwind::<x>\n\
-             \x20  5: my_crate::main"
+             \x20  5: std::panicking::catch_unwind::<x>\n\
+             \x20  6: my_crate::main"
         );
     }
 

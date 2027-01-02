@@ -547,9 +547,14 @@ fn set_up() -> BuildIntegrationTestCase {
 /// `assertTreeBuilt(rootRelativePath)`: the tree artifact's directory under the target
 /// configuration's output directory.
 fn assert_tree_built(t: &BuildIntegrationTestCase, root_relative_path: &str) -> std::path::PathBuf {
+    let host_cpu = if cfg!(target_arch = "aarch64") {
+        "aarch64"
+    } else {
+        "k8"
+    };
     let tree = t
         .get_output_base()
-        .join("execroot/_main/bazel-out/k8-fastbuild/bin")
+        .join(format!("execroot/_main/bazel-out/{host_cpu}-fastbuild/bin"))
         .join(root_relative_path);
     assert!(tree.is_dir(), "tree artifact {} not built", tree.display());
     tree

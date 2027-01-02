@@ -33,10 +33,26 @@ const JAR_RESOURCES: &[&str] = &[
     "com/google/devtools/build/lib/runtime/mobileinstall/mobile-install.txt",
     "scripts/bazel-complete-header.bash",
     "scripts/bazel-complete-template.bash",
-    // async-profiler's native library, which `one.profiler.AsyncProfiler.getInstance` extracts
-    // from the jar for `--experimental_command_profile` (crate::command_profiler_module).
-    "linux-x64/libasyncProfiler.so",
 ];
+
+/// Architecture-specific async-profiler native library in `A-server.jar` and whether its absence
+/// is fatal at build time.
+///
+/// Bazel 9.3.2's official `linux-x86_64` `A-server.jar` bundles `linux-x64/libasyncProfiler.so`;
+/// its `linux-arm64` `A-server.jar` does not bundle async-profiler, so `aarch64` treats the
+/// resource as optional (embedding it if present, otherwise letting `CommandProfilerModule`
+/// return Java's `UnsatisfiedLinkError` fallback).
+fn async_profiler_resource() -> (&'static str, bool) {
+    let target_arch = std::env::var("CARGO_CFG_TARGET_ARCH")
+        .expect("CARGO_CFG_TARGET_ARCH is always set by Cargo");
+    match target_arch.as_str() {
+        "x86_64" => ("linux-x64/libasyncProfiler.so", true),
+        "aarch64" => ("linux-arm64/libasyncProfiler.so", false),
+        other => panic!(
+            "unsupported target_arch {other:?} for blaze_runtime (expected x86_64 or aarch64)"
+        ),
+    }
+}
 
 /// The oracle's install base (as in `crates/blaze/build.rs`): `$BLAZE_ORACLE_INSTALL_BASE` or
 /// `$HOME/.cache/blaze/oracle-out/ur/install/<install_base_key of UPSTREAM.json's current pin>`.
@@ -124,6 +140,7 @@ fn read_stored_zip_entries(zip: &[u8], names: &[&str]) -> BTreeMap<String, Vec<u
 }
 
 fn extract_jar_resources(manifest: &std::path::Path) {
+    println!("cargo:rerun-if-changed=build.rs");
     let install_base = oracle_install_base(manifest);
     let jar = install_base.join("A-server.jar");
     let bytes = std::fs::read(&jar).unwrap_or_else(|e| {
@@ -133,16 +150,17 @@ fn extract_jar_resources(manifest: &std::path::Path) {
             jar.display()
         )
     });
-    let entries = read_stored_zip_entries(&bytes, JAR_RESOURCES);
+    let (profiler_resource, profiler_required) = async_profiler_resource();
+    let mut wanted: Vec<&str> = Vec::with_capacity(JAR_RESOURCES.len() + 1);
+    wanted.extend_from_slice(JAR_RESOURCES);
+    wanted.push(profiler_resource);
+    let entries = read_stored_zip_entries(&bytes, &wanted);
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let mut table = String::from(
         "/// The server jar resources Blaze's commands load (path in the jar, contents).\n\
          pub(crate) static JAR_RESOURCES: &[(&str, &[u8])] = &[\n",
     );
-    for name in JAR_RESOURCES {
-        let data = entries
-            .get(*name)
-            .unwrap_or_else(|| panic!("{} has no resource {name}", jar.display()));
+    let mut write_entry = |name: &str, data: &[u8]| {
         let path = out_dir.join("jar_resources").join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, data).unwrap();
@@ -151,6 +169,17 @@ fn extract_jar_resources(manifest: &std::path::Path) {
             "    ({name:?}, include_bytes!(concat!(env!(\"OUT_DIR\"), \"/jar_resources/{name}\"))),"
         )
         .unwrap();
+    };
+    for name in JAR_RESOURCES {
+        let data = entries
+            .get(*name)
+            .unwrap_or_else(|| panic!("{} has no resource {name}", jar.display()));
+        write_entry(name, data);
+    }
+    if let Some(data) = entries.get(profiler_resource) {
+        write_entry(profiler_resource, data);
+    } else if profiler_required {
+        panic!("{} has no resource {profiler_resource}", jar.display());
     }
     table.push_str("];\n");
     std::fs::write(out_dir.join("jar_resources.rs"), table).unwrap();

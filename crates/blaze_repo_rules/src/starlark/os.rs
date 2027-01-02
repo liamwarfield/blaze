@@ -31,31 +31,40 @@ use starlark_map::StarlarkHasher;
 ///
 /// The one place that knows the JVM's `os.name` for the system Blaze runs on: `repository_os.name`
 /// and the predeclared input hash of repo marker files (`DigestWriter`) must agree.
-// PORT: not applicable, 2026-12-04 (docs/not-ported.md): Blaze is built for Linux x86-64 only
-// (AGENTS.md; the `compile_error!` below), where the JVM reports "Linux". The JVM's values on
-// other systems are not ported.
+// PORT: Blaze supports Linux x86-64 and Linux aarch64 (the `compile_error!` below), where the
+// JVM reports `os.name` "Linux". The JVM's values on other systems are not ported.
 // Java: com/google/devtools/build/lib/bazel/repository/starlark/StarlarkOS.java:68 StarlarkOS.getName
 // Java: com/google/devtools/build/lib/bazel/repository/DigestWriter.java:193 DigestWriter.computePredeclaredInputHash
 pub fn java_os_name_lower_case() -> String {
     "linux".to_owned()
 }
 
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(not(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+)))]
 compile_error!(
-    "Blaze is built for Linux x86-64 only (AGENTS.md): the JVM's os.name and os.arch of another \
-     system (repository_os, DigestWriter) are not ported"
+    "Blaze is built for Linux x86-64 and Linux aarch64 only: the JVM's os.name and os.arch of \
+     another system (repository_os, DigestWriter) are not ported"
 );
 
 /// Java `System.getProperty("os.arch").toLowerCase(Locale.ROOT)`.
 ///
 /// The one place that knows the JVM's `os.arch` for the system Blaze runs on: `repository_os.arch`
 /// and the predeclared input hash of repo marker files (`DigestWriter`) must agree.
-// PORT: not applicable, 2026-12-04 (docs/not-ported.md): Blaze is built for Linux x86-64 only
-// (the `compile_error!` above), where the JVM reports "amd64".
+// PORT: Blaze supports Linux x86-64 (where HotSpot reports "amd64") and Linux aarch64 (where
+// HotSpot reports "aarch64").
 // Java: com/google/devtools/build/lib/bazel/repository/starlark/StarlarkOS.java:80 StarlarkOS.getArch
 // Java: com/google/devtools/build/lib/bazel/repository/DigestWriter.java:194 DigestWriter.computePredeclaredInputHash
 pub fn java_os_arch_lower_case() -> String {
-    "amd64".to_owned()
+    #[cfg(target_arch = "x86_64")]
+    {
+        "amd64".to_owned()
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        "aarch64".to_owned()
+    }
 }
 
 /// A Starlark structure to deliver information about the system we are running on.
@@ -219,12 +228,19 @@ mod tests {
         );
     }
 
-    /// Blaze's only platform (AGENTS.md): the JVM reports `os.name` "Linux" and `os.arch`
-    /// "amd64" there.
+    /// On Linux x86-64, the JVM reports `os.name` "Linux" and `os.arch` "amd64".
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[test]
     fn jvm_system_properties_on_linux_x86_64() {
         assert_eq!(java_os_name_lower_case(), "linux");
         assert_eq!(java_os_arch_lower_case(), "amd64");
+    }
+
+    /// On Linux aarch64, the JVM reports `os.name` "Linux" and `os.arch` "aarch64".
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    #[test]
+    fn jvm_system_properties_on_linux_aarch64() {
+        assert_eq!(java_os_name_lower_case(), "linux");
+        assert_eq!(java_os_arch_lower_case(), "aarch64");
     }
 }
