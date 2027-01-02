@@ -43,9 +43,14 @@ my_rule(name = 't2')
 "#;
 
 fn assert_nonempty_file(t: &BuildIntegrationTestCase, root_relative_path: &str) {
+    let host_cpu = if cfg!(target_arch = "aarch64") {
+        "aarch64"
+    } else {
+        "k8"
+    };
     let path = t
         .get_output_base()
-        .join("execroot/_main/bazel-out/k8-fastbuild/bin")
+        .join(format!("execroot/_main/bazel-out/{host_cpu}-fastbuild/bin"))
         .join(root_relative_path);
     let len = std::fs::metadata(&path)
         .unwrap_or_else(|e| panic!("{}: {e}", path.display()))

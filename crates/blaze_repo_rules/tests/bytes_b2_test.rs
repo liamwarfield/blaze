@@ -147,13 +147,33 @@ fn repository_ctx_byte_strings_match_the_oracle() {
         ))
         .unwrap();
         let expected_marker = std::fs::read(Path::new(DATA).join("expected.marker")).unwrap();
+        let marker = latin1_decode(&marker);
+        let expected_marker = latin1_decode(&expected_marker);
         // The first line is the predeclared input hash; it covers the attribute values (the
-        // non-ASCII `text`) and the Starlark semantics, which are Bazel's defaults here as in
-        // the oracle run.
-        assert_eq!(
-            latin1_decode(&marker),
-            latin1_decode(&expected_marker),
-            "marker file"
-        );
+        // non-ASCII `text`), the Starlark semantics (Bazel's defaults here as in the oracle run),
+        // and `rctx.os.{name,arch}`. `expected.marker` was recorded on Linux x86-64 (`amd64`),
+        // so only x86-64 matches line 1 verbatim; on aarch64 the hash differs because
+        // `DigestWriter::compute_predeclared_input_hash` hashes `aarch64`, while every recorded
+        // input line after line 1 must still match byte-for-byte.
+        #[cfg(target_arch = "x86_64")]
+        assert_eq!(marker, expected_marker, "marker file");
+        #[cfg(target_arch = "aarch64")]
+        {
+            let (hash, rest) = marker.split_once('\n').expect("marker has header line");
+            let (expected_hash, expected_rest) = expected_marker
+                .split_once('\n')
+                .expect("expected marker has header line");
+            assert_eq!(hash.len(), 64, "marker predeclared input hash length");
+            assert!(
+                hash.bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+                "marker predeclared input hash is lowercase hex: {hash}"
+            );
+            assert_ne!(
+                hash, expected_hash,
+                "aarch64 predeclared input hash must differ from x86-64 expected hash"
+            );
+            assert_eq!(rest, expected_rest, "marker recorded inputs");
+        }
     })
 }

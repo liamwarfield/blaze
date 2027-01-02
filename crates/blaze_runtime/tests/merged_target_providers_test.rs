@@ -73,9 +73,14 @@ fn e_list() -> String {
 }
 
 fn output(t: &BuildIntegrationTestCase, root_relative_path: &str) -> String {
+    let host_cpu = if cfg!(target_arch = "aarch64") {
+        "aarch64"
+    } else {
+        "k8"
+    };
     let path = t
         .get_output_base()
-        .join("execroot/_main/bazel-out/k8-fastbuild/bin")
+        .join(format!("execroot/_main/bazel-out/{host_cpu}-fastbuild/bin"))
         .join(root_relative_path);
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }

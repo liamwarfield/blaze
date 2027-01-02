@@ -78,6 +78,8 @@ mod tests {
     fn empty_input_detects_host_cpu() {
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         assert_eq!(AutoCpuConverter.convert_cpu("").unwrap(), "k8");
+        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+        assert_eq!(AutoCpuConverter.convert_cpu("").unwrap(), "aarch64");
         assert_eq!(AutoCpuConverter.convert_cpu("armeabi").unwrap(), "armeabi");
     }
 

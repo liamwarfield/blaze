@@ -237,7 +237,7 @@ impl DigestWriter {
             // This info is accessible via rctx.os.{name,arch} and can also influence the result
             // of a repo rule in subtle ways (e.g. behavior of host tools, line breaks, etc).
             // PORT: both values come from the functions `repository_os` uses, so that
-            // `rctx.os.{name,arch}` and this hash cannot disagree (Blaze is Linux x86-64 only).
+            // `rctx.os.{name,arch}` and this hash cannot disagree.
             .add_string(&java_os_name_lower_case())
             .add_string(&java_os_arch_lower_case());
         fp.add_int(environ_inputs.len() as i32);

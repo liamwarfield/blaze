@@ -31,9 +31,12 @@ use crate::command_environment::CommandEnvironment;
 // Java: com/google/devtools/build/lib/profiler/CommandProfilerModule.java:37 CommandProfilerModule.PROFILING_INTERVAL
 const PROFILING_INTERVAL_NANOS: u64 = 10_000_000;
 
-/// The jar resource `AsyncProfiler.extractEmbeddedLib` loads on Linux x86-64
+/// The jar resource `AsyncProfiler.extractEmbeddedLib` loads on Linux
 /// (`"/" + getPlatformTag() + "/libasyncProfiler.so"`).
+#[cfg(target_arch = "x86_64")]
 const LIBRARY_RESOURCE: &str = "linux-x64/libasyncProfiler.so";
+#[cfg(target_arch = "aarch64")]
+const LIBRARY_RESOURCE: &str = "linux-arm64/libasyncProfiler.so";
 
 type AsprofError = *const c_char;
 type AsprofWriter = Option<unsafe extern "C" fn(*const c_char, usize)>;
@@ -308,10 +311,30 @@ mod tests {
         );
     }
 
-    /// The embedded library loads in this (non-JVM) process; cpu writes a JFR file and alloc is
-    /// refused with the library's message.
+    /// When the embedded library is present (always on x86-64), it loads in this non-JVM process,
+    /// `cpu` writes a JFR file, and `alloc` is refused with the library's message. When absent
+    /// (stock Bazel 9.3.2 `linux-arm64` `A-server.jar` omits async-profiler), `get_instance`
+    /// returns Java's `UnsatisfiedLinkError`.
     #[test]
     fn library_loads_and_profiles_cpu() {
+        #[cfg(target_arch = "x86_64")]
+        assert!(
+            crate::blaze_command_utils::ResourceFileLoader::get_resource_bytes(LIBRARY_RESOURCE)
+                .is_some(),
+            "x86_64 build must embed {LIBRARY_RESOURCE}"
+        );
+        if crate::blaze_command_utils::ResourceFileLoader::get_resource_bytes(LIBRARY_RESOURCE)
+            .is_none()
+        {
+            let err = get_instance()
+                .err()
+                .expect("missing embedded profiler library must return UnsatisfiedLinkError");
+            assert_eq!(
+                err,
+                "java.lang.UnsatisfiedLinkError: no asyncProfiler in java.library.path"
+            );
+            return;
+        }
         let profiler = get_instance().expect("the embedded library loads");
         let dir = std::env::temp_dir().join(format!("cpm-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
