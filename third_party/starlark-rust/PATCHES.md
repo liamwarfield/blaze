@@ -117,6 +117,7 @@ by adding.
 | 0115 | applied | `Freezer::already_frozen`: the frozen copy of a value this freezer has frozen, for a `Freeze` that reads its other values |
 | 0116 | applied | `OwnedFrozenValue::into_raw_parts` / `from_raw_parts`: owner and value as pointers, for a holder that packs them |
 | 0117 | applied | `Module::with_short_lived_heap`: `with_temp_heap` for a module whose frozen values are soon dropped (0112's second pool) |
+| 0118 | applied | `for x in a, b:` parses an unparenthesized tuple as the `for`-statement iterable (Java `Parser.parseForStatement` calls `parseExpr`; no trailing comma) |
 
 Conformance (Bazel ScriptTest, `starlark_conformance run`; strict = Java ScriptTest semantics,
 resilient = aborted chunks re-run statement by statement):
@@ -2375,3 +2376,16 @@ their expected values follow from each function's contract, not from an oracle r
 Within existing patches, with the same behaviour: 0052 (`JavaArgs::add_named` borrows the
 function's name), 0062 and 0094 (the parameter tables use starlark_map's hasher; the allowed type
 names are read without a copy), 0089 (`java_builtin_binding` builds no list of the parameters).
+
+## 0118 — unparenthesized tuples as `for`-statement iterables
+
+- Gap: `starlark_syntax::syntax::parser_rd::Parser::parse_for_stmt` parsed the iterable of a
+  `for` statement with `parse_test()`, rejecting `for key in "GONOPROXY", "GONOSUMDB":` (used in
+  `gazelle` `0.55.0`'s `internal/env.bzl:223`) with `syntax error at ',': expected :`. Java's
+  `Parser.parseForStatement` (and `blaze_starlark::syntax::java::parser::Parser::parse_for_statement`)
+  calls `parseExpr()`, which parses an unparenthesized tuple (`parseExprList(..., false)`,
+  rejecting unparenthesized trailing commas).
+- Fix: `starlark_syntax/src/syntax/parser_rd.rs`: `parse_for_stmt` calls `parse_test_list(false)`
+  instead of `parse_test()`. Comprehension `for` clauses (`parse_for_clause`) remain `parse_or_test()`
+  matching Java's `parseTest(0)`.
+- Test: `patch_0118_for_loop_unparenthesized_tuple`.

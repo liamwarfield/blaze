@@ -327,3 +327,33 @@ fn bzl_parse_errors_then_resolver_errors() {
         ["BUILD:1:9: syntax error at ')': expected expression"]
     );
 }
+
+/// Unparenthesized tuple iterables in `for` statements (`for key in "GONOPROXY", "GONOSUMDB":`,
+/// as in `gazelle` `0.55.0`'s `internal/env.bzl`) must compile cleanly through both the Java
+/// syntax checker and starlark-rust's parser; unparenthesized trailing commas remain syntax errors.
+#[test]
+fn bzl_for_loop_unparenthesized_tuple_iterable() {
+    assert!(errors(
+        FileKind::Bzl,
+        "env.bzl",
+        "def f():\n    out = []\n    for key in \"GONOPROXY\", \"GONOSUMDB\":\n        out.append(key)\n    for k, v in (1, 2), (3, 4):\n        out.append(k + v)\n    for x in (\"a\",):\n        out.append(x)\n    for y in (\"a\", \"b\",):\n        out.append(y)\n    return out\n",
+    )
+    .is_empty());
+
+    assert!(
+        !errors(
+            FileKind::Bzl,
+            "env.bzl",
+            "def f():\n    for key in \"GONOPROXY\",:\n        pass\n",
+        )
+        .is_empty()
+    );
+    assert!(
+        !errors(
+            FileKind::Bzl,
+            "env.bzl",
+            "def f():\n    for key in \"GONOPROXY\", \"GONOSUMDB\",:\n        pass\n",
+        )
+        .is_empty()
+    );
+}

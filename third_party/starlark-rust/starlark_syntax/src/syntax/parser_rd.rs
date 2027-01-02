@@ -368,7 +368,9 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
         self.consume(&Token::For);
         let var_expr = self.parse_expr_list()?;
         self.expect(&Token::In)?;
-        let over = self.parse_test()?;
+        // BLAZE PATCH 0118: Java parses the iterable with `parseExpr` (Parser.java:1632):
+        // `for x in a, b:` iterates over the unparenthesized tuple `(a, b)` (no trailing comma).
+        let over = self.parse_test_list(false)?; // BLAZE PATCH 0118
         self.expect(&Token::Colon)?;
         let body = self.parse_suite()?;
         let r = self.last_end;
