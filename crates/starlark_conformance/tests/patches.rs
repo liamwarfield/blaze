@@ -7388,3 +7388,41 @@ fn patch_0117_short_lived_heap() {
         "{0: [], 1: [1], 2: [2, 2], 3: [3, 3, 3]}"
     );
 }
+
+/// Patch 0118: Java parses a `for`-statement iterable with `parseExpr` (Parser.java:1632):
+/// `for x in a, b:` iterates over `(a, b)` (matching standard Starlark/Bazel grammar, e.g.
+/// `gazelle` `0.55.0`'s `internal/env.bzl`); unparenthesized trailing commas are rejected, while
+/// parenthesized trailing-comma tuples are accepted.
+#[test]
+fn patch_0118_for_loop_unparenthesized_tuple() {
+    assert_eq!(
+        eval(
+            "def f():\n    out = []\n    for key in \"GONOPROXY\", \"GONOSUMDB\":\n        out.append(key)\n    return out\nr = f()\n"
+        ),
+        Ok(r#"["GONOPROXY", "GONOSUMDB"]"#.into())
+    );
+    assert_eq!(
+        eval(
+            "def f():\n    out = []\n    for k, v in (1, \"a\"), (2, \"b\"), (3, \"c\"):\n        out.append((k, v))\n    return out\nr = f()\n"
+        ),
+        Ok(r#"[(1, "a"), (2, "b"), (3, "c")]"#.into())
+    );
+    // Parenthesized tuples with trailing commas continue to work.
+    assert_eq!(
+        eval(
+            "def f():\n    out = []\n    for x in (\"only\",):\n        out.append(x)\n    for y in (\"a\", \"b\",):\n        out.append(y)\n    return out\nr = f()\n"
+        ),
+        Ok(r#"["only", "a", "b"]"#.into())
+    );
+    // Unparenthesized trailing-comma forms are rejected.
+    assert_eq!(
+        eval("def f():\n    for x in \"a\",:\n        pass\nr = f()\n"),
+        Err("Trailing comma is allowed only in parenthesized tuples.".into())
+    );
+    assert_eq!(
+        eval("def f():\n    for x in \"a\", \"b\",:\n        pass\nr = f()\n"),
+        Err("Trailing comma is allowed only in parenthesized tuples.".into())
+    );
+    // Comprehensions still forbid unparenthesized tuples as the iterable.
+    assert!(eval("r = [x for x in 1, 2]").is_err());
+}
